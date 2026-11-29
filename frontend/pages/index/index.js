@@ -305,7 +305,7 @@ Page({
       ] }
     ],
     health: {}, health_done: false, err_shown: false, err_days: 7, err_count: 0, err_groups: [], err_rows: [],
-    hc: null, hc_open: false, hr: null, hr_open: false, cb: null, cb_month: '', cb2: null, cb2_month: '', yc: null, yc_year: '', cr: null, lb: null, lb_month: '', ec: null, ec_month: '', mbr: null, ns_open: false, bck: null, mtip: null, sb: null, sb_month: '', me: null, dbk: null, pb: null, pa: null, pb_kw: '', price_tip: '', price_warn: '', price_last: 0, ic: null, ic_month: '', import_type: 0, import_text: '', import_preview: null, recon: null, recon_log: null, rec_prog: null, rec_dun: null, import_log: null, imp_docs: null, dbst: null, term_default: '0', pipe: null, pbal: null, pbal_type: 'ar',
+    hc: null, hc_open: false, hr: null, hr_open: false, cb: null, cb_month: '', cb2: null, cb2_month: '', yc: null, yc_year: '', cr: null, lb: null, lb_month: '', ec: null, ec_month: '', mbr: null, ns_open: false, bck: null, mtip: null, sb: null, sb_month: '', me: null, dbk: null, pb: null, pa: null, pb_kw: '', price_tip: '', price_warn: '', price_last: 0, ic: null, ic_month: '', import_type: 0, import_text: '', import_preview: null, fill_last: false, party_pins: {}, recon: null, recon_log: null, rec_prog: null, rec_dun: null, import_log: null, imp_docs: null, dbst: null, term_default: '0', pipe: null, pbal: null, pbal_type: 'ar',
     terms: [], terms_unset: [], term_party: '', term_days: '30', term_cycle: '30', term_day: '', rc: null, collect: null, cp: null, rb: null, rb_month: '', dr: null, dr_month: '', tg: null, tadv: null, term_auto: false,
     packs: [], fc: null, due: null, risk: null,
     import_hint: '每行一条，用逗号分隔，末尾可带日期（如 07-05）\n应收：客户,产品,金额\n应付：供应商,金额,备注\n支出：金额,分类,备注\n借支：员工,金额,备注\n报销：员工,金额,分类,备注\n期初应收：客户,金额（不带日期默认记年初）\n期初应付：供应商,金额（不带日期默认记年初）',
@@ -3526,6 +3526,103 @@ Page({
   },
   onImportType(e) { this.setData({ import_type: Number(e.detail.value) }) },
   onImportText(e) { this.setData({ import_text: e.detail.value }) },
+  toggleFillLast() { this.setData({ fill_last: !this.data.fill_last }) },
+  // A2：预览里「只写了单位、金额空着」的行，用上月同单位金额补上（只补空的，手填的一个字都不动）
+  fillLastFromPrev() {
+    const TYPE = ['ar', 'ap', 'expense', 'loan', 'reimb', 'ar_init', 'ap_init', 'ar_recon', 'ap_recon', 'prepaid', 'parties']
+    const type = TYPE[this.data.import_type]
+    if (!this.data.fill_last || (type !== 'ar_recon' && type !== 'ap_recon')) return Promise.resolve(0)
+    const pv = this.data.import_preview
+    if (!pv || !pv.rows) return Promise.resolve(0)
+    return new Promise((resolve) => {
+      this.req({
+        url: API_BASE + '/last-month-totals',
+        data: { type },
+        success: (res) => {
+          const map = (res.data && res.data.map) || {}
+          let n = 0
+          const rows = (pv.rows || []).map((r) => {
+            if (!r || !r.ok || Number(r.amount) > 0) return r
+            const hit = map[String(r.party || '').trim()]
+            if (!hit || !(Number(hit.sum) > 0)) return r
+            n++
+            return Object.assign({}, r, { amount: hit.sum, filled_from: res.data.month })
+          })
+          if (!n) return resolve(0)
+          const total = rows.filter((x) => x && x.ok).reduce((a, x) => a + (Number(x.amount) || 0), 0)
+          this.setData({ import_preview: Object.assign({}, pv, { rows: rows, total: Math.round(total * 100) / 100, filled_last: n }) })
+          wx.showToast({ title: '按上月补了 ' + n + ' 行', icon: 'none' })
+          resolve(n)
+        },
+        fail: () => resolve(0)
+      })
+    })
+  },
+  // A1：把上月单子复制到本月（先预览一次，确认了才写）
+  copyLastMonth() {
+    const nowMs = Date.now() + 8 * 3600 * 1000
+    const to = new Date(nowMs).toISOString().slice(0, 7)
+    const y = Number(to.slice(0, 4))
+    const m = Number(to.slice(5, 7))
+    const from = m <= 1 ? (y - 1) + '-12' : y + '-' + String(m - 1).padStart(2, '0')
+    wx.showLoading({ title: '看一遍上月…' })
+    this.req({
+      url: API_BASE + '/orders/copy-month', method: 'POST', data: { from: from, to: to, dry: true },
+      success: (res) => {
+        wx.hideLoading()
+        const d = res.data || {}
+        if (!d.count) return wx.showModal({ title: '没有可复制的单', content: d.skipped ? ('本月已经录过 ' + d.skipped + ' 张一样的，不用再复制') : '上个月一张单都没有', showCancel: false })
+        wx.showModal({
+          title: '把 ' + from + ' 的单子复制到 ' + to + '？', content: d.text, confirmText: '就这么办',
+          success: (r2) => {
+            if (!r2.confirm) return
+            wx.showLoading({ title: '复制中…' })
+            this.req({
+              url: API_BASE + '/orders/copy-month', method: 'POST', data: { from: from, to: to },
+              success: (res2) => {
+                wx.hideLoading()
+                const d2 = res2.data || {}
+                wx.showModal({ title: d2.created ? ('复制好了 ' + d2.created + ' 张') : '没有新单', content: d2.text || '', showCancel: false })
+                this.loadAr()
+                this.loadGroups('ar')
+              },
+              fail: () => { wx.hideLoading(); wx.showToast({ title: '没复制上', icon: 'none' }) }
+            })
+          }
+        })
+      },
+      fail: () => { wx.hideLoading(); wx.showToast({ title: '没连上', icon: 'none' }) }
+    })
+  },
+  // A3：客户置顶（钉在最前面，70 个名字不用滚）
+  loadPartyPins() {
+    this.req({
+      url: API_BASE + '/party-pins',
+      success: (res) => {
+        const mp = {}
+        const list = (res.data && res.data.list) || []
+        list.forEach((x) => { mp[x.name] = 1 })
+        this.setData({ party_pins: mp })
+      }
+    })
+  },
+  pinParty(e) {
+    const name = String((e.currentTarget.dataset.name) || '').trim()
+    if (!name) return
+    const cur = this.data.party_pins[name] ? 1 : 0
+    this.req({
+      url: API_BASE + '/party-pin', method: 'POST', data: { party: name, pin: cur ? 0 : 1 },
+      success: (res) => {
+        const d = res.data || {}
+        if (d.error) return wx.showToast({ title: d.error, icon: 'none' })
+        const mp = Object.assign({}, this.data.party_pins)
+        if (d.pin) mp[name] = 1
+        else delete mp[name]
+        this.setData({ party_pins: mp })
+        wx.showToast({ title: d.text || '好了', icon: 'none' })
+      }
+    })
+  },
   // 这张单是含税价还是不含税价（税率不固定，13/9/6/3/1 都见过，自己填）
   pickOTax(e) {
     const k = String(e.currentTarget.dataset.k || '')
@@ -4768,6 +4865,7 @@ Page({
         if (!d.count) return wx.showToast({ title: '格式不对', icon: 'error', duration: 2000 })
         d.new_text = (d.new_parties || []).join('、')
         this.setData({ import_preview: d, recon: null })
+        this.fillLastFromPrev()
       },
       fail: () => wx.hideLoading()
     })
@@ -7733,6 +7831,7 @@ Page({
     this.req({ url: API_BASE + '/contacts', success: (res) => {
       if (res.data && !res.data.error) {
         this.setData({ contacts_ar: this._trim(res.data.ar || [], 150), contacts_ap: this._trim(res.data.ap || [], 150) })
+        this.loadPartyPins()
         this._err('contacts', false)
       }
     }, fail: () => this._err('contacts', true) })

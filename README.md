@@ -2264,7 +2264,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 
 ## 附录：接口清单（由 `scripts/gen-api-list.mjs` 自动生成，请勿手改）
 
-共 442 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
+共 446 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
 
 **accounts**（4）
 
@@ -2403,7 +2403,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `DELETE /networth-snapshot/:month`
 - `POST /networth-snapshot`
 
-**orders**（10）
+**orders**（11）
 
 - `DELETE /orders/:id`
 - `GET /orders/:id/detail`
@@ -2415,6 +2415,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `POST /orders/:id/receive`
 - `POST /orders/:id/status`
 - `POST /orders/:id/writeoff`
+- `POST /orders/copy-month`
 
 **outsource**（3）
 
@@ -2655,7 +2656,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /wx-config`
 - `POST /wx-config`
 
-**其它（单个接口）**（239）
+**其它（单个接口）**（242）
 
 - `GET /`
 - `GET /access-guide`
@@ -2762,6 +2763,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /invoice-todo`
 - `GET /kpi`
 - `GET /last-deal`
+- `GET /last-month-totals`
 - `GET /loss-book`
 - `GET /margin-by`
 - `GET /me`
@@ -2794,6 +2796,8 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /party-items`
 - `POST /party-merge`
 - `GET /party-pick`
+- `POST /party-pin`
+- `GET /party-pins`
 - `POST /pay-batch`
 - `GET /pay-speed`
 - `GET /payroll-link`

@@ -593,6 +593,7 @@
       <view class="frow">
         <button class="btn" size="mini" bindtap="openCollect" data-type="ar">📣 催款清单（谁欠得久先催谁）</button>
         <button class="btn ghost" size="mini" bindtap="openCollectPlan" data-type="ar">📅 这周催款排班</button>
+        <button class="btn ghost" size="mini" bindtap="copyLastMonth">📋 套用上月单子</button>
       </view>
       <view class="prev" wx:if="{{collect}}">
         <view class="prev-h">【{{collect.type_text}}清单】{{collect.count}} 家 · 合计 {{collect.total}} 元（按「欠得久 × 欠得多」排）</view>
@@ -1231,6 +1232,10 @@
       <view class="tip" wx:if="{{import_file_name}}">已读入：{{import_file_name}}</view>
       <textarea class="ta" placeholder="{{import_hint}}" value="{{import_text}}" bindinput="onImportText"></textarea>
       <button class="btn" size="mini" bindtap="doImport">① 先看预览（确认后再入账）</button>
+      <view class="chips">
+        <text class="chip-label">对账金额空着的行：</text>
+        <text class="chip {{fill_last?'on':''}}" bindtap="toggleFillLast">{{fill_last?'用上月同单位金额补 ✓':'不补（默认）'}}</text>
+      </view>
       <button class="btn" size="mini" bindtap="excelTemplate" data-t="recon">⬇ 下载对账模板（单位 / 金额 两列）</button>
       <button class="btn" size="mini" bindtap="chooseReconFile">📊 选对账表格直接核对</button>
       <button class="btn ghost" size="mini" bindtap="doReconcile">🔍 对账核对（和系统里的数比一比）</button>
@@ -3710,6 +3715,7 @@
             <button size="mini" bindtap="trackLink" data-name="{{item.name}}">发对账明细</button>
             <button size="mini" bindtap="oneLiner" data-type="ar" data-n="{{item.name}}">一句话</button>
             <button size="mini" wx:if="{{is_boss}}" bindtap="setCreditLimit" data-name="{{item.name}}">设额度</button>
+            <button size="mini" class="ghost" bindtap="pinParty" data-name="{{item.name}}">{{party_pins[item.name]?'★ 已置顶':'☆ 置顶'}}</button>
           </view>
         </view>
         </block>
@@ -3727,6 +3733,7 @@
             <button size="mini" bindtap="contactDetail" data-type="ap" data-name="{{item.name}}">往来明细</button>
             <button size="mini" bindtap="printStatement" data-type="ap" data-name="{{item.name}}">打印版</button>
             <button size="mini" bindtap="oneLiner" data-type="ap" data-n="{{item.name}}">一句话</button>
+            <button size="mini" class="ghost" bindtap="pinParty" data-name="{{item.name}}">{{party_pins[item.name]?'★ 已置顶':'☆ 置顶'}}</button>
           </view>
         </view>
         </block>

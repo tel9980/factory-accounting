@@ -329,7 +329,9 @@ CREATE TABLE IF NOT EXISTS party_terms (
 CREATE TABLE IF NOT EXISTS party_profiles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   party TEXT NOT NULL UNIQUE,
-  kind TEXT, contact TEXT, phone TEXT, addr TEXT, note TEXT, created_at TEXT
+  kind TEXT, contact TEXT, phone TEXT, addr TEXT, note TEXT, created_at TEXT,
+  -- A3：置顶（pin=1 钉在最前）、手工顺序、拼音别名（认不出的生僻字可以自己填 zlb 这种）
+  pin INTEGER DEFAULT 0, sort INTEGER DEFAULT 0, alias TEXT
 );
 
 -- 催款记录（哪天跟谁催过）
