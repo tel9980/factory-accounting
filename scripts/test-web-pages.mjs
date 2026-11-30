@@ -566,7 +566,11 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
 
   // A5 / A10 / B2 / B9
   isTrue('A10 /pc 报错翻人话、不再裸抛英文', pc.includes('function pcErr('))
-  isTrue('B9 首屏请求同时发（不必等 /me 往返）', d.includes('var pData = Promise.allSettled('))
+  // 第 31 轮 E1：首屏 10 个请求合成 1 个 /batch（loadData），失败才退回逐个发。
+  // 以前逐条 api() 并发发出去：厂里手机热点下每条 TTFB 接近 1 秒，12 条并发把连接挤满。
+  isTrue('B9 首屏 10 个请求合成 1 个（loadData 合批，失败退回逐个发）',
+    d.includes('var pData = loadData(') && d.includes('function loadData(') &&
+    /function loadData\([\s\S]{0,900}?Promise\.allSettled\(/.test(d))
   const kpi = await call('GET', '/kpi?month=' + MM)
   isTrue('B2 /kpi 仍回 avg_days（改成一条 SQL 后没丢）', !!(kpi.d && kpi.d.avg_days !== undefined))
   isTrue('B3 /pc 不再为 6 个数字拉整个 /dashboard', !/one\('\/dashboard'\)/.test(pc))

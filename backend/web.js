@@ -21,7 +21,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.1.0'
+const WEB_VER = '30.2.1'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -118,9 +118,26 @@ const W_JS = `
     return W.money0(v)};
   W.esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
+  // 第 31 轮 S1：网页端请求统一加超时（12 秒）并自动重试一次。
+  // 以前裸 fetch，网慢的时候页面永远停在「正在取…」，什么都没有提示。
+  W.req=function(p,opt,ms){
+    opt=opt||{};
+    var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+    if(ctl)opt.signal=ctl.signal;
+    var tid=ctl?setTimeout(function(){try{ctl.abort()}catch(e){}},ms||12000):0;
+    var pr=fetch(p,opt);
+    if(!tid)return pr;
+    return pr.then(function(r){clearTimeout(tid);return r},function(e){clearTimeout(tid);throw e});
+  };
+  W.retry=function(fn,n){n=(n==null)?1:n;
+    return fn().catch(function(e){
+      if(!e||e.auth||n<=0)throw e;
+      return new Promise(function(res){setTimeout(res,600)}).then(function(){return W.retry(fn,n-1)});
+    });
+  };
   W.api=function(p){
     var h={'x-access-key':W.key()};var b=W.book();if(b)h['x-book']=b;
-    return fetch(p,{headers:h}).then(function(r){
+    return W.retry(function(){return W.req(p,{headers:h})}).then(function(r){
       if(r.status===401||r.status===403){
         return r.json().catch(function(){return {}}).then(function(j){
           var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;throw e});
@@ -131,7 +148,7 @@ const W_JS = `
   };
   W.post=function(p,body){
     var h={'x-access-key':W.key(),'content-type':'application/json'};var b=W.book();if(b)h['x-book']=b;
-    return fetch(p,{method:'POST',headers:h,body:JSON.stringify(body||{})}).then(function(r){
+    return W.req(p,{method:'POST',headers:h,body:JSON.stringify(body||{})}).then(function(r){
       if(r.status===401||r.status===403)return r.json().catch(function(){return {}}).then(function(j){
         var e=new Error(j.error||('HTTP '+r.status));e.auth=true;throw e});
       return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
