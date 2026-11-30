@@ -1986,7 +1986,7 @@
       <view class="tip" wx:if="{{is_boss && !demo_book}}">给员工用的口令（员工能记账、收款付款，但看不到毛利、不能删改单据）：{{staff_enabled?'已开启，可修改或清空关闭':'未设置'}}</view>
       <button class="btn" size="mini" wx:if="{{is_boss && !demo_book}}" bindtap="setStaffKey">{{staff_enabled?'改员工口令':'设员工口令'}}</button>
       <button class="btn warn" size="mini" wx:if="{{is_boss && !demo_book && staff_enabled}}" bindtap="staffOff">🚫 一键停用员工口令</button>
-      <view class="tip" wx:if="{{demo_book}}">这是演示账套（示例数据），不能设权限、不建员工账号、不分客户。要在自己的账里设，去 设置 → 账套切换。</view>
+      <view class="tip" wx:if="{{demo_book}}">这是演示账套（示例数据），不能设权限、不建员工账号、不分客户，不用口令、也不能给它设口令（微信审核要看得到内容）。要在自己的账里设，去 设置 → 账套切换。</view>
       <view class="tip" wx:if="{{role=='owner'}}">微信审核 / 想先看看的人用的口令（只能看，不能改账、不能导出；审核驳回常因为「登录受限」，填它就能过）：{{demo_enabled?'已开着，可修改或清空关闭':'未设置'}}</view>
       <button class="btn" size="mini" wx:if="{{role=='owner'}}" bindtap="setDemoKey">{{demo_enabled?'🎬 改演示口令（审核 / 试用）':'🎬 设演示口令（审核 / 试用）'}}</button>
       <button class="btn ghost" size="mini" wx:if="{{role=='owner'}}" bindtap="toggleDemoBuiltin">{{demo_builtin!==false?'👀 内置演示入口：开着（点这里关掉）':'👀 内置演示入口：关着（点这里打开）'}}</button>

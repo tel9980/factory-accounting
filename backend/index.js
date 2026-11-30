@@ -1158,6 +1158,10 @@ const tooMany = (sec) => ({ error: `试错太多次了，${Math.max(1, Math.ceil
 
 // 访问口令：首次设置 / 修改 / 校验
 app.post('/auth/setup', async (c) => {
+  // 演示账套不设口令：谁在这里 POST 都不能把第 3 本锁上（微信审核要看得到）
+  if ((num(c.env.BOOK) || 1) === 3) {
+    return c.json({ error: '演示账套不设口令（它是给审核看的示例数据），要设口令请切回自己的账套', code: 'demo_no_pass' }, 403)
+  }
   const body = await c.req.json().catch(() => ({}))
   const k = String(body.key || '').trim()
   if (k.length < 4) return c.json({ error: '口令至少 4 位' }, 400)
@@ -1845,11 +1849,24 @@ app.use('*', async (c, next) => {
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(mainDb)
   const given = String(c.req.header('x-access-key') || '')
+  // 演示账套（第 3 本，全是示例数据）**不设口令、也不需要口令**：
+  // ①微信审核员打开就是空的会被打回，所以这本一律免口令；
+  // ②老板在设置里关掉「内置演示入口」之后，这句才不生效（关掉就是彻底不给看）。
+  // 注意：免口令只免这一本，别的本照旧要口令；这本里的写操作仍然被 denyDemo 拦住。
+  const onDemoBook = (num(c.env.BOOK) || 1) === 3
+  let demoOff = false
+  if (onDemoBook) {
+    const offR = await mainDb.prepare("SELECT value FROM settings WHERE key='demo_builtin_off'").first().catch(() => null)
+    demoOff = !!(offR && String(offR.value) === '1')
+  }
+  // 「免口令」只针对**完全没带口令**的请求：带了口令就按正常规则判（
+  // 这样老板口令在第 3 本上仍然是「不在名单就 401」，不会被演示逻辑吞掉）
+  const demoAnon = onDemoBook && !demoOff && !given
   // 演示口令「不用设口令就能进」：微信审核不允许「必须先注册/先设口令才能看到任何东西」，
   // 所以新装的库（还没有 access_key）也必须放演示口令进来。
   // 以前这一行是 `if (!saved) return no_key`，把演示口令一起挡在外面 ——
   // 审核员头一次打开小程序，看到的就是「设个口令」，点不进任何页面。
-  if (!saved && given !== DEMO_KEY) return c.json({ error: '首次使用请设置访问口令', code: 'no_key' }, 401)
+  if (!saved && given !== DEMO_KEY && !demoAnon) return c.json({ error: '首次使用请设置访问口令', code: 'no_key' }, 401)
   const ip = clientIp(c)
   const wait = await authLocked(mainDb, ip)
   if (wait) return c.json(tooMany(wait), 429)
@@ -1871,10 +1888,10 @@ app.use('*', async (c, next) => {
   // 老板口令能看哪几本账由 settings.boss_books 决定（默认只有主账套）：
   // 不在名单里就当这个口令在这本账无效 —— 直接落到 401，不给任何提示。
   else if (given && (await verifySetting(mainDb, BOSS_KEY_SETTING, given)) && (await bossCanSeeBook(mainDb, c.env.BOOK))) role = 'boss'
-  else if (given === DEMO_KEY) {
-    // 内置演示：默认开着（不然审核员进不来），老板可以在设置里关掉
-    const offR = await mainDb.prepare("SELECT value FROM settings WHERE key='demo_builtin_off'").first().catch(() => null)
-    if (!(offR && String(offR.value) === '1')) role = 'demo'
+  else if (given === DEMO_KEY || demoAnon) {
+    // 内置演示：默认开着（不然审核员进不来），老板可以在设置里关掉。
+    // 不带口令直接打开演示账套也放进来（demoAnon）—— 审核员不会知道「演示口令」是什么。
+    if (!demoOff) role = 'demo'
   }
   else if (given && (await verifySetting(mainDb, 'demo_key', given))) role = 'demo'
   else if (given) {

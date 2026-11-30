@@ -191,6 +191,41 @@ async function main() {
   const mPs = await call('GET', '/party-staff', undefined, KEY, 1)
   eq('真账套照常能看客户分给员工', mPs.s, 200)
 
+  // ---------- 演示账本免口令（微信审核要求：不许「必须先设口令才能看到东西」） ----------
+  // 不带任何口令直接打开第 3 本：应该能进、身份是 demo、只能看不能写。
+  // 老板在设置里关掉「内置演示入口」之后，再不带口令就必须 401（关掉就是彻底不给看）。
+  const anon = async (method, path, body, book) => {
+    const opt = { method, headers: {} }
+    if (book) opt.headers['x-book'] = String(book)
+    if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body) }
+    const r = await fetch(BASE + path, opt)
+    const text = await r.text()
+    let data = text
+    try { data = JSON.parse(text) } catch (e) { /* 非 JSON 保留原文 */ }
+    return { s: r.status, d: data }
+  }
+  const nme = await anon('GET', '/me', undefined, 3)
+  eq('演示账本不带口令也能打开', nme.s, 200)
+  eq('…身份是 demo（只读）', nme.d && nme.d.role, 'demo')
+  const nar = await anon('GET', '/ar', undefined, 3)
+  eq('演示账本不带口令能看应收（审核要看得到内容）', nar.s, 200)
+  const nwrite = await anon('POST', '/orders', { customer: '免口令不该能写', item_name: 'x', price: 1 }, 3)
+  eq('免口令进来照样写不了（403）', nwrite.s, 403)
+  const nsetup = await anon('POST', '/auth/setup', { key: '1234' }, 3)
+  eq('演示账本不许设口令（403）', nsetup.s, 403)
+  eq('…错误码 demo_no_pass', nsetup.d && nsetup.d.code, 'demo_no_pass')
+  const nMain = await anon('GET', '/me', undefined, 1)
+  eq('别的账本不带口令仍然 401（只免演示那本）', nMain.s, 401)
+  // 关掉内置演示入口 → 不带口令必须进不去；测完恢复
+  const offBuiltin = await call('POST', '/auth/demo-builtin', { key: KEY, off: true })
+  eq('关掉内置演示入口', offBuiltin.s, 200)
+  const nme2 = await anon('GET', '/me', undefined, 3)
+  eq('关掉后演示账本不带口令进不去（401）', nme2.s, 401)
+  const onBuiltin = await call('POST', '/auth/demo-builtin', { key: KEY, off: false })
+  eq('恢复内置演示入口', onBuiltin.s, 200)
+  const nme3 = await anon('GET', '/me', undefined, 3)
+  eq('恢复后又能进', nme3.s, 200)
+
   console.log(bad ? `\n❌ 演示口令：${bad} 项没过` : '\n✅ 演示口令：全部通过（只读真的只读，老板照常）')
   process.exit(bad ? 1 : 0)
 }
