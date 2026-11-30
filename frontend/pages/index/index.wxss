@@ -550,3 +550,6 @@
 .bs-rp { flex:1; }
 .bs-rv { width:200rpx; text-align:right; font-weight:700; }
 .bs-rd { width:130rpx; text-align:right; color:#d9251e; font-size:22rpx; }
+.bs-books { display:flex; flex-wrap:wrap; gap:10rpx; margin:10rpx 0 4rpx; }
+.bs-bk { font-size:22rpx; color:#666; background:#f4f4f4; border-radius:8rpx; padding:6rpx 14rpx; }
+.bs-bk.on { color:#fff; background:#6a4cd6; }

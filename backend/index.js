@@ -6937,6 +6937,27 @@ app.post('/modules', async (c) => {
 // 这一屏只读：老板口令（settings.boss_key）走「白名单 + 默认拒绝」，漏配的后果是「看不到」，
 // 而不是「看到不该看的」。老板要改账，走员工账号或 edit_requests 申请流。
 const BOSS_KEY_SETTING = 'boss_key'
+// 老板口令默认只在这一本账生效；设成 all 就是「九本账通用」——
+// 一次设置、每本都认，省的九个账套分别设一遍。老板仍然只读。
+const BOSS_SCOPE_SETTING = 'boss_scope'
+const BOSS_BOOK_MAX = 9
+async function bossScopeOf(db) {
+  try {
+    const r = await db.prepare('SELECT value FROM settings WHERE key=?').bind(BOSS_SCOPE_SETTING).first()
+    return r && String(r.value) === 'all' ? 'all' : 'own'
+  } catch (e) { return 'own' }
+}
+// 能写 boss_key 的账套（ENV_ALL 里的 9 本 + 当前这本）。读不出来就只给当前这本。
+function bossBookDbs(env, curDb) {
+  const all = (env && (env.ENV_ALL || env)) || {}
+  const out = []
+  for (let i = 1; i <= BOSS_BOOK_MAX; i++) {
+    const db = all[i === 1 ? 'DB' : ('DB' + i)]
+    if (db) out.push(db)
+  }
+  if (curDb && out.indexOf(curDb) < 0) out.push(curDb)
+  return out
+}
 async function bossKeyOn(db) {
   try {
     const r = await db.prepare('SELECT value FROM settings WHERE key=?').bind(BOSS_KEY_SETTING).first()
@@ -7079,8 +7100,21 @@ app.get('/boss-board', async (c) => {
       ap: bossFm(ap.total), ap_due7: bossFm(ap.due7), ap_count: String(ap.count),
       target_got: bossFm(pl.cash_in), target_receive: bossFm(tgtR), pct: String(pct)
     }
+    // 全账套通用的老板：给他一份「哪几本账」的清单，一屏里能换着看（只有名字，不带金额）
+    let books = []
+    try {
+      if ((await bossScopeOf(db)) === 'all') {
+        const cur = num(c.env.BOOK) || 1
+        for (const [id, bdb] of bookDbs(c.env.ENV_ALL || c.env)) {
+          let name = BOOK_DEF_NAMES[id - 1] || ('账套' + id)
+          const nr = await bdb.prepare("SELECT value FROM settings WHERE key='book_name'").first().catch(() => null)
+          if (nr && nr.value) name = String(nr.value)
+          books.push({ id, name, current: id === cur })
+        }
+      }
+    } catch (e) { books = [] }
     return c.json({
-      ok: true, month, basis: 'cash', t,
+      ok: true, month, basis: 'cash', t, books,
       profit: { cash: pl.profit_cash, income: pl.income, cost: pl.cost_cash, margin: pl.margin, delta: deltaProfit },
       cash: { total: bal, accounts: accs.map((a) => ({ name: a.name, balance: a.balance })), avg_out_3m: out3, months_left: monthsLeft, gap_30d: gap30 },
       ar, ap,
@@ -7117,18 +7151,44 @@ app.post('/boss-key', async (c) => {
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const b = await c.req.json().catch(() => ({}))
   if (b.off) {
-    await mainDb.prepare('DELETE FROM settings WHERE key=?').bind(BOSS_KEY_SETTING).run()
-    invalidateKey(mainDb)
-    await logAudit(mainDb, '停用老板口令', '设置', '老板只读口令已停用')
-    return c.json({ ok: true, on: false })
+    // 停用要停干净：哪一本漏了，老板就还能从那一本进来
+    let n = 0
+    for (const db of bossBookDbs(c.env, mainDb)) {
+      try {
+        await db.prepare('DELETE FROM settings WHERE key=?').bind(BOSS_KEY_SETTING).run()
+        await db.prepare("INSERT INTO settings (key,value) VALUES (?,'own') ON CONFLICT(key) DO UPDATE SET value='own'").bind(BOSS_SCOPE_SETTING).run()
+        invalidateKey(db)
+        n++
+      } catch (e) { /* 某一本还没表结构就跳过，不影响主流程 */ }
+    }
+    await logAudit(mainDb, '停用老板口令', '设置', '老板只读口令已停用（影响 ' + n + ' 本账）')
+    return c.json({ ok: true, on: false, scope: 'own', books: n })
   }
   const k = String(b.key || '').trim()
   if (k.length < 6) return c.json({ ok: false, error: '老板口令至少 6 位（这个口令能看全账，短了不安全）' }, 400)
   if (k === DEMO_KEY) return c.json({ ok: false, error: '不能和演示口令一样' }, 400)
-  await mainDb.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(BOSS_KEY_SETTING, await makeKeyRecord(k)).run()
-  invalidateKey(mainDb)
-  await logAudit(mainDb, '设置老板口令', '设置', '老板只读口令已更新（只能看结果，不能改账）')
-  return c.json({ ok: true, on: true })
+  const rec = await makeKeyRecord(k)
+  const scope = String(b.scope || '').toLowerCase() === 'all' ? 'all' : 'own'
+  // 同一个哈希写进每一本（同一个口令一份 salt）：既便于全账套通用，也便于「停用全停」
+  const targets = scope === 'all' ? bossBookDbs(c.env, mainDb) : [mainDb]
+  let n = 0
+  for (const db of targets) {
+    try {
+      await db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(BOSS_KEY_SETTING, rec).run()
+      await db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(BOSS_SCOPE_SETTING, scope).run()
+      invalidateKey(db)
+      n++
+    } catch (e) { noteFail(e, '老板口令写入账套') }
+  }
+  if (scope === 'own') {
+    // 只在这一本设的时候，把别家的 scope 标回 own，免得界面显示「全账套通用」但其实只有一本认
+    for (const db of bossBookDbs(c.env, mainDb)) {
+      if (db === mainDb) continue
+      try { await db.prepare("INSERT INTO settings (key,value) VALUES (?,'own') ON CONFLICT(key) DO UPDATE SET value='own'").bind(BOSS_SCOPE_SETTING).run() } catch (e) {}
+    }
+  }
+  await logAudit(mainDb, scope === 'all' ? '设老板口令（全账套通用）' : '设老板口令（只这本账）', '设置', '影响 ' + n + ' 本账；只能看结果，不能改账')
+  return c.json({ ok: true, on: true, scope, books: n })
 })
 // 每月 1 号：把上个月的结果推一条给订阅的人（推成功就不再发「报表已生成」，一个月一条就够）
 // 返回 {pushed, reason}：cron 那边靠它决定要不要退回老的「报表已生成」文案，别一个月发两条。
@@ -7214,6 +7274,7 @@ app.get('/me', async (c) => {
   return c.json({
     role,
     boss_role: role === 'boss',
+    boss_scope: await bossScopeOf(mainDb),
     boss_key_on: role === 'owner' ? await bossKeyOn(mainDb) : false,
     shop_title: shopTitle,
     shop_phone: shopPhone,

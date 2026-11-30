@@ -93,6 +93,9 @@
   <block wx:if="{{tab=='boss'}}">
     <view class="card" wx:if="{{boss}}">
       <view class="card-h">📊 {{boss.month}} 的经营结果<text class="bs-badge">老板视角 · 只看不改</text></view>
+      <view class="bs-books" wx:if="{{boss_books.length>1}}">
+        <text class="bs-bk {{item.current?'on':''}}" wx:for="{{boss_books}}" wx:key="id" bindtap="switchBook" data-id="{{item.id}}">{{item.name}}</text>
+      </view>
       <view class="bs-line" wx:for="{{boss.lines}}" wx:key="*this">{{item}}</view>
       <view class="bs-acts">
         <button class="btn" size="mini" bindtap="bossGo" data-t="ar">📣 去催款</button>

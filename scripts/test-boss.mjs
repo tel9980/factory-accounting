@@ -165,6 +165,36 @@ eq('老板自己不能触发月报（只有主人能）', r.status, 403)
 r = await post('/boss-monthly', { month: P1 }, { key: h.KEY })
 yes('主人触发月报：没人订阅时返回 sent=false 不抛错', r.status === 200 && r.d && r.d.sent === false, r.d && r.d.reason)
 
+// ---------- 「九本账通用」：设一次，每本都认（省得九个账套分别设一遍） ----------
+r = await post('/boss-key', { key: BOSS_KEY, scope: 'all' }, { key: h.KEY })
+yes('设成「九本账通用」：返回 scope=all', r.d && r.d.scope === 'all', r.d)
+yes('写入的账套数 ≥1', r.d && Number(r.d.books) >= 1, r.d && r.d.books)
+// 第 2 本账：同一口令必须能进，且仍然是只读的老板。
+// 先确认「第 2 本账是活的」——CI 里（wrangler dev）其余几本可能是空库、没有表结构，
+// 那种情况下这几条没法验，直接说跳过，别把「没灌表结构」报成「老板口令没生效」。
+const probe2 = await get('/me', { key: h.KEY, book: 2 })
+const book2Ready = probe2.status === 200 && probe2.d && (probe2.d.role === 'owner' || probe2.d.role === 'demo')
+if (!book2Ready) console.log('  ⏭ 第 2 本账不可用（空库/没灌表结构），跳过跨账套断言')
+r = await get('/me', { key: BOSS_KEY, book: 2 })
+const boss2 = book2Ready && r.d && r.d.role === 'boss'
+yes('同一老板口令在第 2 本账也认（全账套通用生效）', boss2, r.d && { status: r.status, role: r.d.role })
+if (boss2) {
+  yes('/me 在第 2 本账回 boss_scope=all', r.d.boss_scope === 'all', r.d.boss_scope)
+  const b2 = await post('/orders', { customer: '跨账套不该能写', item_name: 'x', price: 1 }, { key: BOSS_KEY, book: 2 })
+  eq('在第 2 本账里老板照样写不了（403）', b2.status, 403)
+  const board2 = await get('/boss-board', { key: BOSS_KEY, book: 2 })
+  yes('第 2 本账的看板能打开', board2.status === 200 && board2.d && board2.d.ok === true, board2.d && board2.d.code)
+  yes('通用模式下看板带账套清单（≥2 本）', board2.d && Array.isArray(board2.d.books) && board2.d.books.length >= 2, board2.d && (board2.d.books || []).length)
+  yes('账套清单里标了当前这本', !!(board2.d && board2.d.books && board2.d.books.some((x) => x.current)), board2.d && board2.d.books)
+}
+// 停用要停干净：第 2 本也不许再进
+r = await post('/boss-key', { off: true }, { key: h.KEY })
+yes('停用返回「影响几本账」', r.d && r.d.on === false && Number(r.d.books) >= 1, r.d)
+if (book2Ready) {
+  r = await get('/me', { key: BOSS_KEY, book: 2 })
+  eq('停用后第 2 本账的老板口令也失效（401）', r.status, 401)
+}
+
 // ---------- 停用后立刻失效 ----------
 r = await post('/boss-key', { off: true }, { key: h.KEY })
 yes('停用老板口令', r.d && r.d.on === false, r.d)

@@ -242,7 +242,7 @@ Page({
     role: '', is_boss: false, me_unknown: false, staff_enabled: false,
     // 第 27 轮：老板（只读结果视角）。boss_role 来自后端 /me 的身份字段；
     // is_boss 的老语义是「能看毛利」（主人/演示），两者不是一回事，别混用。
-    boss_role: false, boss: null, boss_key_on: false, demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
+    boss_role: false, boss: null, boss_key_on: false, boss_scope: 'own', boss_books: [], demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
     super: false, super_enabled: false, book_admin: false, book_own_key: false,
     key_open: false, key_input: '', key_install: '', key_mode: 'enter', key_err: '', cf: null, cfl: null, mw: null, md: null, sad: null, fund: null, help_open: false,
     er_open: false, er_kind: '', er_id: 0, er_title: '', er_item: '', er_amount: '', er_cost: '', er_due: '',
@@ -7521,7 +7521,13 @@ Page({
       url: API_BASE + '/boss-board',
       success: (res) => {
         const d = (res && res.data) || {}
-        this.setData({ boss: d && d.ok ? d : null })
+        const patch = { boss: d && d.ok ? d : null }
+        // 全账套通用的老板：看板会把账套清单带回来，顺手喂给 switchBook 用
+        if (d && d.ok && d.books && d.books.length > 1) {
+          patch.boss_books = d.books
+          patch.books = d.books
+        }
+        this.setData(patch)
       }
     })
   },
@@ -7543,6 +7549,16 @@ Page({
   },
   // 老板口令（只读）：给老板本人用 —— 能看结果，改不了账，导不走数据
   setBossKey() {
+    // 口径先说清楚：默认只在这一本账生效；要九本通用得明确选一次（等于一个口令能看九家的结果）
+    const ask = (scope) => this._bossKeyInput(scope)
+    if (this.data.boss_key_on) { ask(this.data.boss_scope === 'all' ? 'all' : 'own'); return }
+    wx.showActionSheet({
+      itemList: ['只这一本账（默认）', '九本账通用（一次设置，每本都认）'],
+      success: (r) => ask(r.tapIndex === 1 ? 'all' : 'own'),
+      fail: () => {}
+    })
+  },
+  _bossKeyInput(scope) {
     const tip = this.data.boss_key_on
       ? '输入新的老板口令（至少 6 位；输空并确定=停用）'
       : '老板自己用的口令：能看赚了多少 / 账上还有多少 / 谁欠我，但改不了账（至少 6 位）'
@@ -7558,12 +7574,12 @@ Page({
         this.req({
           url: API_BASE + '/boss-key',
           method: 'POST',
-          data: { key: k },
+          data: { key: k, scope },
           success: (res) => {
             const d = (res && res.data) || {}
             if (d.ok) {
-              this.setData({ boss_key_on: !!d.on })
-              wx.showToast({ title: '老板口令已保存（只能看，不能改账）', icon: 'none' })
+              this.setData({ boss_key_on: !!d.on, boss_scope: d.scope || scope })
+              wx.showToast({ title: d.scope === 'all' ? ('老板口令已保存：' + (d.books || 1) + ' 本账通用，只能看不能改') : '老板口令已保存（只能看，不能改账）', icon: 'none' })
               this.loadMe()
             } else wx.showToast({ title: d.error || '没设成功', icon: 'none' })
           }
@@ -7584,7 +7600,7 @@ Page({
           success: (res) => {
             const d = (res && res.data) || {}
             if (d.ok) {
-              this.setData({ boss_key_on: false })
+              this.setData({ boss_key_on: false, boss_scope: 'own' })
               wx.showToast({ title: '老板口令已停用', icon: 'none' })
               this.loadMe()
             } else wx.showToast({ title: d.error || '没停用成功', icon: 'none' })
