@@ -70,6 +70,8 @@ export const ONLINE = [
   'test-write-coverage',
   'test-write-methods',
   'test-profit-consistency',
+  'test-a123',
+  'test-audit-matrix',
   // 账套口径核验：同一个「净利」在 /kpi /trend /month-brief /cash-bridge /year-summary
   // /year-book /year-customers 七处必须是同一个数，外加桥接 18 行覆盖与打印页不缺格。
   // 第 21 轮拿模拟数据跑完整账套才发现的：这四个问题（报销不进成本、核销漏算、
