@@ -21,7 +21,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.2.2'
+const WEB_VER = '30.2.3'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -677,8 +677,14 @@ const SW_JS = `// 第 30 轮：离线兜底。策略很保守 —— 只缓存�
 // 账目 JSON 一律不缓存（公用电脑退出后按后退不能看到金额，这是硬要求）。
 const VER = '${WEB_VER}'
 const SHELL = ['/static/w.css?v=' + VER, '/static/w.js?v=' + VER, '/offline', '/manifest.webmanifest?v=' + VER]
+const PRE = ['/desk', '/pc']  // 预取页面壳（失败不影响安装）
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(VER).then(function (c) { return c.addAll(SHELL) }).then(function () { return self.skipWaiting() }))
+  e.waitUntil(caches.open(VER).then(function (c) {
+    return c.addAll(SHELL).then(function () {
+      // 预取失败（没登录 / 还没设口令）不能挡住安装
+      return Promise.all(PRE.map(function (p) { return c.add(p).catch(function () {}) }))
+    })
+  }).then(function () { return self.skipWaiting() }))
 })
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (ks) {
@@ -690,13 +696,28 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET') return
   const u = new URL(req.url)
   if (u.origin !== location.origin) return
-  // 账目数据：永远走网络，失败就让页面自己报错，绝不拿旧数当新数
-  if (u.pathname.startsWith('/web/') || u.pathname === '/desk' || u.pathname === '/pc') {
-    if (req.mode === 'navigate') {
-      e.respondWith(fetch(req).catch(function () { return caches.match('/offline') }))
-    }
+  // 页面骨架（HTML 壳）：先给缓存，同时后台取新的。
+  // 这样点开就出画面，不用等 0.7–1 秒的 TTFB；壳里引的 /static/*.js?v= 是带版本号的，
+  // 旧壳引旧脚本照样能跑，下一次进来壳就自动更新了。
+  // 注意：只缓存「页面」，账目 JSON 绝不缓存（见上面那条硬要求）。
+  const isNavPage = req.mode === 'navigate' &&
+    (u.pathname === '/' || u.pathname === '/desk' || u.pathname === '/pc' ||
+     u.pathname === '/guide' || u.pathname.startsWith('/web/'))
+  if (isNavPage) {
+    e.respondWith((async function () {
+      const c = await caches.open(VER)
+      const hit = await c.match(req)
+      const net = fetch(req).then(function (res) {
+        if (res && res.ok && res.type !== 'opaque') c.put(req, res.clone())
+        return res
+      })
+      if (hit) { e.waitUntil(net.catch(function () {})); return hit }
+      try { return await net } catch (err) { return (await caches.match('/offline')) || Response.error() }
+    })())
     return
   }
+  // 其它 /web/ 下的非导航请求（数据接口）永远走网络
+  if (u.pathname.startsWith('/web/')) return
   if (u.pathname.startsWith('/static/') || u.pathname === '/manifest.webmanifest') {
     e.respondWith(caches.match(req).then(function (hit) {
       return hit || fetch(req).then(function (res) {
