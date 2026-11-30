@@ -13192,6 +13192,200 @@ async function fillLastAmounts(db, type, rows, months) {
   return out
 }
 
+// ════════════════════════════════════════════════════════════
+// 月度体检（GET /month-audit）与客户×月矩阵（GET /party-month-matrix）
+//
+// 为什么要有这两个：客户 70 多家、一个人记账，最难发现的错不是「打错一个数字」
+// （开单时 orderChecks 已经会拦），而是「这个月本该有单，却没有」——账面上看不出来，
+// 月底对账才发现差几万。/anomaly 只抓「暴涨」（某类支出、某个客户接单翻倍），
+// 抓不到「没有」。这里五条规则全部只读、不改任何账：
+//   ① 漏录：前 3 个月有单，本月 0 单
+//   ② 骤降：本月比前 3 个月平均值少一半以上（少打一位数的典型样子）
+//   ③ 0 元单：本月有金额 <= 0 的单（欠款和毛利都会算不准）
+//   ④ 同月同额重复：同一单位、同一金额，本月出现 2 次以上
+//   ⑤ 逾期仍在开单：已欠超 90 天，本月又给他开了新单
+// 体检只出清单，不替用户改；每条都带「是哪家、多少钱、可能是什么原因」。
+// ════════════════════════════════════════════════════════════
+const AUDIT_DROP_RATIO = 0.5      // 本月 / 前 3 月均值 低于这个比例 → 提醒
+const AUDIT_MIN_AMT = 1000        // 金额太小的店不当真（几十块不打扰）
+const AUDIT_OVERDUE_DAYS = 90     // 欠款超过这么多天还在开单 → 提醒
+const AUDIT_MATRIX_MAX = 300      // 矩阵最多返这么多家（70 家用不上，防极端情况）
+
+// ¥12,000.00 —— 体检清单里金额要一眼看清，不能写成 12000
+const moneyText = (x) => {
+  const v = round2(num(x))
+  const parts = Math.abs(v).toFixed(2).split('.')
+  return (v < 0 ? '-¥' : '¥') + parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + parts[1]
+}
+
+// 往回数 n 个月，升序返回（最后一个是最近的）
+function monthsBack(month, n) {
+  const out = []
+  let m = month
+  for (let i = 0; i < n; i++) { m = lastMonthOf(m); out.unshift(m) }
+  return out
+}
+
+// 单位×月 的金额与笔数。ar 读 orders.customer，ap 读 payables.supplier。
+function partyAmtCols(type) {
+  const isAr = type !== 'ap'
+  return {
+    isAr,
+    who: isAr ? 'customer' : 'supplier',
+    amt: isAr ? 'price' : 'amount',
+    tbl: isAr ? 'orders' : 'payables',
+    unit: isAr ? '客户' : '供应商'
+  }
+}
+
+async function partyMonthRows(db, cols, months) {
+  const ph = months.map(() => '?').join(',')
+  const sql = `SELECT substr(created_at,1,7) AS m, COALESCE(${cols.who},'') AS p,
+      ${SUM_MONEY(cols.amt)} AS amt, COUNT(*) AS cnt,
+      SUM(CASE WHEN COALESCE(${cols.amt},0) <= 0 THEN 1 ELSE 0 END) AS zero_cnt
+    FROM ${cols.tbl} WHERE substr(created_at,1,7) IN (${ph}) GROUP BY m, p`
+  const rs = (await db.prepare(sql).bind(...months).all()).results || []
+  const map = {}
+  rs.forEach((r) => {
+    const p = String(r.p || '（未填单位）')
+    const o = map[p] || (map[p] = {})
+    o[String(r.m)] = { amt: num(r.amt), cnt: num(r.cnt), zero: num(r.zero_cnt) }
+  })
+  return map
+}
+
+// 本月体检：五条规则跑一遍，出一张「要立刻看 / 留意」清单
+app.get('/month-audit', async (c) => {
+  const db = c.env.DB
+  const cols = partyAmtCols(String(c.req.query('type') || 'ar') === 'ap' ? 'ap' : 'ar')
+  const give = String(c.req.query('month') || '')
+  const month = MONTH_RE.test(give) ? give : todayIso().slice(0, 7)
+  const prev = monthsBack(month, 3)
+  const map = await partyMonthRows(db, cols, prev.concat([month]))
+  const amtOf = (p, m) => (map[p] && map[p][m] ? map[p][m].amt : 0)
+  const items = []
+
+  // ①②③ 逐家过一遍
+  Object.keys(map).forEach((p) => {
+    const cur = amtOf(p, month)
+    const hs = prev.map((m) => amtOf(p, m))
+    const have = hs.filter((x) => x > 0)
+    const prevAvg = have.length ? have.reduce((a, x) => a + x, 0) / have.length : 0
+    const lastHas = hs.slice().reverse().find((x) => x > 0) || 0
+    // ① 漏录：以前有，这个月一张都没有
+    if (cur <= 0 && lastHas > 0) {
+      items.push({
+        tone: 'bad', kind: 'missing', party: p, cur: 0, prev: round2(lastHas),
+        text: `${p} 前几个月一直在做（最近一次 ${moneyText(lastHas)}），${month} 一张单都没有 —— 是这月没做，还是录漏了？`
+      })
+      return
+    }
+    // ② 骤降：不为 0 但少了一半以上
+    if (cur > 0 && prevAvg >= AUDIT_MIN_AMT && cur < prevAvg * AUDIT_DROP_RATIO) {
+      items.push({
+        tone: 'warn', kind: 'drop', party: p, cur: round2(cur), prev: round2(prevAvg),
+        text: `${p} ${month} 只记了 ${moneyText(cur)}，前 3 个月平均 ${moneyText(prevAvg)} —— 少了一半以上，是不是少打了一位数、或者漏了一张单？`
+      })
+    }
+    // ③ 0 元单
+    const z = map[p][month] ? map[p][month].zero : 0
+    if (z > 0) {
+      items.push({
+        tone: 'warn', kind: 'zero', party: p, cur: round2(cur), prev: 0,
+        text: `${p} ${month} 有 ${z} 张 0 元（或负数）的单 —— 价格没谈好就先记了？这种单会把欠款和毛利都算歪。`
+      })
+    }
+  })
+
+  // ④ 同月同额重复：同一家、同一金额出现 2 次以上
+  const dupRows = (await db.prepare(`SELECT COALESCE(${cols.who},'') AS p,
+      ROUND(COALESCE(${cols.amt},0),2) AS amt, COUNT(*) AS cnt
+    FROM ${cols.tbl} WHERE substr(created_at,1,7)=? AND COALESCE(${cols.amt},0) > 0
+    GROUP BY p, ROUND(COALESCE(${cols.amt},0),2) HAVING COUNT(*) >= 2`).bind(month).all()).results || []
+  dupRows.forEach((r) => {
+    const p = String(r.p || '（未填单位）')
+    items.push({
+      tone: 'warn', kind: 'dupe', party: p, cur: round2(num(r.amt)), prev: 0,
+      text: `${p} ${month} 有 ${num(r.cnt)} 张金额都是 ${moneyText(num(r.amt))} 的单 —— 如果是一次送货分两次记、或者重复点了保存，删掉多余的；如果真是两笔，把品名写清楚好区分。`
+    })
+  })
+
+  // ⑤ 逾期仍在开单（只有应收有这回事）
+  if (cols.isAr) {
+    const od = (await db.prepare(`SELECT customer AS p,
+        SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)) AS owe, MIN(created_at) AS first_at
+      FROM orders WHERE price - COALESCE(paid,0) - COALESCE(written_off,0) > 0.005
+        AND substr(created_at,1,7) < ?
+        AND date(created_at) <= date('now', '-${AUDIT_OVERDUE_DAYS} day')
+      GROUP BY customer`).bind(month).all()).results || []
+    od.forEach((r) => {
+      const p = String(r.p || '（未填单位）')
+      const cur = amtOf(p, month)
+      if (cur <= 0) return
+      items.push({
+        tone: 'warn', kind: 'overdue', party: p, cur: round2(cur), prev: round2(num(r.owe)),
+        text: `${p} 还有 ${moneyText(num(r.owe))} 元欠着超过 ${AUDIT_OVERDUE_DAYS} 天（最早一张 ${String(r.first_at || '').slice(0, 10)}），${month} 又给他开了 ${moneyText(cur)} —— 先收一笔再发下一批，或者把信用额度调低。`
+      })
+    })
+  }
+
+  // 要立刻看的排前面，同类按金额大的排前面
+  const order = { missing: 0, dupe: 1, drop: 2, zero: 3, overdue: 4 }
+  items.sort((a, b) => (a.tone === b.tone ? (order[a.kind] - order[b.kind]) || (b.prev - a.prev) : (a.tone === 'bad' ? -1 : 1)))
+  items.forEach((it) => { it.k = it.kind + '|' + it.party })
+
+  const bad = items.filter((x) => x.tone === 'bad').length
+  const warn = items.length - bad
+  const checked = Object.keys(map).length
+  const summary = items.length === 0
+    ? `${month} 体检：${checked} 家${cols.unit}过了一遍，五条规则都没发现问题 —— 该有的单都有，没有 0 元单、没有重复单。`
+    : `${month} 体检：${checked} 家${cols.unit}里，${bad} 条要立刻看，${warn} 条留意。`
+  return c.json({ ok: true, month, type: cols.isAr ? 'ar' : 'ap', prev_months: prev, checked, counts: { bad, warn, total: items.length }, summary, items })
+})
+
+// 客户×月矩阵：70 家 × 12 个月，一眼看出哪个格子是空的
+app.get('/party-month-matrix', async (c) => {
+  const db = c.env.DB
+  const cols = partyAmtCols(String(c.req.query('type') || 'ar') === 'ap' ? 'ap' : 'ar')
+  const yGive = String(c.req.query('year') || '')
+  const year = /^\d{4}$/.test(yGive) ? yGive : todayIso().slice(0, 4)
+  const months = []
+  for (let i = 1; i <= 12; i++) months.push(year + '-' + String(i).padStart(2, '0'))
+  const rs = (await db.prepare(`SELECT substr(created_at,1,7) AS m, COALESCE(${cols.who},'') AS p,
+      ${SUM_MONEY(cols.amt)} AS amt, COUNT(*) AS cnt
+    FROM ${cols.tbl} WHERE substr(created_at,1,4)=? GROUP BY m, p`).bind(year).all()).results || []
+  const by = {}
+  rs.forEach((r) => {
+    const p = String(r.p || '（未填单位）')
+    const o = by[p] || (by[p] = { p: p, cells: {}, total: 0, cnt: 0 })
+    o.cells[String(r.m)] = { amt: round2(num(r.amt)), cnt: num(r.cnt) }
+    o.total += num(r.amt)
+    o.cnt += num(r.cnt)
+  })
+  const monthTot = months.map(() => 0)
+  const rows = Object.keys(by).map((k) => {
+    const o = by[k]
+    let blank = 0
+    const cells = months.map((m, i) => {
+      const cell = o.cells[m] || { amt: 0, cnt: 0 }
+      if (!(cell.amt > 0)) blank++
+      monthTot[i] += cell.amt
+      return { m: m, amt: round2(cell.amt), cnt: cell.cnt, blank: !(cell.amt > 0) }
+    })
+    return { party: o.p, cells: cells, total: round2(o.total), cnt: o.cnt, blank: blank }
+  })
+  rows.sort((a, b) => b.total - a.total)
+  const cut = rows.slice(0, AUDIT_MATRIX_MAX)
+  const grand = round2(rows.reduce((a, r) => a + r.total, 0))
+  const empty = rows.filter((r) => r.total <= 0).length
+  return c.json({
+    ok: true, year, type: cols.isAr ? 'ar' : 'ap', months,
+    rows: cut, more: rows.length > cut.length ? rows.length - cut.length : 0,
+    totals: { months: monthTot.map((x) => round2(x)), grand, parties: rows.length, empty },
+    summary: `${year} 年 ${rows.length} 家${cols.unit}，合计 ${moneyText(grand)}；空着的格子 ${rows.reduce((a, r) => a + r.blank, 0)} 个${empty ? `，全年一张单都没有的 ${empty} 家` : ''}。`
+  })
+})
+
 app.get('/party-pick', async (c) => {
   const db = c.env.DB
   const u = new URL(c.req.url)

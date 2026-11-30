@@ -1,0 +1,140 @@
+// 第 26 轮回归：月度「该有没有」体检 + 客户×月矩阵
+//   GET /month-audit        五条规则：漏录 / 骤降 / 0 元单 / 同月同额重复 / 逾期仍在开单
+//   GET /party-month-matrix 单位 × 12 个月金额矩阵（空格看得见）
+//
+// 跑法：node scripts/test-audit-matrix.mjs --data /tmp/fa_a4
+//       （--data 指服务用的数据目录：0 元单开单接口不让建，只能直接写库造一个反例）
+//       node scripts/test-audit-matrix.mjs --base http://127.0.0.1:8787 --key 你的口令
+import { harness } from './_harness.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const h = harness({ tag: 'am' })
+const { ok, no, yes, eq, get, post, finish, TAG, MONTH } = h
+
+const dataArg = (() => {
+  const i = process.argv.indexOf('--data')
+  return i > 0 ? process.argv[i + 1] : ''
+})()
+
+const back = (ym, n) => {
+  let y = Number(ym.slice(0, 4))
+  let m = Number(ym.slice(5, 7))
+  for (let i = 0; i < n; i++) { m -= 1; if (m <= 0) { m = 12; y -= 1 } }
+  return y + '-' + String(m).padStart(2, '0')
+}
+const P1 = back(MONTH, 1)
+const P2 = back(MONTH, 2)
+const P3 = back(MONTH, 3)
+const YEAR = MONTH.slice(0, 4)
+const day = (ym, d) => ym + '-' + String(d).padStart(2, '0')
+
+// 名字不带数字（带数字会被导入解析当成金额）
+const A = '甲稳定客户' + TAG      // 四个月都正常 → 不该被点名
+const B = '乙漏录客户' + TAG      // 前两个月有，本月 0 → 漏录
+const C = '丙骤降客户' + TAG      // 上月 20000，本月 3000 → 骤降
+const D = '丁零元客户' + TAG      // 本月 0 元单 → 0 元单
+const E = '戊重复客户' + TAG      // 本月两张同额 6600 → 重复
+const F = '己欠久客户' + TAG      // 三个月前欠 9000 未付，本月又开 4000 → 逾期仍在开单
+const G = '庚新客户' + TAG        // 只有本月 → 不该被点名
+
+const add = async (name, ym, price, extra) => {
+  const r = await post('/orders', Object.assign({ customer: name, item_name: '测试件', price: price, date: day(ym, 15) }, extra || {}))
+  return r
+}
+
+console.log('\n=== 造数据（前三个月 ' + P3 + ' / ' + P2 + ' / ' + P1 + '，本月 ' + MONTH + '）===')
+// 甲只造最近 2 个月 + 本月：老过 90 天的单会被「逾期仍在开单」抓到（那是对的），
+// 拿它当「正常客户」样本会误判成测试失败
+yes('甲 09 月 5200', (await add(A, P2, 5200)).status === 200)
+yes('甲 10 月 5100', (await add(A, P1, 5100)).status === 200)
+yes('甲 11 月 5000', (await add(A, MONTH, 5000)).status === 200)
+yes('乙 09 月 8000', (await add(B, P2, 8000)).status === 200)
+yes('乙 10 月 8000', (await add(B, P1, 8000)).status === 200)
+yes('丙 10 月 20000', (await add(C, P1, 20000)).status === 200)
+yes('丙 11 月 3000', (await add(C, MONTH, 3000)).status === 200)
+yes('戊 11 月 6600（第一张）', (await add(E, MONTH, 6600)).status === 200)
+yes('戊 11 月 6600（第二张）', (await add(E, MONTH, 6600)).status === 200)
+const f1 = await add(F, P3, 9000)
+yes('己 三个月前 9000 未付', f1.status === 200)
+yes('己 11 月又开 4000', (await add(F, MONTH, 4000)).status === 200)
+yes('庚 11 月 2000（新客户）', (await add(G, MONTH, 2000)).status === 200)
+
+// 0 元单：开单接口不建（单价必须 > 0），只能直接写库造反例
+if (dataArg) {
+  const file = path.join(dataArg, 'book1.db')
+  if (fs.existsSync(file)) {
+    const db = new DatabaseSync(file)
+    db.prepare("INSERT INTO orders (customer,item_name,price,status,paid,created_at,month) VALUES (?,?,?,?,?,?,?)")
+      .run(D, '零元测试件', 0, 0, 0, day(MONTH, 20) + 'T09:00:00.000Z', MONTH)
+    db.close()
+    yes('丁 11 月 0 元单已写库', true)
+  } else {
+    no('数据目录里没有 book1.db：' + file)
+  }
+} else {
+  console.log('（没给 --data，跳过 0 元单造数，第 ③ 条规则只验不报错）')
+}
+
+console.log('\n=== ① 月度体检 /month-audit ===')
+const au = await get('/month-audit?type=ar&month=' + MONTH)
+yes('接口 200 且 ok', au.status === 200 && au.d && au.d.ok, au)
+const items = (au.d && au.d.items) || []
+const kinds = items.map((x) => x.kind)
+const at = (kind, party) => items.find((x) => x.kind === kind && x.party === party)
+eq('月份回显', au.d && au.d.month, MONTH)
+eq('前三个月回显', JSON.stringify(au.d && au.d.prev_months), JSON.stringify([P3, P2, P1]))
+yes('抓到「漏录」', kinds.includes('missing'))
+yes('漏录点的是乙', !!at('missing', B), items.filter((x) => x.kind === 'missing'))
+yes('漏录语气包含「一张单都没有」', !!at('missing', B) && /一张单都没有/.test(at('missing', B).text))
+yes('抓到「骤降」', !!at('drop', C))
+yes('骤降带上前三个月均值', !!at('drop', C) && at('drop', C).prev > 0)
+yes('抓到「同月同额重复」', !!at('dupe', E))
+yes('重复文案里金额是 6600', !!at('dupe', E) && /6,600/.test(at('dupe', E).text), at('dupe', E))
+yes('抓到「逾期仍在开单」', !!at('overdue', F))
+yes('逾期文案带 90 天', !!at('overdue', F) && /90 天/.test(at('overdue', F).text))
+if (dataArg) yes('抓到「0 元单」', !!at('zero', D))
+const textAll = items.map((x) => x.text).join(' ')
+yes('正常客户甲没被点名', !textAll.includes(A), textAll.slice(0, 200))
+yes('新客户庚没被点名', !textAll.includes(G))
+yes('要立刻看的排在最前', items.length === 0 || items[0].tone === 'bad')
+yes('条数统计与清单一致', au.d.counts.total === items.length)
+yes('bad + warn = total', au.d.counts.bad + au.d.counts.warn === au.d.counts.total)
+yes('summary 里带月份', new RegExp(MONTH).test(au.d.summary || ''))
+
+console.log('\n=== ② 客户×月矩阵 /party-month-matrix ===')
+const mx = await get('/party-month-matrix?type=ar&year=' + YEAR)
+yes('接口 200 且 ok', mx.status === 200 && mx.d && mx.d.ok, mx)
+eq('12 个月', (mx.d.months || []).length, 12)
+eq('年份回显', mx.d.year, YEAR)
+const rowA = (mx.d.rows || []).find((r) => r.party === A)
+const rowB = (mx.d.rows || []).find((r) => r.party === B)
+yes('矩阵里有甲', !!rowA)
+eq('甲全年合计 15300', rowA && rowA.total, 15300)
+eq('甲空 9 格（12 - 3）', rowA && rowA.blank, 9)
+const cellOf = (row, ym) => (row.cells || []).find((c) => c.m === ym)
+eq('甲 ' + P2 + ' 金额', cellOf(rowA, P2).amt, 5200)
+eq('甲 ' + MONTH + ' 金额', cellOf(rowA, MONTH).amt, 5000)
+eq('乙空 10 格', rowB && rowB.blank, 10)
+const sumTotals = (mx.d.rows || []).reduce((a, r) => a + r.total, 0)
+yes('各家合计之和 = 总计', Math.abs(sumTotals - mx.d.totals.grand) < 0.01, sumTotals + ' vs ' + mx.d.totals.grand)
+const sumMonths = (mx.d.totals.months || []).reduce((a, x) => a + x, 0)
+yes('每月合计之和 = 总计', Math.abs(sumMonths - mx.d.totals.grand) < 0.01)
+eq('家数回显', mx.d.totals.parties, (mx.d.rows || []).length)
+yes('按金额从大到小排', (mx.d.rows || []).length < 2 || mx.d.rows[0].total >= mx.d.rows[1].total)
+yes('单元格带「空」标记', (rowA.cells || []).filter((c) => c.blank).length === 9)
+yes('summary 带年份与家数', new RegExp(YEAR).test(mx.d.summary || '') && /家客户/.test(mx.d.summary || ''), mx.d.summary)
+
+console.log('\n=== ③ 空月份不炸 ===')
+const empty = await get('/month-audit?type=ar&month=2019-03')
+yes('很久以前的月份也能跑', empty.status === 200 && empty.d && empty.d.ok)
+eq('那会儿一条单都没有 → 0 条', (empty.d.items || []).length, 0)
+yes('空月份 summary 说明没发现问题', /没发现问题/.test(empty.d.summary || ''), empty.d.summary)
+const bad = await get('/month-audit?type=ar&month=2026-13')
+yes('乱填月份回落到本月，不报错', bad.status === 200 && bad.d && bad.d.ok)
+const mxEmpty = await get('/party-month-matrix?type=ar&year=2019')
+yes('空年份矩阵也能跑', mxEmpty.status === 200 && mxEmpty.d && mxEmpty.d.ok)
+eq('空年份 0 行', (mxEmpty.d.rows || []).length, 0)
+
+finish('月度体检 + 客户×月矩阵')

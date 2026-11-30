@@ -594,6 +594,32 @@
         <button class="btn" size="mini" bindtap="openCollect" data-type="ar">📣 催款清单（谁欠得久先催谁）</button>
         <button class="btn ghost" size="mini" bindtap="openCollectPlan" data-type="ar">📅 这周催款排班</button>
         <button class="btn ghost" size="mini" bindtap="copyLastMonth">📋 套用上月单子</button>
+        <button class="btn ghost" size="mini" bindtap="openAudit">🔎 本月体检</button>
+        <button class="btn ghost" size="mini" bindtap="openMatrix">📊 客户×月矩阵</button>
+      </view>
+      <view class="prev" wx:if="{{audit}}">
+        <view class="prev-h">{{audit.summary}}</view>
+        <view class="aline {{item.tone}}" wx:for="{{audit.items}}" wx:key="k">{{item.text}}</view>
+        <view class="frow">
+          <button class="btn ghost" size="mini" bindtap="copyAudit">📋 复制这份体检</button>
+          <button class="btn ghost" size="mini" bindtap="closeAudit">收起</button>
+        </view>
+      </view>
+      <view class="prev" wx:if="{{matrix}}">
+        <view class="prev-h">{{matrix.summary}}</view>
+        <scroll-view scroll-x class="mx-wrap">
+          <view class="mx-row mx-head">
+            <text class="mx-c mx-p">客户</text>
+            <text class="mx-c" wx:for="{{matrix.heads}}" wx:key="*this">{{item}}</text>
+            <text class="mx-c mx-tot">合计</text>
+          </view>
+          <view class="mx-row" wx:for="{{matrix.rows}}" wx:key="party">
+            <text class="mx-c mx-p">{{item.party}}</text>
+            <text class="mx-c {{c.blank?'mx-blank':''}}" wx:for="{{item.cells}}" wx:for-item="c" wx:key="m">{{c.t}}</text>
+            <text class="mx-c mx-tot">{{item.t}}</text>
+          </view>
+        </scroll-view>
+        <view class="frow"><button class="btn ghost" size="mini" bindtap="closeMatrix">收起</button></view>
       </view>
       <view class="prev" wx:if="{{collect}}">
         <view class="prev-h">【{{collect.type_text}}清单】{{collect.count}} 家 · 合计 {{collect.total}} 元（按「欠得久 × 欠得多」排）</view>

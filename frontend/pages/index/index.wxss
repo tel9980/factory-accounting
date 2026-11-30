@@ -514,3 +514,12 @@
 .tip.red { color: #d93025; }
 
 .bar-sub { color: #8a8f99; font-size: 22rpx; }
+
+/* 客户×月矩阵（第 26 轮）：横向滚动，空格留白一眼看得见 */
+.mx-wrap { margin-top: 6rpx; }
+.mx-row { display: flex; align-items: center; }
+.mx-head .mx-c { color: #8a94a6; font-size: 22rpx; }
+.mx-c { width: 76rpx; flex: none; text-align: right; font-size: 24rpx; color: #333; padding: 6rpx 0; }
+.mx-p { width: 220rpx; text-align: left; }
+.mx-tot { width: 120rpx; font-weight: 600; }
+.mx-blank { color: #d9dde5; }

@@ -305,7 +305,7 @@ Page({
       ] }
     ],
     health: {}, health_done: false, err_shown: false, err_days: 7, err_count: 0, err_groups: [], err_rows: [],
-    hc: null, hc_open: false, hr: null, hr_open: false, cb: null, cb_month: '', cb2: null, cb2_month: '', yc: null, yc_year: '', cr: null, lb: null, lb_month: '', ec: null, ec_month: '', mbr: null, ns_open: false, bck: null, mtip: null, sb: null, sb_month: '', me: null, dbk: null, pb: null, pa: null, pb_kw: '', price_tip: '', price_warn: '', price_last: 0, ic: null, ic_month: '', import_type: 0, import_text: '', import_preview: null, fill_last: false, party_pins: {}, recon: null, recon_log: null, rec_prog: null, rec_dun: null, import_log: null, imp_docs: null, dbst: null, term_default: '0', pipe: null, pbal: null, pbal_type: 'ar',
+    hc: null, hc_open: false, hr: null, hr_open: false, cb: null, cb_month: '', cb2: null, cb2_month: '', yc: null, yc_year: '', cr: null, lb: null, lb_month: '', ec: null, ec_month: '', mbr: null, ns_open: false, bck: null, mtip: null, sb: null, sb_month: '', me: null, dbk: null, pb: null, pa: null, pb_kw: '', price_tip: '', price_warn: '', price_last: 0, ic: null, ic_month: '', import_type: 0, import_text: '', import_preview: null, fill_last: false, party_pins: {}, audit: null, matrix: null, recon: null, recon_log: null, rec_prog: null, rec_dun: null, import_log: null, imp_docs: null, dbst: null, term_default: '0', pipe: null, pbal: null, pbal_type: 'ar',
     terms: [], terms_unset: [], term_party: '', term_days: '30', term_cycle: '30', term_day: '', rc: null, collect: null, cp: null, rb: null, rb_month: '', dr: null, dr_month: '', tg: null, tadv: null, term_auto: false,
     packs: [], fc: null, due: null, risk: null,
     import_hint: '每行一条，用逗号分隔，末尾可带日期（如 07-05）\n应收：客户,产品,金额\n应付：供应商,金额,备注\n支出：金额,分类,备注\n借支：员工,金额,备注\n报销：员工,金额,分类,备注\n期初应收：客户,金额（不带日期默认记年初）\n期初应付：供应商,金额（不带日期默认记年初）',
@@ -3526,6 +3526,50 @@ Page({
   },
   onImportType(e) { this.setData({ import_type: Number(e.detail.value) }) },
   onImportText(e) { this.setData({ import_text: e.detail.value }) },
+  // 本月体检：漏录 / 骤降 / 0 元单 / 同月同额重复 / 逾期仍在开单，五条规则一次跑完（只读，不改账）
+  openAudit() {
+    wx.showLoading({ title: '体检中…' })
+    this.req({
+      url: API_BASE + '/month-audit?type=ar',
+      success: (res) => {
+        wx.hideLoading()
+        const d = res.data || {}
+        if (!d.ok) return wx.showToast({ title: d.error || '体检没跑起来', icon: 'none' })
+        this.setData({ audit: d })
+        if (!(d.items || []).length) wx.showToast({ title: '这个月没发现问题', icon: 'success' })
+      },
+      fail: () => { wx.hideLoading(); wx.showToast({ title: '网络不通，稍后再试', icon: 'none' }) }
+    })
+  },
+  closeAudit() { this.setData({ audit: null }) },
+  copyAudit() {
+    const d = this.data.audit
+    if (!d) return
+    const lines = [d.summary].concat((d.items || []).map((x) => '· ' + x.text))
+    wx.setClipboardData({ data: lines.join('\n') })
+  },
+  // 客户×月矩阵：70 家 × 12 个月，哪个格子空着一眼看得见；金额按万显示省地方
+  openMatrix() {
+    const y = String(new Date(Date.now() + 8 * 3600 * 1000).getUTCFullYear())
+    wx.showLoading({ title: '整理中…' })
+    this.req({
+      url: API_BASE + '/party-month-matrix?type=ar&year=' + y,
+      success: (res) => {
+        wx.hideLoading()
+        const d = res.data || {}
+        if (!d.ok) return wx.showToast({ title: d.error || '没有数据', icon: 'none' })
+        const short = (v) => (!v ? '' : (v >= 10000 ? (v / 10000).toFixed(1) + '万' : String(Math.round(v))))
+        d.heads = (d.months || []).map((m) => m.slice(5))
+        ;(d.rows || []).forEach((r) => {
+          r.t = short(r.total)
+          ;(r.cells || []).forEach((c) => { c.t = short(c.amt) })
+        })
+        this.setData({ matrix: d })
+      },
+      fail: () => { wx.hideLoading(); wx.showToast({ title: '网络不通，稍后再试', icon: 'none' }) }
+    })
+  },
+  closeMatrix() { this.setData({ matrix: null }) },
   toggleFillLast() { this.setData({ fill_last: !this.data.fill_last }) },
   // A2：预览里「只写了单位、金额空着」的行，用上月同单位金额补上（只补空的，手填的一个字都不动）
   fillLastFromPrev() {
