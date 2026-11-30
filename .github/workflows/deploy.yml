@@ -591,20 +591,37 @@ jobs:
         # 以前前面任何一步红它就 skipped —— 那正是最需要它的时候。
         if: always() && steps.deploy.outcome == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
+          # 第 28 轮：这里以前只问一次 /version，会误报红。
+          # Worker 部署完成后边缘节点有几个到几十秒的传播窗口，这期间 /version 可能还是上一版；
+          # 只问一次就 exit 1，等于「部署明明成功、CI 却报线上不是这次代码」，还会误导人去回滚。
+          # 现在改成最多等 90 秒再判失败（真没部署上去的话，90 秒后照样红）。
           node -e '
             const sha = process.env.GITHUB_SHA || "";
             const fs = require("fs");
-            fetch("https://jz.qy663.de5.net/version").then((r) => r.json()).then((d) => {
-              const live = String(d.commit || "");
-              const same = live && (live === sha || sha.startsWith(live) || live.startsWith(sha.slice(0, 7)));
-              const lines = ["## 线上版本", "", "- 这次 push：`" + sha + "`", "- 线上在跑：`" + (live || "不知道") + "`", "- 版本号：`" + String(d.version || "") + "`"];
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const same = (live) => !!live && (live === sha || sha.startsWith(live) || live.startsWith(sha.slice(0, 7)));
+            (async () => {
+              let d = {}, live = "", tries = 0;
+              for (let i = 0; i < 10; i++) {
+                tries = i + 1;
+                try {
+                  const r = await fetch("https://jz.qy663.de5.net/version", { cache: "no-store" });
+                  d = await r.json();
+                } catch (e) {
+                  d = { error: String((e && e.message) || e) };
+                }
+                live = String(d.commit || "");
+                if (same(live)) break;
+                if (i < 9) await sleep(9000);
+              }
+              const lines = ["## 线上版本", "", "- 这次 push：`" + sha + "`", "- 线上在跑：`" + (live || "不知道") + "`", "- 版本号：`" + String(d.version || "") + "`", "- 问了 " + tries + " 次"];
               fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
               console.log(lines.join(" "));
-              if (!same) {
-                console.error("::error title=线上不是这次 push 的代码::线上 commit=" + (live || "空") + "，这次 push=" + sha);
+              if (!same(live)) {
+                console.error("::error title=线上不是这次 push 的代码::等了约 90 秒，线上 commit=" + (live || "空") + "，这次 push=" + sha);
                 process.exit(1);
               }
-            }).catch((e) => { console.error("::error title=问不到 /version::" + e.message); process.exit(1); });
+            })();
           '
 
       # 线上表结构对比：本机自检只能证明「schema.sql 在空库上建得出来」，
