@@ -3529,7 +3529,7 @@ app.get('/cash-forecast', async (c) => {
   const failed = []
   const P = (sql, ...b) => db.prepare(sql).bind(...b).first().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return null })
   const PA = (sql, ...b) => db.prepare(sql).bind(...b).all().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return { results: [] } })
-  const [accs, arDue, apDue, arTop, apTop, recent] = await Promise.all([
+  const [accs, arDue, apDue, arTop, apTop, recent, arOver, apOver] = await Promise.all([
     // 第 17 轮 B1：这一条以前不记失败 —— 账户余额查挂了 → cash=0 且 failed 为空 →
     // 走「钱不够」分支，输出「这 14 天要付 X 元，账上只有 0 元，差 Y 元，先把 Z 的催回来」。
     // 这是最容易被照着去做错周转决定的那种假警报。
@@ -3544,7 +3544,19 @@ app.get('/cash-forecast', async (c) => {
     PA(`SELECT supplier party, (amount - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt, substr(due_date,1,10) due
         FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?
         ORDER BY left_amt DESC LIMIT 5`, today, to),
-    PA(`SELECT direction, ${SUM_MONEY('amount')} t FROM ledger WHERE cash=1 AND substr(created_at,1,10) >= ? GROUP BY direction`, ago90)
+    PA(`SELECT direction, ${SUM_MONEY('amount')} t FROM ledger WHERE cash=1 AND substr(created_at,1,10) >= ? GROUP BY direction`, ago90),
+    // 第 29 轮（模拟数据压测查出来的）：以前只看「今天到 today+days 之间到期」的单，
+    // 已经逾期的应收/应付一条不算、也不提。结果账上压着 728 万逾期应收、供应商那边还有
+    // 逾期未付，页面却写「这 14 天的钱够用，要付 0 元」—— 老板照着这句就不再催款了。
+    // 逾期应付是「已经该付」，必须算进要付的钱；逾期应收不能当成准到的钱，但必须说出来。
+    P(`SELECT COUNT(*) n, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} t,
+        MIN(substr(COALESCE(due_date,''),1,10)) oldest FROM orders
+        WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005
+          AND substr(COALESCE(due_date,''),1,10) <> '' AND substr(COALESCE(due_date,''),1,10) < ?`, today),
+    P(`SELECT COUNT(*) n, ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} t,
+        MIN(substr(COALESCE(due_date,''),1,10)) oldest FROM payables
+        WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005
+          AND substr(COALESCE(due_date,''),1,10) <> '' AND substr(COALESCE(due_date,''),1,10) < ?`, today)
   ])
   const noDue = await db.prepare(`SELECT
       (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date = '')) ar_n,
@@ -3557,12 +3569,21 @@ app.get('/cash-forecast', async (c) => {
   const inT = round2(((recent.results || []).find((x) => x.direction === 'in') || {}).t)
   const outT = round2(((recent.results || []).find((x) => x.direction === 'out') || {}).t)
   const dailyNet = round2((inT - outT) / 90)
-  const optimistic = round2(cash + arT - apT)
-  const safe = round2(cash - apT)
+  const arOvT = round2(num(arOver && arOver.t)), arOvN = num(arOver && arOver.n)
+  const apOvT = round2(num(apOver && apOver.t)), apOvN = num(apOver && apOver.n)
+  // 「要付」含已逾期的（已经过了约定日期，法律上就该付了）；「该收」不含逾期的
+  // （逾期不等于收得到，不能拿它当准钱），但会在下面单独列出来提醒去催。
+  const mustPay = round2(apT + apOvT)
+  const optimistic = round2(cash + arT - mustPay)
+  const safe = round2(cash - mustPay)
   const rows = [
     { k: 'cash', label: '现在账上现金', amount: cash, note: (accs || []).length ? (accs || []).map((a) => a.name + ' ' + a.balance).join('、') : '还没记账户' },
     { k: 'ar', label: days + ' 天内该收（' + num(arDue && arDue.n) + ' 笔）', amount: arT, note: '按约定日期能到账的话' },
     { k: 'ap', label: days + ' 天内该付（' + num(apDue && apDue.n) + ' 笔）', amount: apT, note: '房租、工资、材料款都算' },
+    ...(apOvN ? [{ k: 'ap_over', label: '已逾期没付（' + apOvN + ' 笔）', amount: apOvT,
+      note: '已经过了约定日期，越早安排越好' + (apOver && apOver.oldest ? '，最早 ' + String(apOver.oldest).slice(0, 10) + ' 就到期了' : '') }] : []),
+    ...(arOvN ? [{ k: 'ar_over', label: '已逾期没收回（' + arOvN + ' 笔）', amount: arOvT,
+      note: '逾期不等于收不到，催回来就是现金；这里没把它算进「该收」' }] : []),
     { k: 'safe', label: '就算一分钱收不回，够不够付', amount: safe, note: safe >= 0 ? '够，余 ' + round2(safe) + ' 元' : '差 ' + round2(-safe) + ' 元' },
     { k: 'opt', label: '应收都按时到账的话', amount: optimistic, note: optimistic >= 0 ? '够，余 ' + round2(optimistic) + ' 元' : '还差 ' + round2(-optimistic) + ' 元' }
   ]
@@ -3572,21 +3593,28 @@ app.get('/cash-forecast', async (c) => {
   else if (safe < 0) {
     const t0 = (apTop.results || [])[0]
     const a0 = (arTop.results || [])[0]
-    advice = '这 ' + days + ' 天要付 ' + apT + ' 元，账上只有 ' + cash + ' 元，差 ' + round2(-safe) + ' 元。'
+    advice = '这 ' + days + ' 天要付 ' + mustPay + ' 元，账上只有 ' + cash + ' 元，差 ' + round2(-safe) + ' 元。'
     if (a0) advice += '先把 ' + a0.party + ' 的 ' + round2(num(a0.left_amt)) + ' 元催回来（' + a0.due + ' 到期）。'
     if (t0) advice += '实在来不及，和 ' + t0.party + ' 说一声晚几天付。'
   } else if (optimistic < 0) {
-    advice = '账上够付，但要把该收的 ' + arT + ' 元收回来才周转得开——现在账上 ' + cash + ' 元，要付 ' + apT + ' 元。'
+    advice = '账上够付，但要把该收的 ' + arT + ' 元收回来才周转得开——现在账上 ' + cash + ' 元，要付 ' + mustPay + ' 元。'
   } else {
-    advice = '这 ' + days + ' 天的钱够用：账上 ' + cash + ' 元，要付 ' + apT + ' 元，还要收 ' + arT + ' 元。'
+    advice = '这 ' + days + ' 天的钱够用：账上 ' + cash + ' 元，要付 ' + mustPay + ' 元，还要收 ' + arT + ' 元。'
   }
+  const ovNote = (apOvN || arOvN)
+    ? '\n另外：' + (apOvN ? '有 ' + apOvT + ' 元应付已经逾期（' + apOvN + ' 笔），这部分是眼下最急的' : '')
+      + (apOvN && arOvN ? '；' : '')
+      + (arOvN ? '有 ' + arOvT + ' 元应收已经逾期（' + arOvN + ' 笔），最久的 ' + String((arOver && arOver.oldest) || '').slice(0, 10) + ' 就到期了 —— 催回来比等新单快' : '')
+    : ''
   const ndArN = num(noDue && noDue.ar_n)
   const ndApN = num(noDue && noDue.ap_n)
   const ndArT = round2(num(noDue && noDue.ar_t))
   const ndApT = round2(num(noDue && noDue.ap_t))
   const noDueNote = (ndArN || ndApN) ? '另有没约定日期的欠款' + (ndArN ? '：客户欠 ' + ndArT + ' 元（' + ndArN + ' 笔）' : '') + (ndApN ? '：欠供应商 ' + ndApT + ' 元（' + ndApN + ' 笔）' : '') + '，想排进计划就给这些单补个到期日。' : ''
-  const text = '【这 ' + days + ' 天的钱够不够】\n账上现金 ¥' + cash + '\n' + days + ' 天内该收 ¥' + arT + '，该付 ¥' + apT + '\n' + advice + (noDueNote ? '\n' + noDueNote : '') + (dailyNet ? '\n（近 90 天平均每天净流入 ¥' + dailyNet + '）' : '')
-  return c.json({ ok: true, failed: failed.length > 0, days, today, cash, ar_due: arT, ap_due: apT, ar_no_due: ndArT, ap_no_due: ndApT, ar_no_due_n: ndArN, ap_no_due_n: ndApN, no_due_note: noDueNote, safe, optimistic, daily_net: dailyNet, ar_n: num(arDue && arDue.n), ap_n: num(apDue && apDue.n), ar_top: arTop.results || [], ap_top: apTop.results || [], rows, advice, text })
+  const text = '【这 ' + days + ' 天的钱够不够】\n账上现金 ¥' + cash + '\n' + days + ' 天内该收 ¥' + arT + '，该付 ¥' + mustPay + (apOvT ? '（含已逾期 ' + apOvT + '）' : '') + '\n' + advice + ovNote + (noDueNote ? '\n' + noDueNote : '') + (dailyNet ? '\n（近 90 天平均每天净流入 ¥' + dailyNet + '）' : '')
+  return c.json({ ok: true, failed: failed.length > 0, days, today, cash, ar_due: arT, ap_due: apT, ar_no_due: ndArT, ap_no_due: ndApT, ar_no_due_n: ndArN, ap_no_due_n: ndApN, no_due_note: noDueNote, safe, optimistic, daily_net: dailyNet, ar_n: num(arDue && arDue.n), ap_n: num(apDue && apDue.n),
+    ar_overdue: arOvT, ar_overdue_n: arOvN, ap_overdue: apOvT, ap_overdue_n: apOvN,
+    must_pay: mustPay, ar_top: arTop.results || [], ap_top: apTop.results || [], rows, advice, text })
 })
 
 // 老客户是不是跑了：按「这家自己多久下一单」判断，不是一刀切 30 天
@@ -5110,6 +5138,16 @@ async function reconRate(db, mm) {
   return out
 }
 
+// 日期是不是一个真实存在的 yyyy-mm-dd（'2026-02-30'、'0000-00-00'、空串都不算）。
+// SQLite 里日期是文本，substr(created_at,1,7) 会把 2026-02-30 归到 2026-02，
+// 但按真日期算账龄/月报时它又不存在 —— 两边对不上，所以入账前要能查出来。
+const isIsoDay = (v) => {
+  const t = String(v == null ? '' : v).slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return false
+  const d = new Date(t + 'T00:00:00.000Z')
+  return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === t
+}
+
 async function closePrecheck(db, mm) {
   // 第 24 轮 A6（真 bug）：这六条以前都 `.catch(() => ({n:0}))` —— 查询一失败，
   // 「差异 0 家 / 没结过账」就当成了事实，页面显示「七件事都办好了，可以结账了」，
@@ -5135,6 +5173,22 @@ async function closePrecheck(db, mm) {
   ])
   const biz = await safe(db.prepare("SELECT (SELECT COUNT(*) FROM orders WHERE month=?) + (SELECT COUNT(*) FROM payables WHERE month=?) + (SELECT COUNT(*) FROM ledger WHERE month=?) n")
     .bind(mm, mm, mm).first(), '这个月有没有账')
+  // 第 29 轮（模拟数据压测查出来的）：日期不合法的单据以前完全没人管。
+  // 手填/老系统导入会出现 '2026-02-30'、'0000-00-00'、空日期，它们靠 substr(created_at,1,7)
+  // 掉进这个月，但按真日期算账龄、算现金流时又不算数 —— 月报和欠款两边对不上，
+  // 而且照样能结账锁死。这里结账前把它们数出来。
+  const badDates = await safe((async () => {
+    const out = []
+    for (const tbl of ['orders', 'payables', 'ledger']) {
+      // 除了本月的脏日期，还要抓「月份是空的」那种 —— 它不属于任何一个月，
+      // 月报、结账清单、按月账龄里都永远看不到它，只有全部单据列表能翻到。
+      const r = await db.prepare(`SELECT id, created_at AS d, month AS m FROM ${tbl} WHERE month=? OR COALESCE(month,'')=''`).bind(mm).all()
+      for (const x of (r.results || [])) {
+        if (!isIsoDay(x.d)) out.push({ tbl, id: x.id, d: String(x.d == null ? '' : x.d), m: String(x.m || '') })
+      }
+    }
+    return out
+  })(), '日期是否合法')
   if (!checked) {
     return { month: mm, checked: false, items: [], blockers: ['precheck_failed'], warns: [], can_close: false,
       gaps, lock_info: LOCK_INFO,
@@ -5189,6 +5243,12 @@ async function closePrecheck(db, mm) {
     tip: prevLock.locked ? '上个月已结账' : `上个月（${prevLock.pm}）还没结账`,
     after: prevLock.locked ? '' : '跳着结账不会出错，但以后按月查报表会缺上个月那一块',
     fixable: 'yes', fix_how: '回头把上个月也结一次就行，顺序不影响数据' })
+  const nb = (badDates || []).length
+  items.push({ k: 'bad_date', label: '日期不合法的单据', count: nb, tone: nb ? 'warn' : 'ok',
+    tip: nb ? `有 ${nb} 张单的日期不是真日期（比如 2026-02-30、0000-00-00、空着）` : '单据日期都合法',
+    after: nb ? '这些单会掉进某个月，但算账龄/现金流时按真日期又找不到它 —— 月报和欠款会对不上。趁没结账先改。' : '',
+    fixable: 'yes', fix_how: '在单据列表里把日期改成真日期（不确定就按开票日填）；改完这项会自己变绿',
+    samples: (badDates || []).slice(0, 5).map((x) => `${x.tbl}#${x.id}=${x.d || '空'}${x.m ? '' : '（不属于任何月份）'}`) })
   const blockers = items.filter((x) => x.k === 'recon_diff' && x.count > 0).map((x) => x.k)
     .concat(items.filter((x) => x.k === 'summary' && !x.count).map((x) => x.k))
     .concat(rrBad ? ['recon_rate'] : [])
@@ -5758,9 +5818,12 @@ app.post('/recon-save', async (c) => {
   // 第 10 轮 D1：对账台账是这个月的记录，月结锁了就不许再改（否则归档报表和台账对不上）。
   if (await isMonthLocked(db, month)) return c.json({ error: `${month} 已结账锁定，先解锁再保存对账结果`, code: 'month_locked' }, 403)
   let n = 0
+  let skipped = 0
   for (const r of rows) {
     const party = String(r.party || '').trim()
-    if (!party) continue
+    // 没名字的对账行存不了（对账台账要按名字查），但以前静默丢掉，前端显示「保存成功」，
+    // 人以为对过账了。现在把丢掉的条数回给前端提示。
+    if (!party) { skipped++; continue }
     const imported = round2(num(r.imported))
     const system = round2(num(r.system))
     const st = String(r.state || '')
@@ -5768,8 +5831,9 @@ app.post('/recon-save', async (c) => {
       .bind(month, type, party, imported, system, round2(imported - system), st, st === 'match' ? 1 : 0, st === 'match' ? '已核对，两家金额一致' : '', now()).run()
     n++
   }
-  await logAudit(db, '对账台账', type, `${month} 记 ${n} 家核对结果`)
-  return c.json({ ok: true, saved: n, month, type })
+  await logAudit(db, '对账台账', type, `${month} 记 ${n} 家核对结果${skipped ? `（${skipped} 行没名字，没存）` : ''}`)
+  return c.json({ ok: true, saved: n, skipped, month, type,
+    line: skipped ? `存了 ${n} 家；有 ${skipped} 行没写客户名，没存进去 —— 先在单据里把客户名补上再对一次。` : '' })
 })
 
 // 价格表：从历史单据里自动提炼「客户 × 产品」的成交价，录单时带出来、对账时查异常
@@ -8050,8 +8114,10 @@ app.get('/party-dups', async (c) => {
   for (const r of ((oR && oR.results) || [])) all.push({ party: r.party || '', side: 'ar', n: num(r.n), left: round2(num(r.rem)) })
   for (const r of ((pR && pR.results) || [])) all.push({ party: r.party || '', side: 'ap', n: num(r.n), left: round2(num(r.rem)) })
   const g = {}
-  for (const x of all) {
-    if (!x.party) continue
+  for (const x0 of all) {
+    // 空名字恰恰是最该被扫出来改名的那批（有一家的单全没写客户），以前被 continue 掉，
+    // 于是「重名检测」永远发现不了它。这里给个占位名一起扫。
+    const x = x0.party ? x0 : Object.assign({}, x0, { party: '（未填客户名）' })
     const k = norm(x.party)
     g[k] = g[k] || []
     g[k].push(x)
@@ -13142,6 +13208,18 @@ app.get('/cashflow', async (c) => {
   const dayMs = 86400000
   const start = new Date(today + 'T00:00:00.000Z')
   const addDays = (d, n) => new Date(d.getTime() + n * dayMs).toISOString().slice(0, 10)
+  // 第 29 轮：库里的日期是手填/老系统导进来的，可能是 '2026-02-30'、空串、'0000-00-00'。
+  // 以前直接 new Date(脏值) 得到 Invalid Date，再 .toISOString() 就抛 RangeError，
+  // 整个「现金流预测」页 500（用户只看到「服务器出了点问题」）。现在先验一遍真假日期，
+  // 认不出来就当「没填」处理 —— 该进「没填到期日」提示，而不是把页面打崩。
+  const isoDay = (v) => {
+    const s = String(v == null ? '' : v).slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return ''
+    const t = new Date(s + 'T00:00:00.000Z')
+    if (isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== s) return ''
+    return s
+  }
+  const plusDays = (iso, n) => addDays(new Date(iso + 'T00:00:00.000Z'), n)
   const horizon = addDays(start, days)
   const cash = round2((await accountBalances(db)).reduce((a, x) => a + x.balance, 0))
   const buckets = {}
@@ -13154,10 +13232,10 @@ app.get('/cashflow', async (c) => {
   for (const o of ars) {
     const left = Math.max(0, round2(num(o.left_amt)))
     if (!left) continue
-    const dd = o.due_date ? String(o.due_date).slice(0, 10) : addDays(new Date(String(o.created_at).slice(0, 10) + 'T00:00:00.000Z'), 30)
-    if (!o.due_date) noDueAr = round2(noDueAr + left)
+    const dd = isoDay(o.due_date) || plusDays(isoDay(o.created_at) || today, 30)
+    if (!isoDay(o.due_date)) noDueAr = round2(noDueAr + left)
     const useDate = dd < today ? today : dd
-    if (useDate > horizon) continue
+    if (useDate > horizon || !buckets[useDate]) continue
     buckets[useDate].in = round2(buckets[useDate].in + left)
     inflowItems.push({ id: o.id, party: o.customer, item: o.item_name || '加工费', amount: left, date: useDate, overdue: dd < today, no_due: !o.due_date })
   }
@@ -13166,10 +13244,10 @@ app.get('/cashflow', async (c) => {
   for (const a of aps) {
     const left = Math.max(0, round2(num(a.left_amt)))
     if (!left) continue
-    const dd = a.due_date ? String(a.due_date).slice(0, 10) : addDays(new Date(String(a.created_at).slice(0, 10) + 'T00:00:00.000Z'), 15)
-    if (!a.due_date) noDueAp = round2(noDueAp + left)
+    const dd = isoDay(a.due_date) || plusDays(isoDay(a.created_at) || today, 15)
+    if (!isoDay(a.due_date)) noDueAp = round2(noDueAp + left)
     const useDate = dd < today ? today : dd
-    if (useDate > horizon) continue
+    if (useDate > horizon || !buckets[useDate]) continue
     buckets[useDate].out = round2(buckets[useDate].out + left)
     outflowItems.push({ id: a.id, party: a.supplier, item: [a.category, a.remark].filter(Boolean).join(' ') || '货款', amount: left, date: useDate, overdue: dd < today })
   }
@@ -13576,7 +13654,11 @@ app.get('/party-capital', async (c) => {
 
   const cur1 = await db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid, ${SUM_MONEY('COALESCE(written_off,0)')} AS wo, COUNT(*) AS cnt FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(from, endM, ...scB).all()
   const last1 = await db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(yFrom, yTo, ...scB).all()
-  const openRows = await db.prepare(`SELECT ${PDISP('customer')} AS customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(COALESCE(NULLIF(due_date,''), created_at)) AS oldest FROM orders WHERE ${BOSS_AR_OPEN} AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(endM, ...scB).all()
+  // 第 29 轮（规模压测查出来的）：以前这里带 `AND month<=本月`，于是「未来月份的单」
+  // （预开票、提前录的下月单）不算进欠款 —— 排行榜总额比账龄/看板少了一截
+  // （6262 单的库上差 443 万），老板两个页面看到两个「被欠总额」。
+  // 欠款是「此刻还欠多少」，跟月份窗口无关，所以这里去掉月份条件，和 /aging、老板屏对齐。
+  const openRows = await db.prepare(`SELECT ${PDISP('customer')} AS customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(COALESCE(NULLIF(due_date,''), created_at)) AS oldest FROM orders WHERE ${BOSS_AR_OPEN}${scopeCond} GROUP BY ${PKEY('customer')}`).bind(...scB).all()
 
   const map = new Map()
   const slot = (k) => { if (!map.has(k)) map.set(k, { party: k, amt: 0, paid: 0, wo: 0, cnt: 0, unpaid: 0, open_cnt: 0, oldest: '', last_amt: 0, last_paid: 0 }); return map.get(k) }
@@ -13586,12 +13668,15 @@ app.get('/party-capital', async (c) => {
 
   const rows = []
   for (const g of map.values()) {
-    if (!g.party) continue
+    // 第 29 轮（模拟数据压测查出来的）：客户名是空的（手抖敲了空格、老系统导进来没名字）
+    // 以前这里 `if (!g.party) continue` —— 这家欠的钱就从排行榜和 total_open 里凭空消失，
+    // 钱还在账上，人看不见。现在给个占位名照样列出来，点进去就能改名。
+    const label = g.party || '（未填客户名）'
     // 回款率：本期 vs 去年同期。只看有对账金额的，没单子的不算「变慢」
     const rate = g.amt > 0 ? round2((g.paid / g.amt) * 100) : 0
     const lastRate = g.last_amt > 0 ? round2((g.last_paid / g.last_amt) * 100) : null
     const drop = lastRate === null ? null : round2(lastRate - rate)
-    rows.push(Object.assign({}, g, {
+    rows.push(Object.assign({}, g, { party: label,
       rate, last_rate: lastRate, rate_drop: drop,
       days: g.unpaid > 0 && g.oldest ? bossDaysOf(g.oldest) : 0,
       amt_t: bossFm(g.amt), paid_t: bossFm(g.paid), unpaid_t: bossFm(g.unpaid), wo_t: bossFm(g.wo)
@@ -14984,7 +15069,7 @@ async function creditBook(db, type, only) {
     db.prepare(`SELECT ${who} AS party, COUNT(*) n, COALESCE(SUM(${amt}),0) total,
       COALESCE(SUM(CASE WHEN ${OPEN}>0.005 THEN ${OPEN} ELSE 0 END),0) unpaid,
       MIN(substr(created_at,1,10)) first_day,
-      MIN(CASE WHEN ${OPEN}>0.005 THEN substr(created_at,1,10) END) oldest_open
+      MIN(CASE WHEN ${OPEN}>0.005 THEN substr(COALESCE(NULLIF(due_date,''),created_at),1,10) END) oldest_open
       FROM ${tbl}${nw} GROUP BY ${who}`).bind(...(narrow || [])).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT ${who} AS party, COALESCE(SUM(${OPEN}),0) s FROM ${tbl}
       WHERE ${OPEN}>0.005 AND substr(created_at,1,10)<?${nwAnd} GROUP BY ${who}`).bind(dayAgo(90), ...(narrow || [])).all().catch(() => ({ results: [] })),
