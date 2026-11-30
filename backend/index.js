@@ -1618,9 +1618,9 @@ app.get('/access-guide', async (c) => {
     g("SELECT value FROM settings WHERE key='book_name'"),
     g("SELECT MAX(created_at) t FROM backups"),
     g("SELECT COUNT(*) n FROM audit_log WHERE by LIKE '员工%'"),
-    g("SELECT COUNT(*) n FROM orders WHERE (due_date IS NULL OR due_date='') AND price > COALESCE(paid,0) + COALESCE(written_off,0)"),
-    g(`SELECT COUNT(*) n, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} amt FROM orders WHERE price > COALESCE(paid,0) + COALESCE(written_off,0)`),
-    g(`SELECT COUNT(*) n, ${SUM_MONEY('amount-COALESCE(paid,0)-COALESCE(written_off,0)')} amt FROM payables WHERE amount > COALESCE(paid,0) + COALESCE(written_off,0)`),
+    g("SELECT COUNT(*) n FROM orders WHERE (due_date IS NULL OR due_date='') AND price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)"),
+    g(`SELECT COUNT(*) n, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} amt FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)`),
+    g(`SELECT COUNT(*) n, ${SUM_MONEY('amount-COALESCE(paid,0)-COALESCE(written_off,0)')} amt FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)`),
   ])
   const staffOn = !!(staff && String(staff).length >= 4)
   const recOn = !!(recInfo && recInfo.value)
@@ -3535,22 +3535,22 @@ app.get('/cash-forecast', async (c) => {
     // 这是最容易被照着去做错周转决定的那种假警报。
     accountBalances(db).catch((e) => { noteFail(e, '现金预测·账户余额'); failed.push(1); return [] }),
     P(`SELECT COUNT(*) n, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} t FROM orders
-        WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?`, today, to),
+        WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?`, today, to),
     P(`SELECT COUNT(*) n, ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} t FROM payables
-        WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?`, today, to),
+        WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?`, today, to),
     PA(`SELECT customer party, (price - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt, substr(due_date,1,10) due
-        FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?
+        FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?
         ORDER BY left_amt DESC LIMIT 5`, today, to),
     PA(`SELECT supplier party, (amount - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt, substr(due_date,1,10) due
-        FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?
+        FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?
         ORDER BY left_amt DESC LIMIT 5`, today, to),
     PA(`SELECT direction, ${SUM_MONEY('amount')} t FROM ledger WHERE cash=1 AND substr(created_at,1,10) >= ? GROUP BY direction`, ago90)
   ])
   const noDue = await db.prepare(`SELECT
-      (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND (due_date IS NULL OR due_date = '')) ar_n,
-      (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND (due_date IS NULL OR due_date = '')) ar_t,
-      (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND (due_date IS NULL OR due_date = '')) ap_n,
-      (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND (due_date IS NULL OR due_date = '')) ap_t`).first().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return null })
+      (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date = '')) ar_n,
+      (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date = '')) ar_t,
+      (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date = '')) ap_n,
+      (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date = '')) ap_t`).first().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return null })
   const cash = round2((accs || []).reduce((a, x) => a + num(x.balance), 0))
   const arT = round2(num(arDue && arDue.t))
   const apT = round2(num(apDue && apDue.t))
@@ -3660,8 +3660,8 @@ app.get('/statement-batch', async (c) => {
     ownP = [sc.name]
   }
   const sql = isAr
-    ? "SELECT customer AS party, COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM orders WHERE price > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY customer"
-    : "SELECT supplier AS party, COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM payables WHERE amount > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY supplier"
+    ? "SELECT MIN(" + PDISP('customer') + ") AS party, COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY " + PKEY('customer')
+    : "SELECT MIN(" + PDISP('supplier') + ") AS party, COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY " + PKEY('supplier')
   const [aggR, mNewR, sentR] = await Promise.all([
     db.prepare(sql).bind(...ownP).all().catch((e) => { noteFail(e, '批量对账单'); return { results: [] } }),
     (isAr
@@ -3933,16 +3933,16 @@ async function handoverData(db, env) {
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))
   const f = (sql, ...b) => db.prepare(sql).bind(...b).first().catch(() => null)
   const [arF, apF, arTop, apTop, profs, accs, terms, reconF, doubtF, noDueF, invF, advR, loanF, noteF, nw] = await Promise.all([
-    f("SELECT COUNT(*) cnt, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest FROM orders WHERE price > COALESCE(paid,0) + COALESCE(written_off,0)"),
-    f("SELECT COUNT(*) cnt, COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest FROM payables WHERE amount > COALESCE(paid,0) + COALESCE(written_off,0)"),
-    q("SELECT customer AS party, COUNT(*) n, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest, MAX(due_date) due FROM orders WHERE price > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY amt DESC LIMIT 5"),
-    q("SELECT supplier AS party, COUNT(*) n, COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest, MAX(due_date) due FROM payables WHERE amount > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY amt DESC LIMIT 5"),
+    f("SELECT COUNT(*) cnt, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)"),
+    f("SELECT COUNT(*) cnt, COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)"),
+    q("SELECT customer AS party, COUNT(*) n, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest, MAX(due_date) due FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY amt DESC LIMIT 5"),
+    q("SELECT supplier AS party, COUNT(*) n, COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) amt, MIN(created_at) oldest, MAX(due_date) due FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY amt DESC LIMIT 5"),
     q('SELECT party, contact, phone, addr FROM party_profiles'),
     accountBalances(db),
     q("SELECT party, kind, term_days, recon_day, recon_cycle FROM party_terms ORDER BY party LIMIT 40"),
     f("SELECT COUNT(*) n FROM recon_log WHERE done=0 AND COALESCE(state,'')<>'match'"),
     f("SELECT COUNT(*) n FROM statement_log WHERE ack='doubt' AND COALESCE(resolved_at,'')=''"),
-    f("SELECT COUNT(*) n FROM (SELECT 1 FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND (due_date IS NULL OR due_date='') UNION ALL SELECT 1 FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount AND (due_date IS NULL OR due_date=''))"),
+    f("SELECT COUNT(*) n FROM (SELECT 1 FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date='') UNION ALL SELECT 1 FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date=''))"),
     f(`SELECT ${SUM_MONEY('amount')} amt, COUNT(*) cnt FROM invoices WHERE COALESCE(order_id,0) > 0`),
     q(`SELECT type, ${SUM_MONEY('amount-COALESCE(used,0)')} amt, COUNT(*) cnt FROM advances WHERE amount - COALESCE(used,0) > 0.005 GROUP BY type`),
     f(`SELECT ${SUM_MONEY('amount - used - returned')} amt, COUNT(*) cnt FROM loans WHERE amount - used - returned > 0.005`),
@@ -6679,30 +6679,30 @@ app.get('/next-step', async (c) => {
   const P = (sql, ...b) => db.prepare(sql).bind(...b).all().catch((e) => { noteFail(e, '下一步'); failed.push(1); return { results: [] } })
   const [arOld, apOld, cnts, unsent, bk, staleQ, maintQ] = await Promise.all([
     P(`SELECT customer party, (price - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt, substr(due_date,1,10) due
-       FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND due_date IS NOT NULL AND due_date <> ''
+       FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND due_date <> ''
         AND substr(due_date,1,10) < ? ORDER BY substr(due_date,1,10) ASC LIMIT 1`, today),
     P(`SELECT supplier party, (amount - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt, substr(due_date,1,10) due
-       FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND due_date IS NOT NULL AND due_date <> ''
+       FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND due_date IS NOT NULL AND due_date <> ''
         AND substr(due_date,1,10) < ? ORDER BY substr(due_date,1,10) ASC LIMIT 1`, today),
     P(`SELECT
-        (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ar_soon,
-        (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ap_soon,
+        (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ar_soon,
+        (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ap_soon,
         (SELECT COUNT(*) FROM orders WHERE COALESCE(cost,0)=0 AND price > 0) AS no_cost,
         (SELECT COUNT(*) FROM recon_log WHERE done=0 AND COALESCE(state,'')<>'match') AS recon_open,
         (SELECT COUNT(*) FROM recon_log WHERE substr(created_at,1,7)=?) AS recon_month,
-        (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price) AS ar_open_n,
-        (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount) AS ap_open_n,
-        (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ar_soon_amt,
-        (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ap_soon_amt,
+        (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005) AS ar_open_n,
+        (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005) AS ap_open_n,
+        (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ar_soon_amt,
+        (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) >= ? AND substr(due_date,1,10) <= ?) AS ap_soon_amt,
         (SELECT COUNT(*) FROM orders WHERE COALESCE(status,0) < 2) AS wip_cnt,
         (SELECT COALESCE(SUM(COALESCE(cost,0)),0) FROM orders WHERE COALESCE(status,0) < 2) AS wip_cost,
         (SELECT COUNT(*) FROM orders o WHERE COALESCE(o.status,0) < 2
            AND CAST(julianday('now','+8 hours') - julianday(COALESCE((SELECT MAX(p.created_at) FROM process_log p WHERE p.order_id=o.id), o.created_at)) AS INTEGER) >= 14) AS wip_stuck
 `, today, soon, today, soon, m, today, soon, today, soon),
     P(`SELECT
-        (SELECT COUNT(*) FROM (SELECT DISTINCT customer p FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price) x
+        (SELECT COUNT(*) FROM (SELECT DISTINCT customer p FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005) x
            WHERE NOT EXISTS (SELECT 1 FROM statement_log s WHERE s.party = x.p AND substr(s.month,1,7) = ?)) AS ar_n,
-        (SELECT COUNT(*) FROM (SELECT DISTINCT supplier p FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount) y
+        (SELECT COUNT(*) FROM (SELECT DISTINCT supplier p FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005) y
            WHERE NOT EXISTS (SELECT 1 FROM statement_log s WHERE s.party = y.p AND substr(s.month,1,7) = ?)) AS ap_n`, m, m),
     P("SELECT created_at FROM backups ORDER BY id DESC LIMIT 1"),
     P(`SELECT COUNT(*) n, COALESCE(MAX(CAST(julianday(?) - julianday(COALESCE((SELECT MAX(p.created_at) FROM process_log p WHERE p.order_id=o.id), o.created_at)) AS INTEGER)),0) mx FROM orders o WHERE COALESCE(o.status,0)<2`, today),
@@ -6786,12 +6786,12 @@ app.get('/my-work', async (c) => {
   const [recv, pay, prog] = await Promise.all([
     A(`SELECT id, customer party, item_name item, price, COALESCE(paid,0) paid, due_date,
         (price - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt
-      FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price${ownRecv}
+      FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005${ownRecv}
         AND due_date IS NOT NULL AND substr(due_date,1,10) <= ?
       ORDER BY substr(due_date,1,10) ASC LIMIT 8`, ...ownP, soon),
     A(`SELECT id, supplier party, remark item, amount, COALESCE(paid,0) paid, due_date,
         (amount - COALESCE(paid,0) - COALESCE(written_off,0)) left_amt
-      FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount${ownPay}
+      FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005${ownPay}
         AND due_date IS NOT NULL AND substr(due_date,1,10) <= ?
       ORDER BY substr(due_date,1,10) ASC LIMIT 8`, ...ownP, soon),
     A(`SELECT id, customer party, item_name item, price, COALESCE(progress,'') progress, status, created_at
@@ -6801,10 +6801,10 @@ app.get('/my-work', async (c) => {
   const R = rows(recv).map(r => ({ ...r, days: daysSince(r.due_date), late: daysSince(r.due_date) > 0 })),
     P = rows(pay).map(r => ({ ...r, days: daysSince(r.due_date), late: daysSince(r.due_date) > 0 })),
     G = rows(prog).map(r => ({ ...r, status_text: r.status === 1 ? '加工中' : '待加工', no_progress: !r.progress }))
-  const noDueSql = `SELECT (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price${ownRecv} AND (due_date IS NULL OR due_date='')) +
-            (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount${ownPay} AND (due_date IS NULL OR due_date='')) AS cnt,
-            (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price${ownRecv} AND (due_date IS NULL OR due_date='')) AS ar_amt,
-            (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount${ownPay} AND (due_date IS NULL OR due_date='')) AS ap_amt`
+  const noDueSql = `SELECT (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005${ownRecv} AND (due_date IS NULL OR due_date='')) +
+            (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005${ownPay} AND (due_date IS NULL OR due_date='')) AS cnt,
+            (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005${ownRecv} AND (due_date IS NULL OR due_date='')) AS ar_amt,
+            (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005${ownPay} AND (due_date IS NULL OR due_date='')) AS ap_amt`
   const { results: nd } = await db.prepare(noDueSql).bind(...ownP, ...ownP, ...ownP, ...ownP).all()
   // 车间压着多少（在制）：首页「今天的活」里显示一行，点进去看明细
   const wipRow = await db.prepare(`SELECT COUNT(*) cnt, COALESCE(SUM(COALESCE(cost,0)),0) cost,
@@ -7019,8 +7019,8 @@ function bmList12(m) {
 // 老板能读的接口：白名单（默认拒绝）。只放 GET；/batch 是内部转 GET 的只读批量取数，单独放行。
 const BOSS_READ_OK = [/^\/(boss-board|boss-alerts|me|modules|accounts|dashboard|month-brief|aging|cash-forecast|dunning-report|party-month-matrix|party-groups|party-capital|month-report|year-report|margin-by|targets|profit-compare|cash-bridge|report-print|report-link|statement|statement-link|weekly-text|invoices|bank-flows|assets|prepaids|loans|debts)$/]
 // 未结清口径，全站统一：金额 − 已收/付 − 已核销
-const BOSS_AR_OPEN = 'COALESCE(paid,0)+COALESCE(written_off,0) < price'
-const BOSS_AP_OPEN = 'COALESCE(paid,0)+COALESCE(written_off,0) < amount'
+const BOSS_AR_OPEN = 'COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005'
+const BOSS_AP_OPEN = 'COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005'
 // 金额显示：老板屏全是钱，必须有千分位（¥20,000 比 ¥20000 好数一个数量级）
 const bossFm = (x) => {
   const v = round2(num(x))
@@ -7028,6 +7028,16 @@ const bossFm = (x) => {
   const s = Math.abs(a - Math.round(a)) < 0.005 ? String(Math.round(a)) : a.toFixed(2)
   return (v < 0 ? '-' : '') + s.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
+// 客户/供应商名归一化（第 29 轮，模拟数据压出来的）。
+// 同一家被录成「恒达五金制品」「恒达五金制品 」「恒达五金制品　」（全角空格）时，
+// 欠款排行、对账单、催款清单里会裂成 3 家 —— 手工录入 + Excel 导入，这几乎必然发生。
+// 只在**汇总口径**上归一：分组键去掉所有空白，显示取去掉首尾空白的那一版；
+// 单据列表照旧显示原样，账不会因为「改了名」而对不上。
+const PKEY = (col) => `UPPER(REPLACE(REPLACE(REPLACE(TRIM(${col}), char(12288), ''), char(160), ''), ' ', ''))`
+const PDISP = (col) => `TRIM(REPLACE(REPLACE(${col}, char(12288), ' '), char(160), ' '))`
+// JS 侧同一套规则（内存里分组时用，和 SQL 的 PKEY 必须一致）
+const partyKey = (v) => String(v == null ? '' : v).replace(/[\s\u3000\u00a0]+/g, '').toUpperCase()
+
 const bossDaysOf = (iso) => {
   const t = Date.parse(String(iso || ''))
   return isNaN(t) ? 0 : Math.max(0, Math.floor((Date.now() + TZ_MS - t) / 86400000))
@@ -7036,8 +7046,8 @@ const bossDaysOf = (iso) => {
 async function bossArOpen(db) {
   const [agg, over, top] = await Promise.all([
     db.prepare(`SELECT COUNT(*) n, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} t FROM orders WHERE ${BOSS_AR_OPEN}`).first().catch(() => null),
-    db.prepare(`SELECT COUNT(*) n, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} t FROM orders WHERE ${BOSS_AR_OPEN} AND created_at <= ?`).bind(new Date(Date.now() + TZ_MS - 90 * 86400000).toISOString()).first().catch(() => null),
-    db.prepare(`SELECT customer AS party, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} AS unpaid, MIN(created_at) AS first_at FROM orders WHERE ${BOSS_AR_OPEN} GROUP BY customer ORDER BY unpaid DESC LIMIT 3`).all().catch(() => ({ results: [] }))
+    db.prepare(`SELECT COUNT(*) n, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} t FROM orders WHERE ${BOSS_AR_OPEN} AND substr(COALESCE(NULLIF(due_date,''), created_at),1,10) <= ?`).bind(new Date(Date.now() + TZ_MS - 90 * 86400000).toISOString().slice(0, 10)).first().catch(() => null),
+    db.prepare(`SELECT ${PDISP('customer')} AS party, ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} AS unpaid, MIN(COALESCE(NULLIF(due_date,''), created_at)) AS first_at FROM orders WHERE ${BOSS_AR_OPEN} GROUP BY ${PKEY('customer')} ORDER BY unpaid DESC LIMIT 3`).all().catch(() => ({ results: [] }))
   ])
   const list = ((top && top.results) || []).map((r) => ({ party: String(r.party || ''), unpaid: round2(num(r.unpaid)), days: bossDaysOf(r.first_at) }))
   return { count: num(agg && agg.n), total: round2(num(agg && agg.t)), over90: round2(num(over && over.t)), over90_count: num(over && over.n), top: list }
@@ -7169,6 +7179,11 @@ app.get('/boss-board', async (c) => {
       runCash = round2(runCash + inV - outV)
       fwd.push({ month: mF, collect: inV, pay: outV, net: round2(inV - outV), cash: runCash, collect_t: bossFm(inV), pay_t: bossFm(outV), net_t: bossFm(inV - outV), cash_t: bossFm(runCash) })
     }
+    // 没填到期日的欠款：三个月测算按到期日排，这部分永远排不进去。
+    // 以前它就这么静默消失了（模拟数据里 27 笔、53 万），老板会以为「三个月都够用」。
+    const noDueR = await db.prepare(`SELECT COUNT(*) n, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS v FROM orders WHERE ${BOSS_AR_OPEN} AND (due_date IS NULL OR due_date='')`).first().catch(() => null)
+    const noDue = round2(num(noDueR && noDueR.v))
+    const noDueN = num(noDueR && noDueR.n)
     const worst = fwd.reduce((a, x) => (!a || x.cash < a.cash ? x : a), null)
     const shorts = fwd.filter((x) => x.cash < 0)
     const verdict = {
@@ -7177,9 +7192,13 @@ app.get('/boss-board', async (c) => {
       worst_cash: worst ? worst.cash : 0,
       worst_cash_t: worst ? worst.cash_t : '0',
       short_count: shorts.length,
-      line: shorts.length
+      no_due: noDue,
+      no_due_t: bossFm(noDue),
+      no_due_count: noDueN,
+      line: (shorts.length
         ? `按已开单的到期日粗算，${shorts[0].month} 会短 ¥${bossFm(-shorts[0].cash)}${shorts.length > 1 ? '（共 ' + shorts.length + ' 个月要垫钱）' : ''}；最紧的是 ${worst.month}，届时约 ¥${worst.cash_t}。`
-        : `按已开单的到期日粗算，接下来三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`
+        : `按已开单的到期日粗算，接下来三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`)
+        + (noDue > 0 ? `另有 ${noDueN} 笔共 ¥${bossFm(noDue)} 没填到期日，没算进这三个月 —— 补上到期日这一屏才准。` : '')
     }
     return c.json({
       ok: true, month, basis: 'cash', t, books, verdict,
@@ -7578,8 +7597,8 @@ async function wxPush(db, items) {
 async function dueReminderItems(db) {
   const today = now().slice(0, 10)
   const soon = new Date(Date.now() + TZ_MS + 7 * 86400000).toISOString().slice(0, 10)
-  const ar = (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
-  const ap = (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
+  const ar = (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
+  const ap = (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
   const na = num(ar && ar.n)
   const np = num(ap && ap.n)
   if (!na && !np) return null
@@ -12700,7 +12719,7 @@ app.get('/books', async (c) => {
       const [n, o, a] = await Promise.all([
         db.prepare("SELECT value FROM settings WHERE key='book_name'").first(),
         db.prepare('SELECT COUNT(*) AS c FROM orders').first(),
-        db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price').first()
+        db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first()
       ])
       if (n && n.value) name = String(n.value)
       orders = o ? num(o.c) : 0
@@ -12867,7 +12886,7 @@ app.get('/books-all', async (c) => {
     try {
       const [o, a, k, sl, nm] = await Promise.all([
         db.prepare('SELECT COUNT(*) AS c FROM orders').first(),
-        db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price').first(),
+        db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first(),
         db.prepare("SELECT value FROM settings WHERE key='access_key'").first(),
         db.prepare("SELECT value FROM settings WHERE key='sealed'").first(),
         db.prepare("SELECT value FROM settings WHERE key='book_name'").first()
@@ -12951,7 +12970,7 @@ app.get('/dashboard', async (c) => {
     (SELECT COUNT(*) FROM orders WHERE status < 2) AS pending`
   // 第 23 轮 B5：payable_add 也在 plOf 里（同一个数），这里只剩 ap。
   const qPays = `SELECT
-    (SELECT ${SUM_MONEY('amount-COALESCE(paid,0)-COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount) AS ap`
+    (SELECT ${SUM_MONEY('amount-COALESCE(paid,0)-COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005) AS ap`
   // 第 23 轮 B5：这条原来有 9 个标量子查询（流水表 7 遍、核销表 2 遍），
   // 而其中 8 个 plOf 刚刚算过（inc/outt/exp_cash/amort/acr/dep/wo/wo_g 与 pl.cash_in/cash_out/
   // cash_exp/amort/accrue/dep/writeoff/writeoff_ap 是同一句 SQL 口径）。
@@ -12975,15 +12994,15 @@ app.get('/dashboard', async (c) => {
     // 第 10 轮 I2：以前 SELECT * 把整行所有列都捞回来（D1 按读了多少行计费，索引也用不上）。
     // 现在只取首页真的要用的那几列。
     db.prepare('SELECT id, direction, amount, category, remark, account_id, cash, ref_type, created_at FROM ledger ORDER BY id DESC LIMIT 10').all().catch((e) => { noteFail(e, '首页明细'); return null }),
-    db.prepare('SELECT id, customer, item_name, price, paid, written_off, created_at, due_date, status FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND created_at < ? ORDER BY created_at LIMIT 5').bind(cutoff).all().catch((e) => { noteFail(e, '首页明细'); return null }),
-    db.prepare("SELECT id, customer, item_name, price, paid, written_off, due_date, created_at FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ? ORDER BY due_date LIMIT 8").bind(soonS, todayS).all().catch((e) => { noteFail(e, '首页明细'); return null }),
-    db.prepare("SELECT id, supplier, remark, category, amount, paid, written_off, due_date, created_at FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ? ORDER BY due_date LIMIT 8").bind(soonS, todayS).all().catch((e) => { noteFail(e, '首页明细'); return null }),
+    db.prepare('SELECT id, customer, item_name, price, paid, written_off, created_at, due_date, status FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND created_at < ? ORDER BY created_at LIMIT 5').bind(cutoff).all().catch((e) => { noteFail(e, '首页明细'); return null }),
+    db.prepare("SELECT id, customer, item_name, price, paid, written_off, due_date, created_at FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ? ORDER BY due_date LIMIT 8").bind(soonS, todayS).all().catch((e) => { noteFail(e, '首页明细'); return null }),
+    db.prepare("SELECT id, supplier, remark, category, amount, paid, written_off, due_date, created_at FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ? ORDER BY due_date LIMIT 8").bind(soonS, todayS).all().catch((e) => { noteFail(e, '首页明细'); return null }),
     // 笔数单独数一遍：以前直接拿 LIMIT 5/8 的列表长度当笔数，逾期 20 单首页也只显示「5 单」
-    db.prepare('SELECT COUNT(*) AS n FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND created_at < ?').bind(cutoff).first().catch((e) => { noteFail(e, '首页计数'); return null }),
-    db.prepare('SELECT COUNT(*) AS n FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ?').bind(soonS, todayS).first().catch((e) => { noteFail(e, '首页计数'); return null }),
-    db.prepare('SELECT COUNT(*) AS n FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ?').bind(soonS, todayS).first().catch((e) => { noteFail(e, '首页计数'); return null }),
+    db.prepare('SELECT COUNT(*) AS n FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND created_at < ?').bind(cutoff).first().catch((e) => { noteFail(e, '首页计数'); return null }),
+    db.prepare('SELECT COUNT(*) AS n FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ?').bind(soonS, todayS).first().catch((e) => { noteFail(e, '首页计数'); return null }),
+    db.prepare('SELECT COUNT(*) AS n FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND due_date IS NOT NULL AND substr(due_date,1,10) <= ? AND substr(due_date,1,10) >= ?').bind(soonS, todayS).first().catch((e) => { noteFail(e, '首页计数'); return null }),
     // 第 23 轮 B7：一次按客户分组，替掉原来「总额」「欠最多的一家」「超授信家数」三条扫描
-    db.prepare(`SELECT customer AS nm, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price GROUP BY customer`).all().catch((e) => { noteFail(e, '首页客户'); return null }),
+    db.prepare(`SELECT customer AS nm, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 GROUP BY customer`).all().catch((e) => { noteFail(e, '首页客户'); return null }),
     db.prepare('SELECT party, limit_amount FROM credit_limits').all().catch((e) => { noteFail(e, '首页客户'); return null }),
     // 第 10 轮 I2：显式窄列（budgets 表没有 remark 列 —— 写错列名这条 SQL 直接跑不通）
     db.prepare('SELECT id, category, amount, created_at FROM budgets ORDER BY id').all().catch((e) => { noteFail(e, '首页明细'); return null }),
@@ -13131,7 +13150,7 @@ app.get('/cashflow', async (c) => {
   const outflowItems = []
   let noDueAr = 0, noDueAp = 0
   // 应收：有约定期就按约定日，没有就按"开单后 30 天"估
-  const { results: ars } = await db.prepare("SELECT id, customer, item_name, price - COALESCE(paid,0) -  COALESCE(written_off,0) AS left_amt, created_at, due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price").all()
+  const { results: ars } = await db.prepare("SELECT id, customer, item_name, price - COALESCE(paid,0) -  COALESCE(written_off,0) AS left_amt, created_at, due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005").all()
   for (const o of ars) {
     const left = Math.max(0, round2(num(o.left_amt)))
     if (!left) continue
@@ -13143,7 +13162,7 @@ app.get('/cashflow', async (c) => {
     inflowItems.push({ id: o.id, party: o.customer, item: o.item_name || '加工费', amount: left, date: useDate, overdue: dd < today, no_due: !o.due_date })
   }
   // 应付：同理，没有约定日期按"记账后 15 天"估
-  const { results: aps } = await db.prepare("SELECT id, supplier, remark, category, amount - COALESCE(paid,0) -  COALESCE(written_off,0) AS left_amt, created_at, due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount").all()
+  const { results: aps } = await db.prepare("SELECT id, supplier, remark, category, amount - COALESCE(paid,0) -  COALESCE(written_off,0) AS left_amt, created_at, due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005").all()
   for (const a of aps) {
     const left = Math.max(0, round2(num(a.left_amt)))
     if (!left) continue
@@ -13212,9 +13231,9 @@ const weeklyStat = async (db) => {
   const pl = await plOf(db, '', { includeWriteoff: true, includeAccrual: true, window: { from: start, to: end } })
   const incCnt = await q(`SELECT COUNT(*) t FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND created_at>=? AND created_at<=?`)
   const outCnt = await q(`SELECT COUNT(*) t FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND created_at>=? AND created_at<=?`)
-  const arTotal = num((await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price').first()).t)
-  const apTotal = num((await db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount').first()).t)
-  const topAr = (await db.prepare('SELECT customer nm, SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price GROUP BY customer ORDER BY t DESC LIMIT 3').all()).results
+  const arTotal = num((await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first()).t)
+  const apTotal = num((await db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005').first()).t)
+  const topAr = (await db.prepare('SELECT customer nm, SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 GROUP BY customer ORDER BY t DESC LIMIT 3').all()).results
   const cash = round2((await accountBalances(db)).reduce((a, x) => a + x.balance, 0))
   return {
     from: start.slice(0, 10), to: end.slice(0, 10),
@@ -13432,9 +13451,9 @@ function arBatchConds(c, q, b) {
   // q.status 显式给空串 = 调用方没想清楚改哪一档，别默默当成「未结清」
   const status = q.status === undefined || q.status === null ? 'open' : String(q.status).trim()
   if (!status) throw new Error('no_status')
-  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= price')
+  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= price - 0.005')
   else if (status === 'all') conds.push('1=1')
-  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < price')
+  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005')
   if (status === 'overdue') { conds.push('substr(created_at,1,10) <= ?'); b.push(dayAgo(30)) }
   if (status === 'due') { conds.push("due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) <= ?"); b.push(dayAfter(7)) }
   const kw = String(q.kw || '').trim()
@@ -13504,6 +13523,39 @@ app.post('/ar/batch-cat', async (c) => {
   return c.json(Object.assign({ ok: true, dry: false, changed: list.length }, head))
 })
 
+// ---------- C3：疑似同一家被录成好几个名字（只读，不改数据） ----------
+// 手工录入 + Excel 导入必然出现「恒达五金制品」「恒达五金制品 」「恒达五金制品　」。
+// 汇总口径已经按归一后的名字合并了（PKEY），但原始单据还留着两种写法，
+// 客户主数据、置顶、员工归属这些按「原样名字」存的表仍然会裂开 —— 所以这里列出来，让人自己决定改哪个。
+app.get('/party-dupes', async (c) => {
+  const db = c.env.DB
+  const type = String(c.req.query('type') || 'ar') === 'ap' ? 'ap' : 'ar'
+  const col = type === 'ar' ? 'customer' : 'supplier'
+  const tbl = type === 'ar' ? 'orders' : 'payables'
+  const amt = type === 'ar' ? 'price' : 'amount'
+  const rows = (await db.prepare(`SELECT ${PKEY(col)} AS k, ${col} AS raw, COUNT(*) AS n, ${SUM_MONEY(amt)} AS amt FROM ${tbl} GROUP BY ${PKEY(col)}, ${col}`).all().catch(() => ({ results: [] }))).results || []
+  const g = new Map()
+  for (const r of rows) {
+    const k = String(r.k || '')
+    if (!k) continue
+    if (!g.has(k)) g.set(k, [])
+    g.get(k).push({ raw: String(r.raw || ''), n: num(r.n), amt: round2(num(r.amt)) })
+  }
+  const groups = []
+  for (const [k, list] of g) {
+    if (list.length < 2) continue
+    list.sort((a, b) => b.n - a.n)
+    groups.push({ key: k, suggest: list[0].raw.trim(), variants: list, total: round2(list.reduce((a, x) => a + x.amt, 0)) })
+  }
+  groups.sort((a, b) => b.total - a.total)
+  return c.json({
+    ok: true, type, count: groups.length, groups: groups.slice(0, 100),
+    line: groups.length
+      ? `有 ${groups.length} 家被录成了好几个名字（多半是首尾空格/全角空格）。汇总数已经按一家算，但客户档案和催款名单还是分开的，建议改成一个写法。`
+      : '没有发现同名不同写法的情况。'
+  })
+})
+
 // ---------- C1：客户欠款排行与集中度（只用「对账金额」和「实际收款」） ----------
 // 为什么不算净利：单据是按对账金额批量导入的，订单上的 cost 根本没人填，
 // 拿空成本去减出来的「净利」是假的。老板真正要知道的是「钱压在谁手上」。
@@ -13522,9 +13574,9 @@ app.get('/party-capital', async (c) => {
   const scopeCond = sc.on ? ' AND customer IN (SELECT party FROM party_staff WHERE staff = ?)' : ''
   const scB = sc.on ? [sc.name] : []
 
-  const cur1 = await db.prepare(`SELECT customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid, ${SUM_MONEY('COALESCE(written_off,0)')} AS wo, COUNT(*) AS cnt FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY customer`).bind(from, endM, ...scB).all()
-  const last1 = await db.prepare(`SELECT customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY customer`).bind(yFrom, yTo, ...scB).all()
-  const openRows = await db.prepare(`SELECT customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(created_at) AS oldest FROM orders WHERE ${BOSS_AR_OPEN} AND month<=?${scopeCond} GROUP BY customer`).bind(endM, ...scB).all()
+  const cur1 = await db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid, ${SUM_MONEY('COALESCE(written_off,0)')} AS wo, COUNT(*) AS cnt FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(from, endM, ...scB).all()
+  const last1 = await db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(yFrom, yTo, ...scB).all()
+  const openRows = await db.prepare(`SELECT ${PDISP('customer')} AS customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(COALESCE(NULLIF(due_date,''), created_at)) AS oldest FROM orders WHERE ${BOSS_AR_OPEN} AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(endM, ...scB).all()
 
   const map = new Map()
   const slot = (k) => { if (!map.has(k)) map.set(k, { party: k, amt: 0, paid: 0, wo: 0, cnt: 0, unpaid: 0, open_cnt: 0, oldest: '', last_amt: 0, last_paid: 0 }); return map.get(k) }
@@ -13611,9 +13663,9 @@ app.get('/ar', async (c) => {
   const { status, orderBy, kw } = listOpts(c)
   const conds = []
   const b = []
-  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= price')
+  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= price - 0.005')
   else if (status === 'all') conds.push('1=1')
-  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < price')
+  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005')
   if (status === 'overdue') { conds.push('substr(created_at,1,10) <= ?'); b.push(dayAgo(30)) }
   if (status === 'due') {
     conds.push("due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) <= ?"); b.push(dayAfter(7))
@@ -14317,8 +14369,8 @@ app.get('/aging', async (c) => {
   const oAp = sc.on ? ' AND supplier IN (SELECT party FROM party_staff WHERE staff=?)' : ''
   const q = (sql, ...ps) => db.prepare(sql).bind(...(sc.on ? ps.concat([sc.name]) : ps))
   const rows = type === 'ar'
-    ? (await q('SELECT id,customer AS party,item_name AS item,price AS total,paid,written_off,created_at,due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price' + oAr + ' ORDER BY id').all()).results
-    : (await q('SELECT id,supplier AS party,COALESCE(remark,\'\') AS item,amount AS total,paid,written_off,created_at,due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount' + oAp + ' ORDER BY id').all()).results
+    ? (await q('SELECT id,customer AS party,item_name AS item,price AS total,paid,written_off,created_at,due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005' + oAr + ' ORDER BY id').all()).results
+    : (await q('SELECT id,supplier AS party,COALESCE(remark,\'\') AS item,amount AS total,paid,written_off,created_at,due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005' + oAp + ' ORDER BY id').all()).results
   // 账龄一律按「到期日」算（没填到期日就按开单日），跟导出的《应收/应付台账》同一套档位。
   // 第 10 轮 C6：档位定义抽成唯一常量 AGE_BUCKETS（导出的 Excel 也用它），改一处两处一起变。
   const BK = AGE_BUCKETS
@@ -14349,14 +14401,17 @@ app.get('/aging', async (c) => {
     buckets[bi].count += 1
     buckets[bi].cnt += 1
     total = round2(total + unpaid)
-    const key = r.party || '(未填)'
-    if (!pmap[key]) pmap[key] = { party: key, total: 0, cnt: 0, b: [0, 0, 0, 0, 0], oldest_days: 0 }
+    // 第 29 轮：按归一后的名字归堆（「恒达五金制品」/「恒达五金制品 」/ 全角空格 是同一家）。
+    // 以前这里按原样名字分组，同一家会裂成 3 行、合计也比别的页面少 —— 页面之间对不上最难查。
+    const rawParty = r.party || '(未填)'
+    const key = partyKey(rawParty)
+    if (!pmap[key]) pmap[key] = { party: rawParty.trim(), total: 0, cnt: 0, b: [0, 0, 0, 0, 0], oldest_days: 0 }
     const p = pmap[key]
     p.total = round2(p.total + unpaid)
     p.cnt += 1
     p.b[bi] = round2(p.b[bi] + unpaid)
     p.oldest_days = Math.max(p.oldest_days, days)
-    if (days > 90) bad.push({ id: r.id, party: key, item: r.item || '', unpaid, amount: unpaid, days, due: (r.due_date || '').slice(0, 10) })
+    if (days > 90) bad.push({ id: r.id, party: pmap[key].party, item: r.item || '', unpaid, amount: unpaid, days, due: (r.due_date || '').slice(0, 10) })
   }
   for (const b of buckets) b.pct = total ? Math.round((b.amount / total) * 100) : 0
   const parties = Object.keys(pmap).map((k) => pmap[k]).sort((a, b2) => b2.total - a.total)
@@ -14438,11 +14493,11 @@ app.get('/ar-summary', async (c) => {
         COALESCE(${SUM_MONEY(`CASE WHEN substr(created_at,1,10) <= ? THEN ${LEFT} ELSE 0 END`)},0) AS over_t,
         COALESCE(SUM(CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN 1 ELSE 0 END),0) AS due_n,
         COALESCE(${SUM_MONEY(`CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN ${LEFT} ELSE 0 END`)},0) AS due_t
-        FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price` + sAr + oAr,
+        FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005` + sAr + oAr,
         ...(sf.on ? [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7), sf.who] : [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7)])).first(),
       q('SELECT COUNT(*) n, COALESCE(SUM(price),0) t FROM orders WHERE month=?' + sAr + oAr, ...(sf.on ? [m, sf.who] : [m])).first(),
       q("SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='in' AND ref_type='order' AND month=?" + sArL + (sc.on ? ' AND ref_id IN (SELECT id FROM orders WHERE customer IN (SELECT party FROM party_staff WHERE staff=?))' : ''), ...(sf.on ? [m, sf.who] : [m])).first(),
-      q('SELECT customer name, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price' + sAr + oAr + ' GROUP BY customer ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
+      q('SELECT customer name, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005' + sAr + oAr + ' GROUP BY customer ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
     ])
     const top = (topR && topR.results) || []
     return c.json({
@@ -14462,11 +14517,11 @@ app.get('/ar-summary', async (c) => {
       COALESCE(${SUM_MONEY(`CASE WHEN substr(created_at,1,10) <= ? THEN ${LEFT_P} ELSE 0 END`)},0) AS over_t,
       COALESCE(SUM(CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN 1 ELSE 0 END),0) AS due_n,
       COALESCE(${SUM_MONEY(`CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN ${LEFT_P} ELSE 0 END`)},0) AS due_t
-      FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount` + sAp + oAp,
+      FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005` + sAp + oAp,
       ...(sf.on ? [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7), sf.who] : [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7)])).first(),
     q('SELECT COUNT(*) n, COALESCE(SUM(amount),0) t FROM payables WHERE month=?' + sAp + oAp, ...(sf.on ? [m, sf.who] : [m])).first(),
     q("SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='out' AND ref_type='payable' AND month=?" + sApL + (sc.on ? ' AND ref_id IN (SELECT id FROM payables WHERE supplier IN (SELECT party FROM party_staff WHERE staff=?))' : ''), ...(sf.on ? [m, sf.who] : [m])).first(),
-    q('SELECT supplier name, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount' + sAp + oAp + ' GROUP BY supplier ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
+    q('SELECT supplier name, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005' + sAp + oAp + ' GROUP BY supplier ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
   ])
   const top = (topR && topR.results) || []
   return c.json({
@@ -14497,7 +14552,7 @@ app.get('/ap-by-category', async (c) => {
   const [addR, paidR, openR] = await Promise.all([
     q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(amount),0) t FROM payables WHERE month=?${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [month, sf.who] : [month])).all(),
     q(`SELECT ${CAT} c, COALESCE(SUM(l.amount),0) t FROM ledger l JOIN payables p ON p.id=l.ref_id WHERE l.ref_type='payable' AND l.direction='out' AND l.month=?${sfP}${ownP} GROUP BY c`, ...(sf.on ? [month, sf.who] : [month])).all().catch(() => ({ results: [] })),
-    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
+    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
   ])
   const paidMap = new Map((paidR.results || []).map((x) => [x.c, round2(num(x.t))]))
   const openMap = new Map((openR.results || []).map((x) => [x.c, { n: num(x.n), t: round2(num(x.t)) }]))
@@ -14540,7 +14595,7 @@ app.get('/ar-by-category', async (c) => {
   const [addR, paidR, openR] = await Promise.all([
     q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(price),0) t FROM orders WHERE month=?${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [month, sf.who] : [month])).all(),
     q(`SELECT ${CAT} c, COALESCE(SUM(l.amount),0) t FROM ledger l JOIN orders o ON o.id=l.ref_id WHERE l.ref_type='order' AND l.direction='in' AND l.month=?${sfO}${ownO} GROUP BY c`, ...(sf.on ? [month, sf.who] : [month])).all().catch(() => ({ results: [] })),
-    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
+    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
   ])
   const paidMap = new Map((paidR.results || []).map((x) => [x.c, round2(num(x.t))]))
   const openMap = new Map((openR.results || []).map((x) => [x.c, { n: num(x.n), t: round2(num(x.t)) }]))
@@ -14758,9 +14813,9 @@ app.get('/ap', async (c) => {
   const { status, orderBy, kw } = listOpts(c)
   const conds = []
   const b = []
-  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= amount')
+  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= amount - 0.005')
   else if (status === 'all') conds.push('1=1')
-  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < amount')
+  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005')
   const selfAp = await selfOnly(c)
   if (selfAp.on) { conds.push('created_by = ?'); b.push(selfAp.who) }
   const scAp = await scopeOwn(c)
@@ -15742,7 +15797,7 @@ app.post('/receive-batch', async (c) => {
   if (!name) { await opRelease(db, cidR, 'receive-batch'); return c.json({ error: '请填客户名称' }, 400) }
   if (left <= 0) { await opRelease(db, cidR, 'receive-batch'); return c.json({ error: '金额无效' }, 400) }
   const { results: list } = await db.prepare(
-    'SELECT * FROM orders WHERE customer=? AND COALESCE(paid,0) + COALESCE(written_off,0) < price ORDER BY created_at, id'
+    'SELECT * FROM orders WHERE customer=? AND COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 ORDER BY created_at, id'
   ).bind(name).all()
   if (!list.length) { await opRelease(db, cidR, 'receive-batch'); return c.json({ error: `${name} 没有未结清的应收` }, 400) }
   const badDB1 = badDate(date)
@@ -15854,7 +15909,7 @@ app.post('/pay-batch', async (c) => {
   if (!name) { await opRelease(db, cidP, 'pay-batch'); return c.json({ error: '请填供应商名称' }, 400) }
   if (left <= 0) { await opRelease(db, cidP, 'pay-batch'); return c.json({ error: '金额无效' }, 400) }
   const { results: list } = await db.prepare(
-    'SELECT * FROM payables WHERE supplier=? AND COALESCE(paid,0) + COALESCE(written_off,0) < amount ORDER BY created_at, id'
+    'SELECT * FROM payables WHERE supplier=? AND COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 ORDER BY created_at, id'
   ).bind(name).all()
   if (!list.length) { await opRelease(db, cidP, 'pay-batch'); return c.json({ error: `${name} 没有未结清的应付` }, 400) }
   const badDB2 = badDate(date)
@@ -15945,7 +16000,7 @@ app.get('/dunning', async (c) => {
   const name = c.req.query('name')
   const lines = []
   if (type === 'ar') {
-    let sql = 'SELECT customer AS nm, COUNT(*) AS cnt, SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, MIN(created_at) AS oldest, MAX(created_at) AS newest FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price'
+    let sql = 'SELECT MIN(' + PDISP('customer') + ') AS nm, COUNT(*) AS cnt, SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, MIN(COALESCE(NULLIF(due_date,\'\'), created_at)) AS oldest, MAX(created_at) AS newest FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005'
     const binds = []
     if (name) { sql += ' AND customer=?'; binds.push(name) }
     sql += ' GROUP BY customer ORDER BY unpaid DESC'
@@ -15967,7 +16022,7 @@ app.get('/dunning', async (c) => {
   }
   // 应付：我该付谁
   const { results } = await db.prepare(
-    'SELECT supplier AS nm, COUNT(*) AS cnt, SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, MIN(created_at) AS oldest FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount GROUP BY supplier ORDER BY unpaid DESC'
+    'SELECT supplier AS nm, COUNT(*) AS cnt, SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, MIN(created_at) AS oldest FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 GROUP BY supplier ORDER BY unpaid DESC'
   ).all()
   if (!results.length) return c.text('没有未结清的应付。')
   let all = 0
@@ -16470,8 +16525,8 @@ app.get('/month-brief', async (c) => {
     db.prepare(`SELECT amount, remark, created_at FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
     db.prepare(`SELECT amount, category, remark, created_at FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
     db.prepare("SELECT customer, item_name, price, created_at FROM orders WHERE month=? ORDER BY price DESC LIMIT 1").bind(m).first(),
-    db.prepare("SELECT customer, SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(created_at) AS oldest FROM orders WHERE price > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY left DESC LIMIT 1").first(),
-    db.prepare("SELECT supplier, SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(due_date) AS due FROM payables WHERE amount > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY left DESC LIMIT 1").first()
+    db.prepare("SELECT customer, SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(created_at) AS oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY left DESC LIMIT 1").first(),
+    db.prepare("SELECT supplier, SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(due_date) AS due FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY left DESC LIMIT 1").first()
   ])
   const dCash = round2(cash.in - cash.out)
   // 第 16 轮 A5：同一页两句话口径必须一致。cashMonth 只排了「内部转账」，还含代收代付的税金；
@@ -17098,7 +17153,7 @@ app.get('/statement', async (c) => {
   let total = 0
   if (type === 'ar') {
     // 核销过的单不算欠款：和 /ar、/aging、/dunning 一个口径（只认 paid 会把已核销的单又算一遍）
-    const { results } = await db.prepare('SELECT * FROM orders WHERE customer=? AND COALESCE(paid,0) + COALESCE(written_off,0) < price ORDER BY id').bind(name).all()
+    const { results } = await db.prepare('SELECT * FROM orders WHERE customer=? AND COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 ORDER BY id').bind(name).all()
     lines.push(...(await titled(db, `对账单 · ${name}`)))
     lines.push(`共 ${results.length} 笔未结清：`)
     results.forEach((o, i) => {
@@ -17116,7 +17171,7 @@ app.get('/statement', async (c) => {
     }
     lines.push(`合计欠款：${round2(total)} 元`)
   } else {
-    const { results } = await db.prepare('SELECT * FROM payables WHERE supplier=? AND COALESCE(paid,0) + COALESCE(written_off,0) < amount ORDER BY id').bind(name).all()
+    const { results } = await db.prepare('SELECT * FROM payables WHERE supplier=? AND COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 ORDER BY id').bind(name).all()
     lines.push(...(await titled(db, `对账单 · ${name}`)))
     lines.push(`共 ${results.length} 笔未结清：`)
     results.forEach((p, i) => {
@@ -19631,8 +19686,8 @@ async function monthSum(db, m) {
     (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE direction='out' AND cash=0 AND ref_type='dep' AND month=?) AS dep,
     (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE direction='out' AND cash=0 AND ref_type='amort' AND month=?) AS amort,
     (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE direction='out' AND cash=0 AND ref_type='debt_int' AND month=?) AS accrual,
-    (SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price) AS ar_left,
-    (SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount) AS ap_left,
+    (SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005) AS ar_left,
+    (SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005) AS ap_left,
     -- 第 10 轮 C1：Excel 报表里的「净利（权责）」以前不扣坏账核销，而页面上的净利扣了。
     -- 同一张单在手机上和导出的 Excel 里能差一截。现在这里也扣，口径与 plOf 一致。
     -- 第 16 轮 A1：再拆成「客户坏账（损失）」和「豁免应付（收益）」，否则收益被当损失扣两次。
@@ -22017,8 +22072,8 @@ app.get('/report', async (c) => {
   for (const r of cats) lines.push(`${r.c}：${fmt(num(r.t))}`)
   if (!cats.length) lines.push('（无支出）')
   // 应收应付
-  const ar = await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price').first()
-  const ap = await db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount').first()
+  const ar = await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first()
+  const ap = await db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005').first()
   const inAll = await db.prepare(`SELECT COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE}`).first()
   const outAll = await db.prepare(`SELECT COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE}`).first()
   lines.push('')
@@ -22177,10 +22232,10 @@ async function selfCheck(db) {
     db.prepare("SELECT ref_id, COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='in' AND ref_type='order' GROUP BY ref_id").all(),
     db.prepare('SELECT id, supplier, amount, paid, COALESCE(written_off,0) AS wo FROM payables').all(),
     db.prepare("SELECT ref_id, COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='out' AND ref_type='payable' GROUP BY ref_id").all(),
-    db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price').first(),
+    db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first(),
     db.prepare('SELECT COALESCE(SUM(price),0) AS a, COALESCE(SUM(paid),0) AS p FROM orders').first(),
     db.prepare("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE 0 END),0) AS i, COALESCE(SUM(CASE WHEN direction='out' THEN amount ELSE 0 END),0) AS o FROM ledger WHERE cash=1 AND ref_type<>'transfer'").first(),
-    db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount').first(),
+    db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005').first(),
     // 下面几项是 2026-11-18 加的：以前只对「单据已收/已付 vs 流水」两本账，核销、孤儿流水、
     // 负库存、月份空值、预收超用、账户被删这些都没人看。每项都是一条聚合，代价很小。
     // 第 16 轮 A7：以前先把 writeoffs 全表按单号分组拉回来（几万行），再在内存里跟单据比。
@@ -23771,8 +23826,8 @@ async function buildMarkdown(db) {
   const orders = await db.prepare('SELECT * FROM orders ORDER BY id LIMIT ?').bind(MD_MAX).all()
   const payables = await db.prepare('SELECT * FROM payables ORDER BY id LIMIT ?').bind(MD_MAX).all()
   const ledger = await db.prepare('SELECT * FROM ledger ORDER BY id LIMIT ?').bind(MD_MAX).all()
-  const ar = await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price').first()
-  const ap = await db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount').first()
+  const ar = await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first()
+  const ap = await db.prepare('SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005').first()
   const inAll = await db.prepare(`SELECT COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE}`).first()
   const outAll = await db.prepare(`SELECT COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE}`).first()
   const st = (s) => (s == 2 ? '已交付' : s == 1 ? '加工中' : '待加工')
@@ -24961,8 +25016,8 @@ app.get('/kpi', async (c) => {
     (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND direction='in' AND month<=? AND month>=?) AS in3,
     (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND direction='out' AND month<=? AND month>=?) AS out3,
     (SELECT ${SUM_MONEY('amount')} FROM fixed_expenses) AS fixed_rows,
-    (SELECT ${SUM_MONEY('price - COALESCE(paid,0) -  COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price) AS ar_open,
-    (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) -  COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount) AS ap_open,
+    (SELECT ${SUM_MONEY('price - COALESCE(paid,0) -  COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005) AS ar_open,
+    (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) -  COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005) AS ap_open,
     (SELECT ${SUM_MONEY('principal')} FROM debts WHERE status='open') AS debt_open,
     (SELECT ${SUM_MONEY('amount')} FROM debt_repays WHERE kind='principal') AS debt_repaid,
     (SELECT ${SUM_MONEY('price - COALESCE(written_off,0)')} FROM orders WHERE month<=?) AS ar_end_a,
@@ -26084,9 +26139,9 @@ app.get('/reminders', async (c) => {
   const minD = Math.max(7, num(mc && mc.value) || 15)
   // 性能：原来是 20 多条查询一条条排队（3.8 秒），改成一次并发（约 0.6 秒）；条目顺序与文案完全不变
   const jobs = [
-    db.prepare("SELECT id, customer, (price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, created_at FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND substr(created_at,1,10) <= date(?, '-30 day') ORDER BY created_at LIMIT 50").bind(today).all(),
-    db.prepare("SELECT id, customer, (price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND due_date IS NOT NULL AND due_date BETWEEN ? AND date(?, '+7 day') ORDER BY due_date LIMIT 50").bind(today, today).all(),
-    db.prepare("SELECT id, supplier, (amount-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount AND due_date IS NOT NULL AND due_date BETWEEN ? AND date(?, '+7 day') ORDER BY due_date LIMIT 50").bind(today, today).all(),
+    db.prepare("SELECT id, customer, (price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, created_at FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND substr(created_at,1,10) <= date(?, '-30 day') ORDER BY created_at LIMIT 50").bind(today).all(),
+    db.prepare("SELECT id, customer, (price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND due_date BETWEEN ? AND date(?, '+7 day') ORDER BY due_date LIMIT 50").bind(today, today).all(),
+    db.prepare("SELECT id, supplier, (amount-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND due_date IS NOT NULL AND due_date BETWEEN ? AND date(?, '+7 day') ORDER BY due_date LIMIT 50").bind(today, today).all(),
     db.prepare(`SELECT COUNT(*) n FROM budgets WHERE amount > 0 AND (SELECT COALESCE(SUM(l.amount),0) FROM ledger l WHERE l.direction='out' AND l.cash=1 AND l.${CASH_EXCLUDE} AND COALESCE(NULLIF(l.category,''),'其他')=budgets.category AND substr(l.created_at,1,7)=?) >= budgets.amount`).bind(curM).first(),
     db.prepare('SELECT COUNT(*) n FROM bank_flows WHERE matched_type IS NULL').first(),
     db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount-used-returned),0) t FROM loans').first(),
@@ -26107,7 +26162,7 @@ app.get('/reminders', async (c) => {
     db.prepare("SELECT o.customer AS party, COUNT(*) n, COALESCE(SUM(o.price-o.paid-COALESCE(o.written_off,0)),0) t FROM orders o LEFT JOIN (SELECT DISTINCT party FROM statement_log WHERE substr(created_at,1,7)=?) s ON s.party=o.customer WHERE o.price-o.paid-COALESCE(o.written_off,0) > 0 AND substr(o.created_at,1,10) <= date(?, '-30 day') AND s.party IS NULL GROUP BY o.customer ORDER BY t DESC").bind(curM, today).all(),
     db.prepare("SELECT o.customer AS party, COUNT(*) n, COALESCE(SUM(o.price-o.paid-COALESCE(o.written_off,0)),0) t FROM orders o LEFT JOIN (SELECT DISTINCT party FROM dunning_log WHERE substr(created_at,1,10) >= date(?, '-7 day')) d ON d.party=o.customer WHERE o.price-o.paid-COALESCE(o.written_off,0) > 0 AND substr(o.created_at,1,10) <= date(?, '-" + minD + " day') AND d.party IS NULL GROUP BY o.customer ORDER BY t DESC").bind(today, today).all(),
     db.prepare('SELECT party, MAX(created_at) last_at FROM recon_log GROUP BY party').all(),
-    db.prepare("SELECT COUNT(*) n FROM (SELECT 1 FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price AND (due_date IS NULL OR due_date='') UNION ALL SELECT 1 FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount AND (due_date IS NULL OR due_date=''))").first(),
+    db.prepare("SELECT COUNT(*) n FROM (SELECT 1 FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date='') UNION ALL SELECT 1 FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date=''))").first(),
     db.prepare("SELECT value FROM settings WHERE key='default_term'").first().catch(() => null),
     db.prepare('SELECT type, party, (amount - COALESCE(used,0)) AS remain, created_at FROM advances WHERE amount - COALESCE(used,0) > 0.005 ORDER BY created_at').all()
     ,
