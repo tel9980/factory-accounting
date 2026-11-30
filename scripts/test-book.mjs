@@ -151,11 +151,19 @@ const run = async () => {
 
   // 页面脚本必须能解析：这里写坏一个换行，整页按钮全都不响应，而且看起来只是「点了没反应」
   const pc = await (await fetch(BASE + '/pc')).text()
+  // 第 30 轮 E：/pc 的脚本已外提到 /static/pc.js（页面 66KB → 14KB），所以先看内联、没有就跟着 src 取回来。
+  // 两边都要能解析：写坏一个换行，整页按钮全都不响应，而且看起来只是「点了没反应」。
+  let pcJs = ''
   const sm = pc.match(/<script>([\s\S]*?)<\/script>/)
+  if (sm) pcJs = sm[1]
+  else {
+    const srcM = pc.match(/<script src="([^"]+)"[^>]*><\/script>/)
+    if (srcM) pcJs = await (await fetch(BASE + srcM[1])).text()
+  }
   let parseErr = ''
   try {
-    if (!sm) throw new Error('没有 <script>')
-    new Function(sm[1])
+    if (!pcJs) throw new Error('没有 <script>')
+    new Function(pcJs)
   } catch (e) { parseErr = String((e && e.message) || e) }
   yes('/pc 的脚本能解析（解析不了整页按钮都点不动）', !parseErr, parseErr)
 
