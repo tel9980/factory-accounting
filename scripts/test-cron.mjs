@@ -321,7 +321,13 @@ async function run() {
     Date.now = realNow
   }
   const postSnap = await count(db, 'net_snapshots')
-  yes('假装 1 号跑 "0 16 * * *"：做了月底家底存档 net_snapshots', postSnap > preSnap, { preSnap, postSnap })
+  // 第 33 轮：snapNet 是**幂等**的（同一个月只 UPDATE 不 INSERT）。今天正好是 1 号时，
+  // 前面「按真实日期跑一遍」那轮已经存过上一月，这里再存只是更新同一行 ——
+  // 行数不变，`postSnap > preSnap` 必然假红。改成「行数没变少 + 上一月那行确实在、备注对」。
+  const snapRow = await q1(db, 'SELECT month, note FROM net_snapshots WHERE month=?', pm)
+  yes('假装 1 号跑 "0 16 * * *"：做了月底家底存档 net_snapshots',
+    postSnap >= preSnap && !!snapRow && String(snapRow.note || '').indexOf('月底自动存档') >= 0,
+    { preSnap, postSnap, snapRow })
   const ns2 = await q1(db, 'SELECT month, note FROM net_snapshots ORDER BY rowid DESC LIMIT 1')
   yes('假装 1 号跑 "0 16 * * *"：家底存档存的是上一月且带「月底自动存档」备注',
     !!(ns2 && ns2.month === pm && String(ns2.note || '').indexOf('月底自动存档') >= 0), ns2)
