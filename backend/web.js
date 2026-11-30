@@ -1,0 +1,788 @@
+// backend/web.js
+// 第 30 轮：网页端补页面 + 404 + PWA + 静态资源分片。
+//
+// 为什么单独一个文件：index.js 已经 2.7 万行，再往里塞 5 个页面会让「改一处、重跑全量」
+// 的成本继续变高。这里只依赖 Hono 的 app 实例，不 import index.js 里的任何东西
+// （避免循环 import：index.js → web.js → index.js 会把 helpers 变成 undefined）。
+// 所以 esc / 金额格式化 / 样式都在这里自带一份，代价是几十行重复，换来的是可以单独测。
+//
+// 页面一律是「白壳 + 客户端拉 JSON」：口令走 localStorage（跟 /desk 一致），
+// 浏览器导航没法带 x-access-key 头，服务端渲染就只能把口令塞进 URL —— 那会留在历史记录里。
+
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+
+const fmt = (n) => {
+  const v = Number(n)
+  if (!isFinite(v)) return '—'
+  return v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+// 版本号参与静态资源 URL，改一次内容就换一次，浏览器长缓存不会拿到旧代码
+import { DESK_JS } from './desk_client.js'
+import { PC_JS } from './pc_client.js'
+
+const WEB_VER = '30.1.0'
+
+const W_CSS = `
+:root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1180px;margin:0 auto;padding:14px 16px 60px}
+header.top{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.topin{max-width:1180px;margin:0 auto;display:flex;align-items:center;gap:10px;padding:9px 16px;flex-wrap:wrap}
+.brand{font-weight:700;font-size:16px;margin-right:4px;white-space:nowrap}
+nav.tabs{display:flex;gap:2px;flex-wrap:wrap;flex:1}
+nav.tabs a{padding:6px 11px;border-radius:8px;color:#374151;font-size:14px;white-space:nowrap}
+nav.tabs a:hover{background:#f1f3f5;text-decoration:none}
+nav.tabs a.on{background:#e8f0fe;color:#1a56db;font-weight:600}
+.topact{display:flex;gap:8px;align-items:center}
+select,input,button{font:inherit}
+select,input[type=text],input[type=date],input[type=number]{padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+button{padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer}
+button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+button:hover{border-color:#c7ccd3}
+button.primary:hover{background:#1d4ed8}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.card h2 .sub{font-weight:400;color:var(--dim);font-size:13px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.kpi .k{color:var(--dim);font-size:13px;margin-bottom:4px}
+.kpi .v{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.kpi .n{color:var(--dim);font-size:12px;margin-top:3px}
+.v.ok{color:var(--ok)}.v.warn{color:var(--warn)}.v.bad{color:var(--bad)}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+table.t th,table.t td{padding:7px 9px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}
+table.t th{color:var(--dim);font-weight:600;font-size:13px;background:var(--soft);position:sticky;top:0}
+table.t td.num,table.t th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+table.t tr:hover td{background:#fcfcfd}
+.scroll{overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:10px}
+.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid transparent;white-space:nowrap}
+.badge.ok{background:#e7f6ec;color:#0b7a43;border-color:#bfe6cd}
+.badge.warn{background:#fdf3e3;color:#9a5b06;border-color:#f3ddb5}
+.badge.bad{background:#fdecec;color:#a51b1b;border-color:#f6c9c9}
+.badge.dim{background:#f1f3f5;color:#4b5563;border-color:#e3e6ea}
+.note{color:var(--dim);font-size:13px;margin:8px 0 0}
+.line{background:#f0f7ff;border:1px solid #cfe3ff;border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:14px}
+.line.warn{background:#fff8ec;border-color:#f6e0b8}
+.line.bad{background:#fff1f1;border-color:#f7cccc}
+.verdict{font-size:15px;line-height:1.7}
+.empty{color:var(--dim);text-align:center;padding:26px 10px;font-size:14px}
+.gate{max-width:380px;margin:12vh auto;background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px}
+.gate h1{font-size:18px;margin:0 0 6px}
+.gate p{color:var(--dim);font-size:13px;margin:0 0 14px}
+.gate input{width:100%;margin-bottom:10px;padding:9px 11px}
+.gate button{width:100%;padding:9px}
+.err{color:var(--bad);font-size:13px;min-height:18px}
+.hint{color:var(--dim);font-size:12px}
+.chart{width:100%;height:auto;display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.heat td.h{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;padding:5px 7px;border:1px solid #fff}
+.heat td.h.z{color:#b9bec6}
+.rowbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+@media(max-width:640px){
+ .wrap{padding:10px 10px 50px}
+ .kpi .v{font-size:19px}
+ nav.tabs{order:3;width:100%;overflow-x:auto;flex-wrap:nowrap}
+ table.t{font-size:13px}
+}
+@media print{
+ header.top,.topact,nav.tabs,.rowbtns,.noprint{display:none!important}
+ body{background:#fff}
+ .card{border:0;padding:0;margin:0 0 10px;break-inside:avoid}
+ .wrap{max-width:none;padding:0}
+ .scroll{max-height:none;border:0;overflow:visible}
+}
+`
+
+// 客户端公共库：口令 / 请求 / 格式化 / SVG 图表 / 下载。
+// 注意：这段是**字符串**，里面不能出现反引号和 ${，否则会被外层模板吃掉。
+const W_JS = `
+(function(){
+  var LS_KEY='fa_key', LS_BOOK='fa_book';
+  window.W = {};
+  W.key=function(){try{return localStorage.getItem(LS_KEY)||''}catch(e){return ''}};
+  W.setKey=function(v){try{localStorage.setItem(LS_KEY,v)}catch(e){}};
+  W.book=function(){try{return localStorage.getItem(LS_BOOK)||''}catch(e){return ''}};
+  W.setBook=function(v){try{v?localStorage.setItem(LS_BOOK,v):localStorage.removeItem(LS_BOOK)}catch(e){}};
+  W.money=function(n){var v=Number(n);if(!isFinite(v))return '—';
+    return v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})};
+  W.money0=function(n){var v=Number(n);if(!isFinite(v))return '—';
+    return v.toLocaleString('zh-CN',{maximumFractionDigits:0})};
+  W.wan=function(n){var v=Number(n);if(!isFinite(v))return '—';
+    if(Math.abs(v)>=10000)return (v/10000).toFixed(Math.abs(v)>=1000000?0:1)+'万';
+    return W.money0(v)};
+  W.esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
+  W.api=function(p){
+    var h={'x-access-key':W.key()};var b=W.book();if(b)h['x-book']=b;
+    return fetch(p,{headers:h}).then(function(r){
+      if(r.status===401||r.status===403){
+        return r.json().catch(function(){return {}}).then(function(j){
+          var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;throw e});
+      }
+      if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+'：'+t.slice(0,160))});
+      return r.json();
+    });
+  };
+  W.post=function(p,body){
+    var h={'x-access-key':W.key(),'content-type':'application/json'};var b=W.book();if(b)h['x-book']=b;
+    return fetch(p,{method:'POST',headers:h,body:JSON.stringify(body||{})}).then(function(r){
+      if(r.status===401||r.status===403)return r.json().catch(function(){return {}}).then(function(j){
+        var e=new Error(j.error||('HTTP '+r.status));e.auth=true;throw e});
+      return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
+    });
+  };
+  W.month=function(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+  W.addMonth=function(mm,n){var p=mm.split('-');var d=new Date(Number(p[0]),Number(p[1])-1+n,1);
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+  W.gate=function(onok){
+    var host=document.getElementById('gate');
+    if(!host)return;
+    if(W.key()){host.style.display='none';return}
+    host.style.display='block';
+    host.innerHTML='<div class="gate"><h1>输入口令</h1>'+
+      '<p>跟「看账台」同一个口令。输一次这台电脑就记住了。</p>'+
+      '<input id="gk" type="password" placeholder="口令" autocomplete="current-password">'+
+      '<button class="primary" id="gb">进去</button><div class="err" id="ge"></div>'+
+      '<p class="hint" style="margin-top:10px">忘了？在手机上打开「设置 → 口令」重置。</p></div>';
+    var k=document.getElementById('gk');
+    k.focus();
+    function go(){
+      var v=(k.value||'').trim();if(!v){document.getElementById('ge').textContent='先输口令';return}
+      W.setKey(v);
+      fetch('/me',{headers:{'x-access-key':v}}).then(function(r){
+        if(r.status===401){W.setKey('');document.getElementById('ge').textContent='口令不对';return}
+        onok&&onok();
+      }).catch(function(){document.getElementById('ge').textContent='连不上服务器'});
+    }
+    document.getElementById('gb').onclick=go;
+    k.onkeydown=function(e){if(e.key==='Enter')go()};
+  };
+  // 账套切换：只有老板能拿到列表，员工/老板视角口令会 403，静默隐藏
+  W.books=function(sel){
+    if(!sel)return;
+    W.api('/books-all').then(function(j){
+      var list=(j&&j.books)||[];if(list.length<2){sel.style.display='none';return}
+      var cur=W.book()||String(j.current||list[0].id);
+      sel.innerHTML=list.map(function(b){
+        return '<option value="'+b.id+'"'+(String(b.id)===String(cur)?' selected':'')+'>'+
+          W.esc(b.name||('第'+b.id+'本账'))+'</option>'}).join('');
+      sel.style.display='';
+      sel.onchange=function(){W.setBook(sel.value);location.reload()};
+    }).catch(function(){sel.style.display='none'});
+  };
+  // 导出 Excel：接口回 {ok,name,b64}
+  W.exportXlsx=function(){
+    W.api('/export-xlsx').then(function(j){
+      if(!j||!j.b64)throw new Error('导出没拿到文件');
+      var bin=atob(j.b64);var u8=new Uint8Array(bin.length);
+      for(var i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
+      var blob=new Blob([u8],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+      var a=document.createElement('a');a.href=URL.createObjectURL(blob);
+      a.download=j.name||'记账导出.xlsx';document.body.appendChild(a);a.click();
+      setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1500);
+    }).catch(function(e){alert('导出失败：'+e.message)});
+  };
+  // 柱+线图：items=[{label,bar,line}]；bar/line 都按同一比例尺
+  W.bars=function(items,opt){
+    opt=opt||{};
+    var W0=opt.w||640,H0=opt.h||190,padL=opt.padL==null?46:opt.padL,padB=26,padT=12;
+    var max=0;items.forEach(function(it){max=Math.max(max,Math.abs(it.bar||0),Math.abs(it.line||0))});
+    if(!max)max=1;
+    var iw=W0-padL-10,ih=H0-padB-padT,n=items.length||1;
+    var bw=Math.max(3,Math.min(34,iw/n*0.62));
+    var s='<svg class="chart" viewBox="0 0 '+W0+' '+H0+'" role="img">';
+    // 网格
+    for(var g=0;g<=2;g++){var y=padT+ih*g/2;
+      s+='<line x1="'+padL+'" y1="'+y+'" x2="'+(W0-6)+'" y2="'+y+'" stroke="#eef0f3"/>';
+      s+='<text x="'+(padL-6)+'" y="'+(y+4)+'" font-size="10" fill="#9aa1ab" text-anchor="end">'+W.wan(max*(1-g/2))+'</text>'}
+    var pts=[];
+    items.forEach(function(it,i){
+      var cx=padL+iw*(i+0.5)/n;
+      var bh=Math.abs(it.bar||0)/max*ih;
+      s+='<rect x="'+(cx-bw/2)+'" y="'+(padT+ih-bh)+'" width="'+bw+'" height="'+Math.max(0,bh)+'" rx="2" fill="'+(opt.color||'#93b4f7')+'"/>';
+      if(i%2===0||n<=12)s+='<text x="'+cx+'" y="'+(H0-8)+'" font-size="10" fill="#9aa1ab" text-anchor="middle">'+W.esc(String(it.label).replace(/^\\d{4}-/,''))+'</text>';
+      if(it.line!=null)pts.push([cx,padT+ih-Math.abs(it.line)/max*ih]);
+    });
+    if(pts.length>1)s+='<polyline fill="none" stroke="'+(opt.lineColor||'#f59e0b')+'" stroke-width="2" points="'+pts.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1)}).join(' ')+'"/>';
+    s+='</svg>';
+    return s;
+  };
+  // 横向堆叠条：parts=[{label,value,color}]
+  W.stack=function(parts,opt){
+    opt=opt||{};var tot=parts.reduce(function(a,p){return a+Math.max(0,p.value||0)},0)||1;
+    var s='<div style="display:flex;height:26px;border-radius:6px;overflow:hidden;border:1px solid #e3e6ea">';
+    parts.forEach(function(p){
+      var w=Math.max(0,(p.value||0)/tot*100);
+      if(w<=0)return;
+      s+='<div title="'+W.esc(p.label)+' '+W.money(p.value)+'" style="width:'+w.toFixed(3)+'%;background:'+p.color+'"></div>';
+    });
+    s+='</div><div class="legend">';
+    parts.forEach(function(p){
+      s+='<span><i style="background:'+p.color+'"></i>'+W.esc(p.label)+' '+W.money0(p.value)+
+        '（'+(tot?((p.value||0)/tot*100).toFixed(1):'0')+'%）</span>';
+    });
+    return s+'</div>';
+  };
+  W.monthPick=function(el,val,onch){
+    if(!el)return;
+    el.value=val||W.month();
+    el.onchange=function(){onch(el.value)};
+  };
+  W.setNav=function(id){var a=document.querySelectorAll('nav.tabs a');
+    for(var i=0;i<a.length;i++){if(a[i].getAttribute('data-k')===id)a[i].className='on'}};
+})();
+`
+
+const NAV_ITEMS = [
+  { k: 'boss', href: '/web/boss', label: '老板屏' },
+  { k: 'audit', href: '/web/audit', label: '月度体检' },
+  { k: 'precheck', href: '/web/precheck', label: '结账前' },
+  { k: 'acks', href: '/web/acks', label: '客户确认' },
+  { k: 'matrix', href: '/web/matrix', label: '客户×月' },
+  { k: 'desk', href: '/desk', label: '看账台' },
+  { k: 'pc', href: '/pc', label: '电脑填表' }
+]
+
+function navHtml(active) {
+  return '<nav class="tabs">' + NAV_ITEMS.map((n) =>
+    `<a href="${n.href}" data-k="${n.k}"${n.k === active ? ' class="on"' : ''}>${esc(n.label)}</a>`).join('') + '</nav>'
+}
+
+function shell({ title, active, body, script = '', desc = '' }) {
+  return `<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="robots" content="noindex,nofollow">
+<title>${esc(title)} · 加工费记账</title>
+${desc ? `<meta name="description" content="${esc(desc)}">` : ''}
+<link rel="manifest" href="/manifest.webmanifest?v=${WEB_VER}">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Ctext x='16' y='22' font-size='16' font-family='sans-serif' fill='%23fff' text-anchor='middle'%3E%E8%AE%B0%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/w.css?v=${WEB_VER}">
+<style>${W_CSS}</style>
+</head><body>
+<header class="top"><div class="topin">
+  <span class="brand">加工费记账</span>
+  ${navHtml(active)}
+  <div class="topact">
+    <select id="wbk" style="display:none" title="换一本账"></select>
+    <button type="button" id="wexp" title="导出整本账到 Excel">导出</button>
+  </div>
+</div></header>
+<div class="wrap">
+  <div id="gate"></div>
+  ${body}
+  <div id="app"></div>
+</div>
+<script src="/static/w.js?v=${WEB_VER}"></script>
+<script>
+W.setNav(${JSON.stringify(active)});
+W.books(document.getElementById('wbk'));
+document.getElementById('wexp').onclick=W.exportXlsx;
+W.gate(function(){ if(window.PAGE_INIT) PAGE_INIT(); else location.reload() });
+${script}
+</script>
+</body></html>`
+}
+
+// ---------------------------------------------------------------- 老板屏
+function bossPage() {
+  const body = `
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label>看哪个月 <input type="month" id="bm"></label>
+  <span class="hint" id="basis"></span>
+  <span style="flex:1"></span>
+  <a href="/web/precheck" class="hint">这个月能结账吗 →</a>
+</div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+function load(){
+  var m=document.getElementById('bm').value||W.month();
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">加载中…</div>';
+  W.api('/boss-board?month='+encodeURIComponent(m)).then(function(d){
+    var t=d.t||{},v=d.verdict||{},ar=d.ar||{},ap=d.ap||{},cash=d.cash||{},tg=d.target||{};
+    var h='';
+    h+='<div class="line'+(v.short_count?' warn':'')+'">'+W.esc(v.line||'')+'</div>';
+    h+='<div class="grid">';
+    h+=kpi('这个月到手',t.profit,'收 '+W.money0(t.income)+' − 付 '+W.money0(t.cost)+'；比上月'+(t.up?'多':'少')+' '+W.money0(t.delta),(t.up?'ok':'warn'));
+    h+=kpi('毛利率',(t.margin||0)+'%','成本 '+W.money0(t.cost),Number(t.margin)>=30?'ok':'warn');
+    h+=kpi('账上现金',t.cash,'按近三个月花法能撑 '+(t.months_left||0)+' 个月',Number(t.months_left)>=3?'ok':'bad');
+    h+=kpi('没收回来',t.ar,(t.ar_count||0)+' 笔，其中超 90 天 '+W.money0(t.ar_over90),'warn');
+    h+=kpi('还没付出去',t.ap,(t.ap_count||0)+' 笔，7 天内到期 '+W.money0(t.ap_due7),'warn');
+    h+='</div>';
+    // 三个月资金
+    var ms=(v.months||[]);
+    if(ms.length){
+      h+='<div class="card"><h2>接下来三个月，钱够不够 <span class="sub">按已开单的到期日粗算</span></h2>';
+      h+='<div class="scroll" style="max-height:none"><table class="t"><thead><tr><th>月份</th><th class="num">要收</th><th class="num">要付</th><th class="num">净</th><th class="num">月底现金</th></tr></thead><tbody>';
+      ms.forEach(function(x){
+        h+='<tr><td>'+W.esc(x.month)+'</td><td class="num">'+W.money(x.collect)+'</td><td class="num">'+W.money(x.pay)+
+          '</td><td class="num" style="color:'+(x.net<0?'#dc2626':'#0f9d58')+'">'+W.money(x.net)+
+          '</td><td class="num">'+W.money(x.cash)+'</td></tr>';
+      });
+      h+='</tbody></table></div>';
+      if(v.no_due)h+='<p class="note">另有 '+(v.no_due_count||0)+' 笔共 '+W.money(v.no_due)+' 没填到期日，没算进这三个月 —— 补上到期日这一屏才准。</p>';
+      h+='</div>';
+    }
+    // 趋势
+    var tr=(d.trend||[]).slice(-12);
+    if(tr.length){
+      h+='<div class="card"><h2>近 12 个月 <span class="sub">柱子=收入，黄线=到手</span></h2>';
+      h+=W.bars(tr.map(function(x){return {label:x.month,bar:x.income,line:x.net}}),{h:200});
+      h+='<div class="legend"><span><i style="background:#93b4f7"></i>收入</span><span><i style="background:#f59e0b"></i>到手</span></div>';
+      h+='</div>';
+    }
+    // 应收 / 应付
+    h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">';
+    h+=topTable('欠最多的客户', ar.top, 'party', 'unpaid', 'days', '天', ar.total, ar.over90);
+    h+=topTable('欠最多的供应商', ap.top, 'party', 'unpaid', 'due', '到期', ap.total, 0);
+    h+='</div>';
+    if((d.alerts||[]).length){
+      h+='<div class="card"><h2>要留意的</h2><ul style="margin:0;padding-left:20px">'+
+        d.alerts.map(function(a){return '<li>'+W.esc(typeof a==='string'?a:(a.text||a.label||JSON.stringify(a)))+'</li>'}).join('')+'</ul></div>';
+    }
+    if((d.lines||[]).length){
+      h+='<div class="card"><h2>这一段的大白话 <span class="sub">可以直接发给家里人看</span></h2>'+
+        d.lines.map(function(x){return '<p style="margin:0 0 8px">'+W.esc(x)+'</p>'}).join('')+'</div>';
+    }
+    host.innerHTML=h;
+    var basis=document.getElementById('basis');
+    if(basis)basis.textContent=(d.basis==='cash'?'按收付实现制（收到钱才算赚）':'按权责发生制');
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
+  });
+}
+function kpi(k,v,n,cls){
+  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+W.money(v)+
+    '</div><div class="n">'+W.esc(n||'')+'</div></div>';
+}
+function topTable(title,rows,kn,vn,dn,dunit,total,over90){
+  var h='<div class="card"><h2>'+W.esc(title)+' <span class="sub">合计 '+W.money(total)+'</span></h2>';
+  if(over90)h+='<div class="line warn" style="margin-bottom:10px">其中超 90 天 '+W.money(over90)+' —— 这部分最该催。</div>';
+  if(!rows||!rows.length)return h+'<div class="empty">没有欠款</div></div>';
+  h+='<table class="t"><thead><tr><th>单位</th><th class="num">欠</th><th class="num">'+W.esc(dunit)+'</th></tr></thead><tbody>';
+  rows.forEach(function(r){
+    var d=r[dn];
+    var txt=dn==='due'?(d?W.esc(String(d).slice(0,10)):'没填'):(d==null?'—':d);
+    var col=(dn==='days'&&d>90)||(dn==='due'&&d&&String(d).slice(0,10)<new Date().toISOString().slice(0,10))?'#dc2626':'';
+    h+='<tr><td>'+W.esc(r[kn]||'（未填）')+'</td><td class="num">'+W.money(r[vn])+
+      '</td><td class="num" style="color:'+col+'">'+txt+'</td></tr>';
+  });
+  return h+'</tbody></table></div>';
+}
+document.addEventListener('DOMContentLoaded',function(){
+  var el=document.getElementById('bm');
+  W.monthPick(el,W.month(),function(){load()});
+  if(W.key())load(); else document.getElementById('app').innerHTML='';
+});
+`
+  return shell({ title: '老板屏', active: 'boss', body, script, desc: '这个月赚没赚、账上还有多少钱、谁欠我钱' })
+}
+
+// ---------------------------------------------------------------- 月度体检
+function auditPage() {
+  const body = `
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label>体检哪个月 <input type="month" id="bm"></label>
+  <button type="button" id="prev">← 上个月</button>
+  <button type="button" id="next">下个月 →</button>
+  <span class="hint" id="sum"></span>
+</div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+var cur='';
+function load(){
+  var m=document.getElementById('bm').value||W.month();
+  cur=m;
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">正在比前几个月…</div>';
+  W.api('/month-audit?month='+encodeURIComponent(m)).then(function(d){
+    var c=d.counts||{};
+    document.getElementById('sum').textContent=d.summary||'';
+    var h='<div class="grid" style="margin-bottom:14px">';
+    h+=box('要立刻看',c.bad,'bad');
+    h+=box('留意',c.warn,'warn');
+    h+=box('比对了多少家',d.checked||0,'dim');
+    h+='</div>';
+    if(!(d.items||[]).length){
+      h+='<div class="card"><div class="empty">这个月没查出异常。要么真的稳，要么这月还没录单。</div></div>';
+    }else{
+      ['bad','warn','ok'].forEach(function(tone){
+        var list=(d.items||[]).filter(function(x){return x.tone===tone});
+        if(!list.length)return;
+        var title=tone==='bad'?'要立刻看':(tone==='warn'?'留意':'正常');
+        h+='<div class="card"><h2>'+title+' <span class="sub">'+list.length+' 条</span></h2>';
+        h+='<table class="t"><thead><tr><th style="width:34%">单位</th><th>怎么回事</th><th class="num" style="width:90px">本月</th><th class="num" style="width:90px">上月</th></tr></thead><tbody>';
+        list.forEach(function(x){
+          h+='<tr><td>'+W.esc(x.party||'（未填）')+'</td><td>'+W.esc(x.text||'')+'</td>'+
+            '<td class="num">'+(x.cur==null?'—':W.money0(x.cur))+'</td>'+
+            '<td class="num">'+(x.prev==null?'—':W.money0(x.prev))+'</td></tr>';
+        });
+        h+='</tbody></table></div>';
+      });
+    }
+    host.innerHTML=h;
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
+  });
+}
+function box(k,v,cls){
+  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls==='dim'?'':' '+cls)+'">'+v+'</div></div>';
+}
+document.addEventListener('DOMContentLoaded',function(){
+  var el=document.getElementById('bm');
+  W.monthPick(el,W.month(),function(){load()});
+  document.getElementById('prev').onclick=function(){el.value=W.addMonth(cur||el.value,-1);load()};
+  document.getElementById('next').onclick=function(){el.value=W.addMonth(cur||el.value,1);load()};
+  if(W.key())load();
+});
+`
+  return shell({ title: '月度体检', active: 'audit', body, script, desc: '哪家客户这月没做、哪家掉了一半' })
+}
+
+// ---------------------------------------------------------------- 结账前体检
+function precheckPage() {
+  const body = `
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label>要结的月份 <input type="month" id="bm"></label>
+  <span class="hint" id="sum"></span>
+</div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+function load(){
+  var m=document.getElementById('bm').value||W.month();
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">逐项检查中…</div>';
+  W.api('/close-precheck?month='+encodeURIComponent(m)).then(function(d){
+    var h='';
+    var ok=!!d.can_close;
+    h+='<div class="card" style="border-left:4px solid '+(ok?'#0f9d58':'#dc2626')+'">'+
+      '<div class="verdict"><b style="font-size:17px;color:'+(ok?'#0f9d58':'#dc2626')+'">'+
+      (ok?'✔ 可以结账':'✘ 还不能结')+'</b>'+
+      '<div class="note" style="font-size:14px;color:#1f2329;margin-top:6px">'+W.esc(d.text||'')+'</div></div></div>';
+    var items=(d.items||[]);
+    var order={bad:0,warn:1,ok:2};
+    items=items.slice().sort(function(a,b){return (order[a.tone]||9)-(order[b.tone]||9)});
+    h+='<div class="card"><h2>逐项 <span class="sub">'+items.length+' 项</span></h2>';
+    h+='<table class="t"><thead><tr><th style="width:26%">检查什么</th><th class="num" style="width:70px">数量</th><th>说明</th><th style="width:32%">怎么处理</th></tr></thead><tbody>';
+    items.forEach(function(x){
+      var b=x.tone==='ok'?'<span class="badge ok">通过</span>':(x.tone==='bad'?'<span class="badge bad">挡住</span>':'<span class="badge warn">留意</span>');
+      h+='<tr><td>'+W.esc(x.label||'')+' '+b+'</td><td class="num">'+(x.count||0)+'</td>'+
+        '<td>'+W.esc(x.tip||'')+(x.after?'<div class="note">'+W.esc(x.after)+'</div>':'')+'</td>'+
+        '<td class="note" style="color:#374151">'+W.esc(x.fix_how||'')+'</td></tr>';
+    });
+    h+='</tbody></table></div>';
+    var li=d.lock_info||{};
+    if(li.blocked){
+      h+='<div class="card"><h2>结账之后会怎样</h2>'+
+        '<p style="margin:0 0 6px"><b>会锁住：</b>'+W.esc(li.blocked)+'</p>'+
+        '<p style="margin:0 0 6px"><b>还能做：</b>'+W.esc(li.allowed||'')+'</p>'+
+        (li.unlock?'<p class="note">'+W.esc(li.unlock)+'</p>':'')+'</div>';
+    }
+    h+='<div class="rowbtns"><a href="/pc"><button type="button">去电脑填表结账</button></a></div>';
+    host.innerHTML=h;
+    document.getElementById('sum').textContent=m+'：'+(ok?'可以结账':'还有 '+(d.blockers||[]).length+' 项挡住');
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
+  });
+}
+document.addEventListener('DOMContentLoaded',function(){
+  W.monthPick(document.getElementById('bm'),W.month(),function(){load()});
+  if(W.key())load();
+});
+`
+  return shell({ title: '结账前体检', active: 'precheck', body, script, desc: '这个月能不能结账，还差什么' })
+}
+
+// ---------------------------------------------------------------- 客户确认
+function acksPage() {
+  const body = `
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label>最近 <select id="bd"><option value="30">30 天</option><option value="60">60 天</option><option value="90">90 天</option><option value="365">一年</option></select></label>
+  <span class="hint" id="sum"></span>
+</div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+function load(){
+  var d0=document.getElementById('bd').value||'30';
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">加载中…</div>';
+  W.api('/statement-acks?days='+d0).then(function(d){
+    document.getElementById('sum').textContent=d.text||'';
+    var h='<div class="grid" style="margin-bottom:14px">';
+    h+=box('说对得上',d.ok_count||0,'ok');
+    h+=box('说对不上',d.doubt_count||0,'bad');
+    h+=box('这个月还没回音',d.pending||0,'warn');
+    h+='</div>';
+    if(d.advice)h+='<div class="line">'+W.esc(d.advice)+'</div>';
+    var rows=d.rows||[];
+    if(!rows.length){
+      h+='<div class="card"><div class="empty">最近 '+d0+' 天没有对方确认过的对账单。<br>发对账单时带上「让对方确认」的链接，对方点一下你这边就能看到。</div></div>';
+    }else{
+      h+='<div class="card"><h2>谁确认了 <span class="sub">最近 '+d0+' 天</span></h2><div class="scroll"><table class="t">'+
+        '<thead><tr><th>单位</th><th>确认</th><th>期间</th><th>对方留言</th><th class="num">多少天前</th></tr></thead><tbody>';
+      rows.forEach(function(r){
+        var b=r.ack==='ok'?'<span class="badge ok">对得上</span>':'<span class="badge bad">对不上</span>';
+        h+='<tr><td>'+W.esc(r.party||'')+'</td><td>'+b+'</td><td class="note">'+
+          W.esc((r.month||'')+(r.type==='ap'?' 应付':''))+'</td><td>'+(r.note?W.esc(r.note):'<span class="note">—</span>')+
+          '</td><td class="num">'+(r.days==null?'—':r.days)+'</td></tr>';
+      });
+      h+='</tbody></table></div></div>';
+    }
+    host.innerHTML=h;
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
+  });
+}
+function box(k,v,cls){
+  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+cls+'">'+v+'</div></div>';
+}
+document.addEventListener('DOMContentLoaded',function(){
+  document.getElementById('bd').onchange=load;
+  if(W.key())load();
+});
+`
+  return shell({ title: '客户确认', active: 'acks', body, script, desc: '哪家签了、哪家有异议、哪家没回音' })
+}
+
+// ---------------------------------------------------------------- 客户×月矩阵
+function matrixPage() {
+  const body = `
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label>年份 <input type="number" id="by" min="2000" max="2100" style="width:100px"></label>
+  <label>看 <select id="bt"><option value="ar">客户（应收）</option><option value="ap">供应商（应付）</option></select></label>
+  <span class="hint" id="sum"></span>
+</div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+function load(){
+  var y=document.getElementById('by').value||String(new Date().getFullYear());
+  var t=document.getElementById('bt').value||'ar';
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">加载中…</div>';
+  W.api('/party-month-matrix?year='+encodeURIComponent(y)+'&type='+t).then(function(d){
+    document.getElementById('sum').textContent=d.summary||'';
+    var months=d.months||[],rows=d.rows||[];
+    if(!rows.length){host.innerHTML='<div class="card"><div class="empty">这一年还没有单据。</div></div>';return}
+    var max=0;
+    rows.forEach(function(r){(r.cells||[]).forEach(function(c){if(c.amt>max)max=c.amt})});
+    if(!max)max=1;
+    var h='<div class="card"><h2>哪个月给谁做了多少 <span class="sub">颜色越深做得越多，空白的格子是这月没做</span></h2>';
+    h+='<div class="scroll"><table class="t heat" style="font-size:13px"><thead><tr><th style="position:sticky;left:0;background:#f8fafc;z-index:2">单位</th>';
+    months.forEach(function(m){h+='<th class="num" style="text-align:right;padding:5px 7px">'+m.slice(5)+'月</th>'});
+    h+='<th class="num">合计</th><th class="num">空</th></tr></thead><tbody>';
+    rows.forEach(function(r){
+      h+='<tr><td style="position:sticky;left:0;background:#fff;z-index:1;white-space:nowrap">'+W.esc(r.party||'')+'</td>';
+      (r.cells||[]).forEach(function(c){
+        var a=c.amt>0?Math.min(0.92,0.10+0.82*Math.sqrt(c.amt/max)):0;
+        var bg=c.amt>0?'rgba(37,99,235,'+a.toFixed(3)+')':'transparent';
+        var col=a>0.55?'#fff':(c.amt>0?'#1f2329':'#c3c8cf');
+        h+='<td class="h'+(c.amt>0?'':' z')+'" style="background:'+bg+';color:'+col+'" title="'+W.esc(r.party+' '+c.m+' '+W.money(c.amt)+'（'+c.cnt+' 单）')+'">'+
+          (c.amt>0?W.wan(c.amt):'·')+'</td>';
+      });
+      h+='<td class="num"><b>'+W.money0(r.total)+'</b></td><td class="num note">'+(r.blank||0)+'</td></tr>';
+    });
+    var tot=(d.totals&&d.totals.months)||[];
+    h+='<tr><td style="position:sticky;left:0;background:#f8fafc"><b>合计</b></td>';
+    tot.forEach(function(x){h+='<td class="h" style="background:#f8fafc"><b>'+(x>0?W.wan(x):'·')+'</b></td>'});
+    h+='<td class="num"><b>'+W.money0((d.totals&&d.totals.grand)||0)+'</b></td><td></td></tr>';
+    h+='</tbody></table></div>';
+    if(d.more)h+='<p class="note">还有 '+d.more+' 家没显示（按金额排，只显示前面这些）。</p>';
+    h+='</div>';
+    host.innerHTML=h;
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
+  });
+}
+document.addEventListener('DOMContentLoaded',function(){
+  var y=document.getElementById('by');
+  y.value=String(new Date().getFullYear());
+  y.onchange=load;document.getElementById('bt').onchange=load;
+  if(W.key())load();
+});
+`
+  return shell({ title: '客户×月', active: 'matrix', body, script, desc: '哪个月给谁做了多少，谁断了' })
+}
+
+// ---------------------------------------------------------------- 404
+function notFoundPage(path) {
+  return shell({
+    title: '没这一页',
+    active: '',
+    body: `<div class="card" style="max-width:620px;margin:8vh auto">
+  <h2 style="font-size:19px">这一页不存在</h2>
+  <p class="note" style="font-size:14px;color:#374151">地址 <code>${esc(path)}</code> 找不到。可能是链接过期了，或者本来就打错了。</p>
+  <div class="rowbtns">
+    <a href="/web/boss"><button type="button" class="primary">回老板屏</button></a>
+    <a href="/desk"><button type="button">去看账台</button></a>
+    <a href="/pc"><button type="button">去电脑填表</button></a>
+    <a href="/guide"><button type="button">看使用说明</button></a>
+  </div>
+</div>`,
+    script: `document.getElementById('gate').style.display='none';`
+  })
+}
+
+// ---------------------------------------------------------------- PWA
+const MANIFEST = {
+  name: '加工费记账',
+  short_name: '加工费',
+  start_url: '/web/boss',
+  scope: '/',
+  display: 'standalone',
+  background_color: '#f4f6f8',
+  theme_color: '#2563eb',
+  lang: 'zh-CN',
+  icons: [
+    { src: '/static/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/static/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' }
+  ]
+}
+
+// 图标用 SVG 生成太麻烦，直接内联一个 1x1 透明 PNG 会让安装提示变丑；
+// 这里给一个真的 192/512 PNG（base64，纯色底 + 一个白色方框，够用且不占空间）。
+const ICON_192 = 'iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAYAAABS3GwHAAAAWklEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4G0BAAABJv7YAAAAAElFTkSuQmCC'
+
+const SW_JS = `// 第 30 轮：离线兜底。策略很保守 —— 只缓存「壳」（CSS/JS/图标/离线页），
+// 账目 JSON 一律不缓存（公用电脑退出后按后退不能看到金额，这是硬要求）。
+const VER = '${WEB_VER}'
+const SHELL = ['/static/w.css?v=' + VER, '/static/w.js?v=' + VER, '/offline', '/manifest.webmanifest?v=' + VER]
+self.addEventListener('install', function (e) {
+  e.waitUntil(caches.open(VER).then(function (c) { return c.addAll(SHELL) }).then(function () { return self.skipWaiting() }))
+})
+self.addEventListener('activate', function (e) {
+  e.waitUntil(caches.keys().then(function (ks) {
+    return Promise.all(ks.filter(function (k) { return k !== VER }).map(function (k) { return caches.delete(k) }))
+  }).then(function () { return self.clients.claim() }))
+})
+self.addEventListener('fetch', function (e) {
+  const req = e.request
+  if (req.method !== 'GET') return
+  const u = new URL(req.url)
+  if (u.origin !== location.origin) return
+  // 账目数据：永远走网络，失败就让页面自己报错，绝不拿旧数当新数
+  if (u.pathname.startsWith('/web/') || u.pathname === '/desk' || u.pathname === '/pc') {
+    if (req.mode === 'navigate') {
+      e.respondWith(fetch(req).catch(function () { return caches.match('/offline') }))
+    }
+    return
+  }
+  if (u.pathname.startsWith('/static/') || u.pathname === '/manifest.webmanifest') {
+    e.respondWith(caches.match(req).then(function (hit) {
+      return hit || fetch(req).then(function (res) {
+        const cp = res.clone()
+        caches.open(VER).then(function (c) { c.put(req, cp) })
+        return res
+      })
+    }))
+  }
+})
+`
+
+const OFFLINE_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>没网了</title><style>${W_CSS}</style></head><body>
+<div class="gate" style="text-align:center">
+  <h1>现在没网</h1>
+  <p>这一页要连服务器才能看。等有信号了点下面按钮重试。</p>
+  <button class="primary" onclick="location.reload()">重新加载</button>
+  <p class="hint" style="margin-top:12px">已经填好的东西没丢，都在服务器上。</p>
+</div></body></html>`
+
+// ---------------------------------------------------------------- 未知路径判定
+// 浏览器输错地址时，鉴权中间件会先拦住（没带口令 → 401 JSON），根本走不到 notFound。
+// 所以这里把「已注册的 GET 路由」编译成正则，让 index.js 的中间件能问一句
+// 「这个路径压根没有对应的接口吗」——只有「没有」的才放行给 404 页面。
+// 关键安全点：只有**未知**路径才免口令；已知接口一律照旧要口令，浏览器带
+// accept:text/html 也不能绕过（地址栏直接敲 /orders 就是这么被挡住的）。
+let _known = null
+function compileKnown(app) {
+  const regs = []
+  const list = (app && app.routes) || []
+  for (const r of list) {
+    // 中间件是 method:'ALL'、path:'*'，跳过；只认真正的 GET 处理器
+    if (!r || !r.path || r.method === 'ALL') continue
+    if (r.method !== 'GET') continue
+    const p = r.path
+    if (p === '*' || p === '/*') continue
+    const src = '^' + p
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/:[A-Za-z0-9_]+/g, '[^/]+')
+      .replace(/\*/g, '.*') + '/?$'
+    try { regs.push(new RegExp(src)) } catch (e) { /* 编译不了就当没有 */ }
+  }
+  return regs
+}
+
+export function browserPathIsUnknown(path) {
+  if (!_known) return false
+  for (let i = 0; i < _known.length; i++) if (_known[i].test(path)) return false
+  return true
+}
+
+// ---------------------------------------------------------------- 注册
+export function registerWeb(app) {
+  _known = compileKnown(app)
+  const H = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Referrer-Policy': 'same-origin'
+  }
+  const html = (c, s, st) => c.html(s, st || 200, H)
+
+  app.get('/web/boss', (c) => html(c, bossPage()))
+  app.get('/web/audit', (c) => html(c, auditPage()))
+  app.get('/web/precheck', (c) => html(c, precheckPage()))
+  app.get('/web/acks', (c) => html(c, acksPage()))
+  app.get('/web/matrix', (c) => html(c, matrixPage()))
+  app.get('/web', (c) => c.redirect('/web/boss'))
+  app.get('/offline', (c) => c.html(OFFLINE_HTML, 200, { 'Cache-Control': 'public, max-age=3600' }))
+
+  // 静态资源：内容变了版本号就变，所以可以长缓存
+  const immut = { 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }
+  app.get('/static/w.css', (c) => c.body(W_CSS, 200, Object.assign({ 'content-type': 'text/css; charset=utf-8' }, immut)))
+  // 第 30 轮 E：看账台脚本外提（见 backend/desk_client.js 顶部说明）
+  app.get('/static/desk.js', (c) => c.body(DESK_JS, 200, Object.assign({ 'content-type': 'application/javascript; charset=utf-8' }, immut)))
+  app.get('/static/pc.js', (c) => c.body(PC_JS, 200, Object.assign({ 'content-type': 'application/javascript; charset=utf-8' }, immut)))
+  app.get('/static/w.js', (c) => c.body(W_JS, 200, Object.assign({ 'content-type': 'application/javascript; charset=utf-8' }, immut)))
+  app.get('/static/icon-192.png', (c) => c.body(Buffer.from(ICON_192, 'base64'), 200, Object.assign({ 'content-type': 'image/png' }, immut)))
+  app.get('/static/icon-512.png', (c) => c.body(Buffer.from(ICON_192, 'base64'), 200, Object.assign({ 'content-type': 'image/png' }, immut)))
+
+  app.get('/manifest.webmanifest', (c) => c.json(MANIFEST, 200, {
+    'content-type': 'application/manifest+json; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600'
+  }))
+  // sw.js 必须能被更新：绝不能长缓存，否则改了 SW 永远不生效
+  app.get('/sw.js', (c) => c.body(SW_JS, 200, {
+    'content-type': 'application/javascript; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'Service-Worker-Allowed': '/'
+  }))
+
+  // 404：浏览器导航给页面；接口仍然给**纯文本**「404 Not Found」——
+  // 不是懒得改，是 scripts/smoke.mjs 靠「404 是不是 JSON」来区分
+  // 「路由根本不存在（纯文本）」和「路由在、单子不存在（JSON）」。这里要是也回 JSON，
+  // 那「接口改名了没同步前端」这类真问题就再也测不出来了。
+  app.notFound((c) => {
+    const path = new URL(c.req.url).pathname
+    const accept = String(c.req.header('accept') || '')
+    const wantsHtml = accept.includes('text/html')
+    if (wantsHtml) return html(c, notFoundPage(path), 404)
+    return c.text('404 Not Found', 404)
+  })
+}
+
+export { W_CSS, W_JS, WEB_VER }

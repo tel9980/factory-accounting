@@ -26,7 +26,26 @@ const say = (ok, okMsg, badMsg) => {
   console.log(`  ❌ ${m}`)
 }
 
-const beSrc = fs.readFileSync(BE, 'utf8')
+// 第 30 轮 E：看账台/电脑填表的客户端脚本已外提到 backend/desk_client.js、backend/pc_client.js
+// （以 JSON 字符串导出，避免模板字面量把 \n、\u 转义解开）。这里的静态检查还要能扫到它们，
+// 所以把两个文件里的字符串解回来拼进 beSrc —— 否则「找不到 exCat 下拉」这类断言会假报错。
+function readClientJs(file){
+  try {
+    const t = fs.readFileSync(file, 'utf8')
+    const i = t.indexOf('= "')
+    if (i < 0) return t
+    const j = t.lastIndexOf(';')
+    try { return JSON.parse(t.slice(i + 2, j).trim()) } catch (e) { return t }
+  } catch (e) { return '' }
+}
+const beSrc = [
+  fs.readFileSync(BE, 'utf8'),
+  readClientJs(path.join(ROOT, 'backend/desk_client.js')),
+  readClientJs(path.join(ROOT, 'backend/pc_client.js')),
+].join('\n')
+// 同样的拼接给后面那十几段「按行号/按函数名切片」的检查用：客户端脚本追加在 index.js 之后，
+// 后端部分的 indexOf/slice 偏移完全不受影响。
+const readWeb = () => beSrc
 const schemaSrc = fs.readFileSync(SCHEMA, 'utf8')
 const feSrc = fs.readFileSync(FE, 'utf8')
 const wxmlSrc = fs.readFileSync(WXML, 'utf8')
@@ -930,7 +949,7 @@ console.log('\n[4.23] 打印页/客户页出错要给 HTML 错误页，不许回
 {
   // 客户在微信里点开对账单链接，出异常时以前看到的是 {"ok":false,...} 一串花括号。
   // 现在统一走 serverErrResp()：这些路径或浏览器导航一律给 errorPage。
-  const src = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src = readWeb()
   const bad23 = []
   const need = ['/payroll-print', '/statement-print', '/statements-print', '/order-print', '/report-print',
     '/recon-print', '/quote-print', '/year-review-print', '/year-close-print', '/year-print',
@@ -960,7 +979,7 @@ console.log('\n[4.24] 净利口径不许回潮（第 21 轮：模拟数据跑完
   //   ② /kpi 的权责净利没减坏账核销、没加豁免应付（与 /trend 差一个核销额）
   //   ③ /year-summary 全年净利用 CASH_EXP_WHERE（只认 cash=1），漏掉报销
   //   ④ /year-customers 写成「接单 − 毛利 − 费用」，材料成本被倒加回去
-  const src24 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src24 = readWeb()
   const bad24 = []
   // ① 桥接必须有一行「加回报销冲借支」
   if (!/k: 'noncash_exp'/.test(src24)) bad24.push('/cash-bridge 没有 noncash_exp 行（报销冲借支没加回来）')
@@ -996,7 +1015,7 @@ console.log('\n[4.25] 网页端「失败就说失败」不许再静默变成 0�
 {
   // 这一类错误的共同点：数据库抖一下，页面照样渲染，只是数字变成 0 / 结论变成「账是清的」。
   // 老板看不出异常，客户拿到的对账单上写着「本期结清 ¥0」。
-  const src25 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src25 = readWeb()
   const bad25 = []
   // ① 对账结论：六条查询失败就 return null，调用方必须给 503 / 错误页
   const cStart = src25.indexOf('async function conclusionOf(')
@@ -1027,7 +1046,7 @@ console.log('\n[4.26] 网页「记支出」只收分类名字，id 不许落库�
 {
   // 第 20 轮把 /desk 的支出分类下拉写成 <option value="${c.id}">，
   // 而后端 /expenses 的 category 是**名字** → 账上出现 cat_text:"39" 这种行。
-  const src26 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src26 = readWeb()
   const bad26 = []
   if (!/apply\(db, 'category'|catName0/.test(src26)) bad26.push('后端没有「传进来是 id 就换成名字」的兜底')
   if (src26.indexOf("SELECT name FROM categories WHERE id=?") < 0) bad26.push('后端没有按 id 反查分类名')
@@ -1045,7 +1064,7 @@ console.log('\n[4.26] 网页「记支出」只收分类名字，id 不许落库�
 
 console.log('\n[4.27] 到期表合计交给 SQL，别再整表搬进 Worker（第 23 轮 B10）')
 {
-  const src27 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src27 = readWeb()
   const s27 = src27.indexOf('async function dueRows')
   const e27 = s27 >= 0 ? src27.indexOf("app.get('/due-schedule'", s27) : -1
   const bad27 = []
@@ -1062,7 +1081,7 @@ console.log('\n[4.27] 到期表合计交给 SQL，别再整表搬进 Worker（�
 
 console.log('\n[4.28] 客户那一页：进度页反馈接口必须在公开白名单里（第 23 轮 C7）')
 {
-  const src28 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src28 = readWeb()
   const bad28 = []
   if (src28.indexOf("path === '/track-ack'") < 0) bad28.push('/track-ack 不在公开路径白名单（客户点了会 401）')
   if (src28.indexOf("app.post('/track-ack'") < 0) bad28.push('没有 /track-ack 接口')
@@ -1073,7 +1092,7 @@ console.log('\n[4.28] 客户那一页：进度页反馈接口必须在公开白�
 
 console.log('\n[4.29] 数字填错要报错，不许静默改成别的值（第 24 轮 A4/A5/A8）')
 {
-  const src29 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src29 = readWeb()
   const bad29 = []
   // 账户期初：以前空串 → num('')=0，静默把期初改成 0 还回 ok
   const accSeg = src29.slice(src29.indexOf("app.patch('/accounts/:id'"), src29.indexOf("app.patch('/accounts/:id'") + 2600)
@@ -1099,7 +1118,7 @@ console.log('\n[4.29] 数字填错要报错，不许静默改成别的值（第 
 
 console.log('\n[4.30] 算不准就别装准：折旧、结账检查、家底（第 24 轮 A2/A6/A7）')
 {
-  const src30 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src30 = readWeb()
   const bad30 = []
   // 折旧：booked 从 prev 起算，同一笔再加一遍会提前撞上限，解锁后永远补不回来
   if (/changesOf\(ins\) <= 0\) \{ booked = round2\(booked \+ amt\); continue \}/.test(src30)) bad30.push('折旧还在重复累加 booked（提前撞上限）')
@@ -1118,7 +1137,7 @@ console.log('\n[4.30] 算不准就别装准：折旧、结账检查、家底（�
 
 console.log('\n[4.31] 定时任务：一天跑一次的事不许每个 cron 都跑（第 24 轮 B1）')
 {
-  const src31 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src31 = readWeb()
   const bad31 = []
   const schAt = src31.indexOf('scheduled: async (event, env, ctx)')
   if (schAt < 0) bad31.push('找不到 scheduled 处理函数')
@@ -1139,7 +1158,7 @@ console.log('\n[4.31] 定时任务：一天跑一次的事不许每个 cron 都�
 
 console.log('\n[4.32] 网页端能干活：开单、备份、报价、预收、名词解释（第 24 轮 C 组）')
 {
-  const src32 = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const src32 = readWeb()
   const bad32 = []
   for (const [needle, why] of [
     ['3.4 记一张单', '/pc 没有「记一张单」（空账套引导却让人去电脑开单）'],
@@ -1169,7 +1188,7 @@ console.log('\n[4.14] D1 绑定引用')
     if (b) d1Bindings.push(b)
   }
   const declared = new Set(d1Bindings)
-  const idxSrc = fs.readFileSync(path.join(ROOT, 'backend/index.js'), 'utf8')
+  const idxSrc = readWeb()
   // 只收 D1 数据库类绑定：名字形如 DB / DB2 / DB3 …（后端建库习惯）
   const used = new Set()
   for (const m of idxSrc.matchAll(/c\.env\.(DB[0-9]*)/g)) used.add(m[1])
