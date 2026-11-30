@@ -242,7 +242,8 @@ Page({
     role: '', is_boss: false, me_unknown: false, staff_enabled: false,
     // 第 27 轮：老板（只读结果视角）。boss_role 来自后端 /me 的身份字段；
     // is_boss 的老语义是「能看毛利」（主人/演示），两者不是一回事，别混用。
-    boss_role: false, boss: null, boss_key_on: false, boss_scope: 'own', boss_books: [], demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
+    boss_role: false, boss: null, boss_key_on: false, boss_scope: 'own', boss_books: [],
+    boss_allow: [], book_list: [], demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
     super: false, super_enabled: false, book_admin: false, book_own_key: false,
     key_open: false, key_input: '', key_install: '', key_mode: 'enter', key_err: '', cf: null, cfl: null, mw: null, md: null, sad: null, fund: null, help_open: false,
     er_open: false, er_kind: '', er_id: 0, er_title: '', er_item: '', er_amount: '', er_cost: '', er_due: '',
@@ -7578,7 +7579,7 @@ Page({
           success: (res) => {
             const d = (res && res.data) || {}
             if (d.ok) {
-              this.setData({ boss_key_on: !!d.on, boss_scope: d.scope || scope })
+              this.setData({ boss_key_on: !!d.on, boss_scope: d.scope || scope, boss_allow: d.books || [] })
               wx.showToast({ title: d.scope === 'all' ? ('老板口令已保存：' + (d.books || 1) + ' 本账通用，只能看不能改') : '老板口令已保存（只能看，不能改账）', icon: 'none' })
               this.loadMe()
             } else wx.showToast({ title: d.error || '没设成功', icon: 'none' })
@@ -7600,7 +7601,7 @@ Page({
           success: (res) => {
             const d = (res && res.data) || {}
             if (d.ok) {
-              this.setData({ boss_key_on: false, boss_scope: 'own' })
+              this.setData({ boss_key_on: false, boss_scope: 'own', boss_allow: [] })
               wx.showToast({ title: '老板口令已停用', icon: 'none' })
               this.loadMe()
             } else wx.showToast({ title: d.error || '没停用成功', icon: 'none' })
@@ -7611,6 +7612,43 @@ Page({
   },
   // 「先看看老板屏长什么样」：主人身份下直接切到看板
   previewBoss() { this.openBoss() },
+  // 老板能看哪几本账：九本可能是不同人的账，默认只给「当前这本」，要多看必须一个个勾
+  loadBossKeyInfo() {
+    this.req({
+      url: API_BASE + '/boss-key',
+      success: (res) => {
+        const d = (res && res.data) || {}
+        if (!d.ok) return
+        this.setData({ boss_key_on: !!d.on, boss_allow: d.books || [], boss_scope: d.scope || 'own' })
+      }
+    })
+  },
+  toggleBossBook(e) {
+    const id = Number(e.currentTarget.dataset.id)
+    const cur = (this.data.boss_allow || []).slice()
+    const i = cur.indexOf(id)
+    if (i >= 0) {
+      if (cur.length <= 1) return wx.showToast({ title: '至少留一本（不选就是谁都不许看）', icon: 'none' })
+      cur.splice(i, 1)
+    } else cur.push(id)
+    cur.sort((a, b) => a - b)
+    this.req({
+      url: API_BASE + '/boss-key',
+      method: 'POST',
+      data: { books: cur },
+      success: (res) => {
+        const d = (res && res.data) || {}
+        if (d.ok) {
+          this.setData({ boss_allow: d.books || cur, boss_scope: d.scope || 'own' })
+          const names = (d.books || cur).map((x) => {
+            const bk = (this.data.book_list || []).find((b) => b.id === x)
+            return bk ? bk.name : ('第' + x + '本')
+          })
+          wx.showToast({ title: '老板可看：' + names.join('、'), icon: 'none' })
+        } else wx.showToast({ title: d.error || '没改成', icon: 'none' })
+      }
+    })
+  },
   setStaffKey() {
     const tip = this.data.staff_enabled ? '输入新的员工口令（至少 4 位）；输空并确定=关闭员工登录' : '给员工用的口令（至少 4 位，别和你的口令一样）；输空并确定=关闭'
     wx.showModal({
@@ -7914,6 +7952,12 @@ Page({
         // 三种身份：老板 / 员工 / 演示（只读，给微信审核和试用的人看）
         const r = d.role === 'staff' ? 'staff' : d.role === 'demo' ? 'demo' : 'owner'
         this.setData({ role: r, is_boss: r === 'owner' || r === 'demo', me_unknown: false, demo: r === 'demo', demo_book: !!d.demo_book, staff_enabled: !!d.staff_enabled, demo_enabled: !!d.demo_enabled, boss_role: !!d.boss_role, boss_key_on: !!d.boss_key_on, demo_builtin: d.demo_builtin !== false, super: !!d.super, super_enabled: !!d.super_enabled, book_admin: !!d.book_admin, book_own_key: !!d.book_own_key })
+        // 主人：顺手把「老板能看哪几本」和账套清单拉一次（老板身份不需要）
+        if (r === 'owner' || r === 'demo') {
+          this.loadBossKeyInfo()
+          const bk = (this.data.books || []).slice()
+          if (bk.length) this.setData({ book_list: bk })
+        }
         this._err('me', false)
       },
       // 第 17 轮 C1：身份没确认就不许按老板渲染（宁可少显示，也别让员工看到老板界面）

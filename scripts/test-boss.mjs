@@ -165,34 +165,53 @@ eq('老板自己不能触发月报（只有主人能）', r.status, 403)
 r = await post('/boss-monthly', { month: P1 }, { key: h.KEY })
 yes('主人触发月报：没人订阅时返回 sent=false 不抛错', r.status === 200 && r.d && r.d.sent === false, r.d && r.d.reason)
 
-// ---------- 「九本账通用」：设一次，每本都认（省得九个账套分别设一遍） ----------
-r = await post('/boss-key', { key: BOSS_KEY, scope: 'all' }, { key: h.KEY })
-yes('设成「九本账通用」：返回 scope=all', r.d && r.d.scope === 'all', r.d)
-yes('写入的账套数 ≥1', r.d && Number(r.d.books) >= 1, r.d && r.d.books)
-// 第 2 本账：同一口令必须能进，且仍然是只读的老板。
-// 先确认「第 2 本账是活的」——CI 里（wrangler dev）其余几本可能是空库、没有表结构，
-// 那种情况下这几条没法验，直接说跳过，别把「没灌表结构」报成「老板口令没生效」。
+// ---------- 「老板能看哪几本」：九本可能是不同人的账，必须显式勾选 ----------
+// 先探一下第 2、3 本能不能用（CI 里其余几本可能是空库、没灌表结构）
 const probe2 = await get('/me', { key: h.KEY, book: 2 })
-const book2Ready = probe2.status === 200 && probe2.d && (probe2.d.role === 'owner' || probe2.d.role === 'demo')
-if (!book2Ready) console.log('  ⏭ 第 2 本账不可用（空库/没灌表结构），跳过跨账套断言')
-r = await get('/me', { key: BOSS_KEY, book: 2 })
-const boss2 = book2Ready && r.d && r.d.role === 'boss'
-yes('同一老板口令在第 2 本账也认（全账套通用生效）', boss2, r.d && { status: r.status, role: r.d.role })
-if (boss2) {
-  yes('/me 在第 2 本账回 boss_scope=all', r.d.boss_scope === 'all', r.d.boss_scope)
-  const b2 = await post('/orders', { customer: '跨账套不该能写', item_name: 'x', price: 1 }, { key: BOSS_KEY, book: 2 })
-  eq('在第 2 本账里老板照样写不了（403）', b2.status, 403)
-  const board2 = await get('/boss-board', { key: BOSS_KEY, book: 2 })
-  yes('第 2 本账的看板能打开', board2.status === 200 && board2.d && board2.d.ok === true, board2.d && board2.d.code)
-  yes('通用模式下看板带账套清单（≥2 本）', board2.d && Array.isArray(board2.d.books) && board2.d.books.length >= 2, board2.d && (board2.d.books || []).length)
-  yes('账套清单里标了当前这本', !!(board2.d && board2.d.books && board2.d.books.some((x) => x.current)), board2.d && board2.d.books)
-}
-// 停用要停干净：第 2 本也不许再进
-r = await post('/boss-key', { off: true }, { key: h.KEY })
-yes('停用返回「影响几本账」', r.d && r.d.on === false && Number(r.d.books) >= 1, r.d)
-if (book2Ready) {
+const probe3 = await get('/me', { key: h.KEY, book: 3 })
+const b2ok = probe2.status === 200 && probe2.d && (probe2.d.role === 'owner' || probe2.d.role === 'demo')
+const b3ok = probe3.status === 200 && probe3.d && (probe3.d.role === 'owner' || probe3.d.role === 'demo')
+if (!b2ok) console.log('  ⏭ 第 2 本账不可用（空库/没灌表结构），跳过跨账套断言')
+
+r = await post('/boss-key', { key: BOSS_KEY, books: [] })
+eq('一本都不选被拒（400）', r.status, 400)
+r = await post('/boss-key', { key: BOSS_KEY, books: [1, 2] }, { key: h.KEY })
+yes('设口令并勾「第 1、2 本」：返回 books=[1,2]', r.d && JSON.stringify(r.d.books) === '[1,2]', r.d && r.d.books)
+yes('勾了两本 → scope=all', r.d && r.d.scope === 'all', r.d && r.d.scope)
+r = await get('/me', { key: BOSS_KEY })
+yes('第 1 本（勾了）老板能进', r.d && r.d.role === 'boss', r.d && r.d.role)
+if (b2ok) {
   r = await get('/me', { key: BOSS_KEY, book: 2 })
-  eq('停用后第 2 本账的老板口令也失效（401）', r.status, 401)
+  yes('第 2 本（勾了）老板也能进', r.d && r.d.role === 'boss', r.d && { status: r.status, role: r.d && r.d.role })
+  const writable = await post('/orders', { customer: '跨账套不该能写', item_name: 'x', price: 1 }, { key: BOSS_KEY, book: 2 })
+  eq('在第 2 本里老板照样写不了（403）', writable.status, 403)
+  const board2 = await get('/boss-board', { key: BOSS_KEY, book: 2 })
+  yes('第 2 本的看板能打开', board2.status === 200 && board2.d && board2.d.ok === true, board2.d && board2.d.code)
+  yes('看板里的账套清单只列勾了的（2 本）', board2.d && Array.isArray(board2.d.books) && board2.d.books.length === 2, board2.d && (board2.d.books || []).map((x) => x.id))
+}
+if (b3ok) {
+  r = await get('/me', { key: BOSS_KEY, book: 3 })
+  eq('第 3 本（没勾）这个口令登不进去（401）', r.status, 401)
+}
+// 收窄到只剩第 2 本：第 1 本立刻失效 —— 这才叫「不同人的账」
+r = await post('/boss-key', { books: [2] }, { key: h.KEY })
+yes('只改范围（不重设口令）：books=[2]', r.d && JSON.stringify(r.d.books) === '[2]', r.d && r.d.books)
+r = await get('/me', { key: BOSS_KEY })
+eq('收窄后第 1 本进不去了（401）', r.status, 401)
+if (b2ok) {
+  r = await get('/me', { key: BOSS_KEY, book: 2 })
+  yes('收窄后第 2 本还能进', r.d && r.d.role === 'boss', r.d && r.d.role)
+}
+r = await post('/boss-key', { books: [1] }, { key: h.KEY })
+yes('改回只看第 1 本', r.d && JSON.stringify(r.d.books) === '[1]', r.d && r.d.books)
+r = await get('/me', { key: BOSS_KEY })
+yes('改回后第 1 本又能进', r.d && r.d.role === 'boss', r.d && r.d.role)
+// 停用：口令和名单一起清掉
+r = await post('/boss-key', { off: true }, { key: h.KEY })
+yes('停用返回 books=[]', r.d && r.d.on === false && Array.isArray(r.d.books) && r.d.books.length === 0, r.d)
+if (b2ok) {
+  r = await get('/me', { key: BOSS_KEY, book: 2 })
+  eq('停用后第 2 本也进不去（401）', r.status, 401)
 }
 
 // ---------- 停用后立刻失效 ----------

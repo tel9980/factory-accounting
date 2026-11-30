@@ -1994,6 +1994,10 @@
       <button class="btn" size="mini" wx:if="{{role=='owner'}}" bindtap="setBossKey">{{boss_key_on?'🔑 改老板口令':'🔑 设老板口令（只读看结果）'}}</button>
       <button class="btn warn" size="mini" wx:if="{{role=='owner' && boss_key_on}}" bindtap="bossKeyOff">🚫 停用老板口令</button>
       <button class="btn ghost" size="mini" wx:if="{{role=='owner' && boss_key_on}}" bindtap="previewBoss">👀 先看看老板屏长什么样</button>
+      <view class="tip" wx:if="{{role=='owner' && boss_key_on}}">老板能看哪几本账（点一下切换）：九本可能是不同人的账，没勾的那一本，这个口令登不进去。</view>
+      <view class="bs-books" wx:if="{{role=='owner' && boss_key_on}}">
+        <text class="bs-bk {{boss_allow.indexOf(item.id)>=0?'on':''}}" wx:for="{{book_list.length?book_list:boss_books}}" wx:key="id" bindtap="toggleBossBook" data-id="{{item.id}}">{{item.name || ('第'+item.id+'本')}}</text>
+      </view>
       <view class="hobtns" wx:if="{{is_boss}}">
         <button class="btn gray" size="mini" bindtap="loadAccessGuide">🔄 换手机 / 停用员工向导</button>
       </view>
