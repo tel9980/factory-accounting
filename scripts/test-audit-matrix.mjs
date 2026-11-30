@@ -44,7 +44,7 @@ const add = async (name, ym, price, extra) => {
   return r
 }
 
-console.log('\n=== 造数据（前三个月 ' + P3 + ' / ' + P2 + ' / ' + P1 + '，本月 ' + MONTH + '）===')
+console.log('\n=== 造数据（往前 ' + P3 + ' / ' + P2 + ' / ' + P1 + '，本月 ' + MONTH + '）===')
 // 甲只造最近 2 个月 + 本月：老过 90 天的单会被「逾期仍在开单」抓到（那是对的），
 // 拿它当「正常客户」样本会误判成测试失败
 yes('甲 09 月 5200', (await add(A, P2, 5200)).status === 200)
@@ -54,9 +54,14 @@ yes('乙 09 月 8000', (await add(B, P2, 8000)).status === 200)
 yes('乙 10 月 8000', (await add(B, P1, 8000)).status === 200)
 yes('丙 10 月 20000', (await add(C, P1, 20000)).status === 200)
 yes('丙 11 月 3000', (await add(C, MONTH, 3000)).status === 200)
+// 第 33 轮：第二张必须带 confirm_dup —— 「同一客户同金额 2 分钟内再记一张」是
+// **故意**的防连点拦截（409 dup_soon）。以前这个测试只在月中之后跑才碰不到它
+// （单子的 created_at = 本月 15 号，早于 now-120s），月初跑就会红。
 yes('戊 11 月 6600（第一张）', (await add(E, MONTH, 6600)).status === 200)
-yes('戊 11 月 6600（第二张）', (await add(E, MONTH, 6600)).status === 200)
-const f1 = await add(F, P3, 9000)
+yes('戊 11 月 6600（第二张）', (await add(E, MONTH, 6600, { confirm_dup: true })).status === 200)
+// 同理：拿「三个月前」当「逾期超 90 天」的样本，月初跑只有 77 天，抓不到。
+// 往后挪一个月，任何一天跑都稳稳超过 90 天。
+const f1 = await add(F, back(MONTH, 4), 9000)
 yes('己 三个月前 9000 未付', f1.status === 200)
 yes('己 11 月又开 4000', (await add(F, MONTH, 4000)).status === 200)
 yes('庚 11 月 2000（新客户）', (await add(G, MONTH, 2000)).status === 200)

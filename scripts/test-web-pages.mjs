@@ -61,6 +61,12 @@ const page = async (url) => {
   return { status: r.status, text, headers: r.headers }
 }
 const pathOf = (u) => String(u || '').replace(/^https?:\/\/[^/]+/, '')
+// 第 33 轮：本地跑（server/main.mjs）时，/ 被 shim 的 PAGE（server/main.mjs:119
+// 「本地记账服务」那个本地落地页）无条件顶掉，真首页只在 Cloudflare Worker 上
+// （CI 用 wrangler dev 起真 Worker，所以 CI 里这些断言是有意义的）。
+// 以前这里恒假红 3 条，会盖住真问题；现在认出来就显式跳过，并说明为什么。
+let LOCAL_SHIM = false
+const isLocalShimPage = (t) => /<title>本地记账服务<\/title>/.test(String(t || ''))
 // 判断「哪张卡在前」时先把 HTML 注释去掉 —— 注释里也会写到「第一次用 / 已经在用」，
 // 直接 indexOf 会被注释里那句话带偏（第 24 轮 C6 就踩过这个坑）。
 const noComment = (t) => String(t || '').replace(/<!--[\s\S]*?-->/g, '')
@@ -87,8 +93,11 @@ const mkOrder = async (item, price, date, due) => {
   const r = await call('POST', '/orders', b)
   if (r.status !== 200) throw new Error('建单失败 ' + r.status + ' ' + JSON.stringify(r.d))
 }
-await mkOrder('网页测试甲', 1234.56, MM + '-03', MM + '-20')
-await mkOrder('网页测试乙', 2000, MM + '-05')
+// 第 33 轮：日期别再写死 -03/-05 —— 每月头几天跑时那两天还没到，
+// 对账单账期是「本月 1 号到今天」，两张单全落在账期外，整张纸变「本期没有发生」，
+// 后面 5 条断言连环假红。用本月 1 号，任何一天跑都落在账期内。
+await mkOrder('网页测试甲', 1234.56, MM + '-01', MM + '-20')
+await mkOrder('网页测试乙', 2000, MM + '-01')
 
 // ── 1. 经营报表（含成本毛利，最容易印漏的那张） ──
 console.log('\n[1] 经营报表：抬头是单位名、tip 里有电话、表头在')
@@ -184,14 +193,34 @@ console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不�
   // 签名页不许被浏览器缓存（链接过期后按「后退」还能看到金额）
   eq('签名页 Cache-Control 是 no-store', String(p.headers.get('cache-control') || ''), 'no-store')
   eq('签名页不把链接带给第三方（Referrer-Policy）', String(p.headers.get('referrer-policy') || ''), 'no-referrer')
+
+  // 第 33 轮（真 bug）：默认账期只有「本月 1 号到今天」—— 上月才结的客户在月初点开，
+  // 纸面只有「期初应收 XX」一行明细都没有。前端点了客户名旁边的「🧾 对账单」时传 all=1，
+  // 后端要把账期起点拉到「这家最早一笔未结单」，明细才列得出来。
+  const la = await call('GET', '/statement-link?type=ar&all=1&party=' + encodeURIComponent(CUST))
+  eq('all=1 也能生成链接', la.status, 200)
+  const ua = pathOf(la.d && la.d.url)
+  eq('all=1 带上账期', /from=\d{4}-\d{2}-\d{2}/.test(ua) && /to=\d{4}-\d{2}-\d{2}/.test(ua), true)
+  isTrue('all=1 的起点不晚于默认起点（把历史拉进来了）', String(la.d.from) <= String(l.d.from))
+  const pa = await page(ua)
+  eq('all=1 的对账单能打开', pa.status, 200)
+  isTrue('all=1 的纸上真有明细行（不是只有期初）', /<td>#\d+<\/td>/.test(pa.text))
+  isTrue('all=1 印出了造的那两单', pa.text.includes('1,234.56') || pa.text.includes('2,000.00'))
+  // 改账期依旧失效（签名把 from~to 包进去了，放开起点不等于放开签名）
+  const tamperedA = ua.replace(/from=\d{4}-\d{2}-\d{2}/, 'from=2000-01-01')
+  const pa2 = await page(tamperedA)
+  isTrue('all=1 改账期 → 失效页', /name="fa-error"/.test(pa2.text))
 }
 
 // ── 6. 客户进度页：汇总按全部单据算，不按列表 40 单算 ──
 console.log('\n[6] 客户进度页：45 单的汇总不能只算 40 单')
 {
   const BIG = TAG + '多单'
+  // 第 33 轮：45 张同客户同价 1000 —— 「2 分钟内同客户同金额再记一张」是**故意**的
+  // 防连点拦截（409 dup_soon），而其中几张贴的是「今天」，月初跑就会被拦住，
+  // 于是后面 5 条断言连环红（以前只在月中之后跑，碰不到）。这里显式确认「是又记一笔」。
   for (let i = 1; i <= 45; i++) {
-    await call('POST', '/orders', { customer: BIG, item_name: '单' + i, qty: 1, price: 1000, date: MM + '-0' + ((i % 9) + 1) })
+    await call('POST', '/orders', { customer: BIG, item_name: '单' + i, qty: 1, price: 1000, date: MM + '-0' + ((i % 9) + 1), confirm_dup: true })
   }
   const l = await call('GET', '/track-link?party=' + encodeURIComponent(BIG))
   const p = await page(pathOf(l.d && l.d.url))
@@ -338,6 +367,10 @@ console.log('\n[10] 电脑端：能记一笔、带账套号、批量去重')
 
   // E1：首页不再把 commit 印在页脚
   const land = await page('/')
+  LOCAL_SHIM = isLocalShimPage(land.text)
+  if (LOCAL_SHIM) {
+    console.log('  ⏭ 首页 3 条断言跳过：本地 server/main.mjs 的 / 是「本地记账服务」落地页，不是真首页（CI 用真 Worker 测）')
+  } else {
   isTrue('首页版本号还在', land.text.includes("'版本 '") || land.text.includes('版本 '))
   isTrue('首页 commit 收进 title（不再直接印一长串 hash）', land.text.includes('el.title') && !/版本 [0-9a-f]{40}/.test(land.text))
   // E3：三张卡的说法
@@ -346,6 +379,7 @@ console.log('\n[10] 电脑端：能记一笔、带账套号、批量去重')
   const landTxt = noComment(land.text)
   isTrue('首页先教「第一次用」再给「已经在用」', !landTxt.includes('用下面两个链接') &&
     landTxt.indexOf('第一次用') >= 0 && landTxt.indexOf('第一次用') < landTxt.indexOf('已经在用'))
+  }
 
   // E2：500 文案不再指向小程序菜单（首页本来就没有，改查后端返回的 500 文案得造错，
   // 这里用源码产物间接确认：全站 500 文案里已经没有「运行日志」这条路径）
@@ -557,7 +591,8 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
   isTrue('A4 支出分类列表正常', cats.length > 0)
   if (cats.length) {
     await call('POST', '/expenses', { amount: 11.11, category: String(cats[0].id), date: TODAY, remark: 'A4回归', confirm_dup: true })
-    const after = await call('GET', '/flows?month=' + MM + '&limit=30')
+    // 第 33 轮：带 kw 过滤。以前只在「本月前 30 笔」里翻，库里笔数一多就翻不到，假红。
+    const after = await call('GET', '/flows?month=' + MM + '&limit=30&kw=' + encodeURIComponent('A4回归'))
     const rows = (after.d && after.d.rows) || []
     const row = rows.filter((x) => String(x.remark || '').indexOf('A4回归') >= 0)[0]
     isTrue('A4 传分类 id 也记成中文分类名', !!row && row.cat_text === String(cats[0].name) && !/^\d+$/.test(String(row.cat_text)))
@@ -645,8 +680,10 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
   } else { isTrue('A4 至少有一个账户', false) }
 
   // A5 金额填「1000元整」→ 400，不许静默保存原值还回 ok
-  await call('POST', '/expenses', { amount: 12.34, category: '其他', date: TODAY, remark: 'T24-A5-' + TAG })
-  const fl0 = await call('GET', '/flows?month=' + MM + '&limit=5')
+  // 第 33 轮：带 confirm_dup —— 同一笔金额 2 分钟内再记一张会被防连点拦住（409），
+  // 造单就失败，后面「改金额」的断言连环假红。
+  await call('POST', '/expenses', { amount: 12.34, category: '其他', date: TODAY, remark: 'T24-A5-' + TAG, confirm_dup: true })
+  const fl0 = await call('GET', '/flows?month=' + MM + '&limit=5&kw=' + encodeURIComponent('T24-A5-' + TAG))
   const row0 = ((fl0.d && fl0.d.rows) || []).find((x) => String(x.remark || '') === 'T24-A5-' + TAG)
   if (row0) {
     const p2 = await call('PATCH', '/ledger/' + row0.id, { amount: '1000元整' })
@@ -704,8 +741,12 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
 
   // C6 落地页第一张卡是「第一次用」
   const home = await page('/')
-  const homeTxt = noComment(home.text)
-  isTrue('C6 落地页先教「第一次用」再给「已经在用」', homeTxt.indexOf('第一次用') >= 0 && homeTxt.indexOf('第一次用') < homeTxt.indexOf('已经在用'))
+  if (isLocalShimPage(home.text)) {
+    console.log('  ⏭ C6 跳过：本地 / 是「本地记账服务」落地页，不是真首页')
+  } else {
+    const homeTxt = noComment(home.text)
+    isTrue('C6 落地页先教「第一次用」再给「已经在用」', homeTxt.indexOf('第一次用') >= 0 && homeTxt.indexOf('第一次用') < homeTxt.indexOf('已经在用'))
+  }
 
   // C7 电脑上能开一张单
   isTrue('C7 /pc 有「记一张单」和 newOrder', ptx.includes('3.4 记一张单') && ptx.includes('function newOrder('))

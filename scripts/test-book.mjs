@@ -135,7 +135,9 @@ const run = async () => {
     await post('/book-admin', { book: 2, name: '账套二' }, { book: 2 })
     ok('  名字改回去了')
   } else { ok('这台机器只开了一本账，跳过第 2 本的改名测试') }
-  const noBook = await post('/book-admin', { book: 9, name: '不存在的' })
+  // 第 33 轮：原写死 9 —— CI 只开 3 本账所以是 404，本机 server/books.mjs 的 BOOKS=9
+  // （1..9 全开）第 9 本真实存在，本地恒假红。换两边都没有的号。
+  const noBook = await post('/book-admin', { book: 999, name: '不存在的' })
   yes('改不存在的账套 → 404', noBook.s === 404 && noBook.d.code === 'no_book', noBook.s + ' ' + (noBook.d && noBook.d.code))
   const emptyName = await post('/book-admin', { book: 1, name: '  ' })
   yes('名字空着 → 400', emptyName.s === 400, emptyName.s)
@@ -145,9 +147,16 @@ const run = async () => {
   // 7. 首页要有两个入口
   const home = await fetch(BASE + '/')
   const html = await home.text()
+  // 第 33 轮：本地 server/main.mjs 把 / 无条件换成自己的「本地记账服务」落地页
+  // （server/main.mjs:119 的 PAGE），真首页只在 Worker 上（CI 用 wrangler dev）。
+  // 以前这里本地恒假红 2 条，会盖住真问题 —— 认出来就显式跳过。
+  const localShim = /<title>本地记账服务<\/title>/.test(html)
+  if (localShim) console.log('  ⏭ 首页 3 条跳过：本地 / 是「本地记账服务」落地页（CI 用真 Worker 测）')
+  else {
   yes('首页有 /pc 链接', /href="\/pc"/.test(html))
   yes('首页有 /guide 链接', /href="\/guide"/.test(html))
   yes('首页不再写着「请不要在浏览器里打开」', !/请不要在浏览器里打开/.test(html))
+  }
 
   // 页面脚本必须能解析：这里写坏一个换行，整页按钮全都不响应，而且看起来只是「点了没反应」
   const pc = await (await fetch(BASE + '/pc')).text()

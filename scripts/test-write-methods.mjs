@@ -94,8 +94,19 @@ const run = async () => {
   yes('拿到对账日志 id', Number(ids.recon) > 0, { recon: ids.recon })
 
   // 账户
-  const acc = await post('/accounts', { name: TAG + '户', kind: 'cash', opening: 1000 })
-  ids.account = (acc.d && acc.d.id) || (await firstId('/accounts'))
+  const accName = TAG + '户'
+  // 第 33 轮：期初建成 500 —— 「改期初应被拒」那条要真的**改**（原写 opening:1000，
+  // 和建户时的 1000 相同，等于没改，后端按「没变化就放行」回 200，断言白红）。
+  const acc = await post('/accounts', { name: accName, kind: 'cash', opening: 500 })
+  // 第 33 轮：POST /accounts 现在会回 id（以前只回 ok，这里就退化成 firstId('/accounts')
+  // —— 拿到的是库里的**第 1 个**账户，可能是账套内置的、早就记过流水的那个。
+  // 于是「改期初应被拒」那条打在了别人身上，本地有流水是 400、全新库没流水是 200，两边表现不同。
+  if (!(acc.d && acc.d.id)) {
+    const list = ((await get('/accounts')).d || {}).accounts || []
+    ids.account = (list.find((r) => r.name === accName) || {}).id || 0
+  } else {
+    ids.account = acc.d.id
+  }
   yes('拿到账户 id', Number(ids.account) > 0, acc)
 
   // 分类（POST /categories 不回 id，且分类名最多 10 个字 —— 名字得短）
@@ -278,7 +289,7 @@ const run = async () => {
     // 第 24 轮 A4：账户期初是全局的（改一次历史每个月都变），已经记过账的账户一律 400 has_flow；
     // 改名不受影响，所以这里分两条验：改名 200、改期初 400。
     ['PATCH /accounts/:id', '/accounts/' + ids.account, { name: TAG + '户改' }, 200],
-    ['PATCH /accounts/:id（改期初应有流水拒绝）', '/accounts/' + ids.account, { opening: 1000 }, 400],
+    ['PATCH /accounts/:id（改期初应有流水拒绝）', '/accounts/' + ids.account, { opening: 1000 }, 400], // 500 → 1000 是真改
     ['DELETE /accounts/:id', '/accounts/' + ids.account, null, 400],
 
     // —— 模板 / 分类 / 预付 / 借支 ——

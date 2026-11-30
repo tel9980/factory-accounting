@@ -1700,7 +1700,11 @@ const sigOf = async (keyOrDb, party, type, exp) => {
 // 只有客户端真的发了 if-none-match 才可能回 304 —— 小程序 wx.request 从来不发这个头，
 // 所以对现有前端只是「多一个响应头」，不会改变任何行为；浏览器打开打印页才真省流量。
 // 第 20 轮 B1/B2：CSP 抽成常量（原来在两处重复写，改一处漏一处就是两个策略）
-const CSP_HTML = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+// 第 33 轮：把自己的静态脚本放进来（'self'）—— 第 30 轮把 /desk、/pc、/web/* 的内联脚本
+// 外提成 /static/desk.js 这类外链文件后，这里仍只有 'unsafe-inline'，
+// 浏览器把 <script src> 一律拦掉 → 骨架在、脚本不跑、一片空白转圈。
+// 老板报「太卡了、没办法正常使用」，根因就是这个，不是网络慢。
+const CSP_HTML = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline' 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 async function applyEtag(c, noTransform) {
   const res = c.res
@@ -3762,8 +3766,32 @@ app.get('/statement-link', async (c) => {
   // 把 &from=2026-11-01&to=2026-11-30 改成 0000-01-01 / 9999-12-31 就能看全部历史往来
   // （链接本身会被转发，这违反「只给这一个月」的授权意图）。
   const today = now().slice(0, 10)
-  const from = today.slice(0, 7) + '-01'
-  const to = today
+  // 第 33 轮（真问题）：客户页点「🧾 对账单」拿到的打印页一律只给「本月 1 号到今天」。
+  // 11 月才结的客户在 12 月点开，看到的是「本期没有发生 / 期初应收 497 万」—— 客户
+  // 只会问「我欠这么多，明细呢」。前端传 all=1 时把账期起点拉到「这家最早一笔未结单」，
+  // 明细才列得出来。签名照样把 from~to 包进去，改成手工改 query 依旧无效（B4 不变）。
+  let from = today.slice(0, 7) + '-01'
+  if (String(c.req.query('all') || '') === '1') {
+    const firstQ = await mainDb.prepare(
+      "SELECT MIN(substr(COALESCE(NULLIF(due_date,''),created_at),1,10)) AS d FROM " +
+      (type === 'ar' ? 'orders WHERE customer=?' : 'payables WHERE supplier=?') +
+      ' AND ' + (type === 'ar' ? 'price' : 'amount') + ' - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)'
+    ).bind(party).first().catch(() => null)
+    const d0 = firstQ && firstQ.d ? String(firstQ.d).slice(0, 10) : ''
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d0) && d0 < from) from = d0
+  }
+  let to = today
+  // 另一头也要放：提前把「后面几天」的单录进来了（或者补录了一张日期在今天的单），
+  // 账期到「今天」为止就会把它藏掉，纸面上仍是「本期没有发生」。
+  if (String(c.req.query('all') || '') === '1') {
+    const lastQ = await mainDb.prepare(
+      'SELECT MAX(substr(created_at,1,10)) AS d FROM ' +
+      (type === 'ar' ? 'orders WHERE customer=?' : 'payables WHERE supplier=?') +
+      ' AND ' + (type === 'ar' ? 'price' : 'amount') + ' - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)'
+    ).bind(party).first().catch(() => null)
+    const d1 = lastQ && lastQ.d ? String(lastQ.d).slice(0, 10) : ''
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d1) && d1 > to) to = d1
+  }
   const t = await sigBook(mainDb, c.env.BOOK, party + '@' + from + '~' + to, type, expS)
   const base = new URL(c.req.url).origin
   const url = base + '/statement-print?type=' + type + '&party=' + encodeURIComponent(party) + '&from=' + from + '&to=' + to + '&t=' + t + '&x=' + expS + '&book=' + (num(c.env.BOOK) || 1)
@@ -7896,10 +7924,13 @@ app.post('/accounts', async (c) => {
   await ensureAccounts(db)
   const has = await db.prepare('SELECT 1 FROM accounts WHERE name=?').bind(nm).first()
   if (has) return c.json({ error: '已经有同名账户了' }, 400)
-  await db.prepare('INSERT INTO accounts (name, kind, opening, created_at, inv_default) VALUES (?,?,?,?,?)')
+  const ins = await db.prepare('INSERT INTO accounts (name, kind, opening, created_at, inv_default) VALUES (?,?,?,?,?)')
     .bind(nm, String(kind || 'cash'), num(opening), now(), invDef0).run()
   await logAudit(db, '新增账户', nm, `${nm} 期初 ¥${num(opening)}`)
-  return c.json({ ok: true })
+  // 第 33 轮：把新账户的 id 一起回出去。以前只回 { ok:true }，调用方想知道「刚建的是哪一条」
+  // 只能再拉一次 /accounts 自己去找 —— 拉回来的顺序不保证，找错就改到别人账上了。
+  const newId = num(ins && ins.meta && ins.meta.last_row_id)
+  return c.json(newId > 0 ? { ok: true, id: newId } : { ok: true })
 })
 
 app.patch('/accounts/:id', async (c) => {

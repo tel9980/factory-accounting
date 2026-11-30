@@ -21,7 +21,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.2.4'
+const WEB_VER = '30.3.1'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -195,7 +195,10 @@ const W_JS = `
   };
   // 导出 Excel：接口回 {ok,name,b64}
   W.exportXlsx=function(){
-    W.api('/export-xlsx').then(function(j){
+    // 第 33 轮：跟着页面上的账期导出（以前不带 month，后端用服务器当月，
+    // 11 月的账导出来是 12 月的空表）
+    var bm=document.getElementById('bm');var mm=(bm&&bm.value)||W.month();
+    W.api('/export-xlsx'+ (mm?('?month='+encodeURIComponent(mm)):'')).then(function(j){
       if(!j||!j.b64)throw new Error('导出没拿到文件');
       var bin=atob(j.b64);var u8=new Uint8Array(bin.length);
       for(var i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);

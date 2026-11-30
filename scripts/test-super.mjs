@@ -96,7 +96,10 @@ async function main() {
   eq('  列表说我是超级', r.d.super, true)
   eq('  第 2 本现在有口令了', (r.d.books || []).find((b) => b.id === 2).has_key, true)
 
-  r = await call('POST', '/book-admin-key', { key: SUPER, body: { book: 9, password: 'x1234' } })
+  // 第 33 轮：原本写死 book: 9 —— CI 的 wrangler dev 只建 3 本账，9 不存在所以是 404；
+  // 本机 server/main.mjs 是 server/books.mjs 的 BOOKS = 9（1..9 都开），第 9 本真实存在，
+  // 于是本地恒假红。换一个两边都肯定没有的号。
+  r = await call('POST', '/book-admin-key', { key: SUPER, body: { book: 999, password: 'x1234' } })
   eq('给不存在的账套设口令 → 404', r.s, 404)
 
   r = await call('POST', '/book-admin-key', { key: SUPER, body: { book: 2, password: '123' } })
