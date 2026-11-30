@@ -7590,6 +7590,26 @@ Page({
   // ---------------- 老板结果视角（第 27 轮） ----------------
   // 一屏只拉一个接口：/boss-board 一次把「这个月 / 钱 / 欠我 / 我欠人 / 离目标」全算完。
   // 老板口令下别的列表后端本来就会 403，所以这里也不去拉 —— 不拉就不会有红条。
+  // 客户欠款排行（老板视角）：只用「对账金额」和「实际收款」，不碰成本
+  loadCapital() {
+    this.req({
+      url: API_BASE + '/party-capital',
+      success: (res) => {
+        const d = (res && res.data) || {}
+        this.setData({ capital: d && d.ok ? d : null })
+      }
+    })
+  },
+  // 月度作业卡：一人财务每月还有几件没做（能自动判的全自动判）
+  loadTodo() {
+    this.req({
+      url: API_BASE + '/month-todo',
+      success: (res) => {
+        const d = (res && res.data) || {}
+        this.setData({ todo: d && d.ok ? d : null })
+      }
+    })
+  },
   loadBoss() {
     this.req({
       url: API_BASE + '/boss-board',
