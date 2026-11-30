@@ -7005,6 +7005,11 @@ function bmPrev(m) {
   const mo = num(String(m || '').slice(5, 7)) || 1
   return mo <= 1 ? bmStr(y - 1, 12) : bmStr(y, mo - 1)
 }
+function bmNext(m) {
+  const y = num(String(m || '').slice(0, 4))
+  const mo = num(String(m || '').slice(5, 7)) || 1
+  return mo >= 12 ? bmStr(y + 1, 1) : bmStr(y, mo + 1)
+}
 function bmList12(m) {
   const out = []
   let cur = m
@@ -7133,7 +7138,8 @@ app.get('/boss-board', async (c) => {
       cash: bossFm(bal), avg_out: bossFm(out3), months_left: String(monthsLeft),
       ar: bossFm(ar.total), ar_over90: bossFm(ar.over90), ar_count: String(ar.count),
       ap: bossFm(ap.total), ap_due7: bossFm(ap.due7), ap_count: String(ap.count),
-      target_got: bossFm(pl.cash_in), target_receive: bossFm(tgtR), pct: String(pct)
+      target_got: bossFm(pl.cash_in), target_receive: bossFm(tgtR), pct: String(pct),
+      target_gap: bossFm(Math.max(0, round2(tgtR - num(pl.cash_in))))
     }
     // 全账套通用的老板：给他一份「哪几本账」的清单，一屏里能换着看（只有名字，不带金额）
     let books = []
@@ -7150,8 +7156,33 @@ app.get('/boss-board', async (c) => {
         }
       }
     } catch (e) { books = [] }
+    // 「接下来三个月会不会缺钱」：只用**已开单的到期日**粗算（应收到期收、应付到期付）。
+    // 还没开单的生意一律不算 —— 宁可算窄，也别给老板一个乐观的数。
+    const fwd = []
+    let runCash = bal
+    for (let i = 1; i <= 3; i++) {
+      const mF = i === 1 ? bmNext(month) : bmNext(fwd[i - 2].month)
+      const ar1 = await db.prepare(`SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM orders WHERE ${BOSS_AR_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND substr(due_date,1,7)=?`).bind(mF).first().catch(() => null)
+      const ap1 = await db.prepare(`SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM payables WHERE ${BOSS_AP_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND substr(due_date,1,7)=?`).bind(mF).first().catch(() => null)
+      const inV = round2(num(ar1 && ar1.v))
+      const outV = round2(num(ap1 && ap1.v))
+      runCash = round2(runCash + inV - outV)
+      fwd.push({ month: mF, collect: inV, pay: outV, net: round2(inV - outV), cash: runCash, collect_t: bossFm(inV), pay_t: bossFm(outV), net_t: bossFm(inV - outV), cash_t: bossFm(runCash) })
+    }
+    const worst = fwd.reduce((a, x) => (!a || x.cash < a.cash ? x : a), null)
+    const shorts = fwd.filter((x) => x.cash < 0)
+    const verdict = {
+      months: fwd,
+      worst_month: worst ? worst.month : '',
+      worst_cash: worst ? worst.cash : 0,
+      worst_cash_t: worst ? worst.cash_t : '0',
+      short_count: shorts.length,
+      line: shorts.length
+        ? `按已开单的到期日粗算，${shorts[0].month} 会短 ¥${bossFm(-shorts[0].cash)}${shorts.length > 1 ? '（共 ' + shorts.length + ' 个月要垫钱）' : ''}；最紧的是 ${worst.month}，届时约 ¥${worst.cash_t}。`
+        : `按已开单的到期日粗算，接下来三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`
+    }
     return c.json({
-      ok: true, month, basis: 'cash', t, books,
+      ok: true, month, basis: 'cash', t, books, verdict,
       profit: { cash: pl.profit_cash, income: pl.income, cost: pl.cost_cash, margin: pl.margin, delta: deltaProfit },
       cash: { total: bal, accounts: accs.map((a) => ({ name: a.name, balance: a.balance })), avg_out_3m: out3, months_left: monthsLeft, gap_30d: gap30 },
       ar, ap,
@@ -13391,6 +13422,87 @@ const listOpts = (c) => {
   })[sort] || 'id DESC'
   return { status, sort, orderBy, kw: (sp.get('kw') || '').trim() }
 }
+
+// ---------- B3：批量改到期日 / 批量改应收分类 ----------
+// 为什么不按「勾选 N 行」：70 家客户的应收一屏只看得到十条，一条条勾比一条条改还累。
+// 这里的口径和应收列表**完全一致**（status / kw / cat / 月），屏幕上筛出什么就改什么。
+// 两个原则：①永远先 dry 一次，让人看见「要动几张、哪些单」；②封账月一律不改。
+function arBatchConds(c, q, b) {
+  const conds = []
+  // q.status 显式给空串 = 调用方没想清楚改哪一档，别默默当成「未结清」
+  const status = q.status === undefined || q.status === null ? 'open' : String(q.status).trim()
+  if (!status) throw new Error('no_status')
+  if (status === 'closed') conds.push('COALESCE(paid,0) + COALESCE(written_off,0) >= price')
+  else if (status === 'all') conds.push('1=1')
+  else conds.push('COALESCE(paid,0) + COALESCE(written_off,0) < price')
+  if (status === 'overdue') { conds.push('substr(created_at,1,10) <= ?'); b.push(dayAgo(30)) }
+  if (status === 'due') { conds.push("due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) <= ?"); b.push(dayAfter(7)) }
+  const kw = String(q.kw || '').trim()
+  if (kw) { conds.push("(customer LIKE ? OR item_name LIKE ?)"); b.push('%' + kw + '%', '%' + kw + '%') }
+  const cat = String(q.cat || '').trim()
+  if (cat) {
+    if (cat === '未分类') conds.push("COALESCE(NULLIF(TRIM(ar_cat),''),'') = ''")
+    else { conds.push("COALESCE(NULLIF(TRIM(ar_cat),''),'未分类') = ?"); b.push(cat) }
+  }
+  const mo = String(q.month || '').trim()
+  if (/^\d{4}-\d{2}$/.test(mo)) { conds.push('substr(created_at,1,7) = ?'); b.push(mo) }
+  return conds
+}
+app.post('/ar/batch-due', async (c) => {
+  const db = c.env.DB
+  const q = await c.req.json().catch(() => ({}))
+  const due = String(q.due || '').trim()
+  if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || badDate(due))) return c.json({ error: '到期日要写 2026-01-31 这种格式（或留空=清掉到期日）', code: 'bad_date' }, 400)
+  const b = []
+  let conds
+  try { conds = arBatchConds(c, q, b) } catch (e) { return c.json({ error: '要说清改哪一档：未结清 / 已结清 / 全部（不敢一次改全部）', code: 'no_filter' }, 400) }
+  const selfAr = await selfOnly(c)
+  if (selfAr.on) { conds.push('created_by = ?'); b.push(selfAr.who) }
+  const sc = await scopeOwn(c)
+  if (sc.on) { conds.push('customer IN (SELECT party FROM party_staff WHERE staff = ?)'); b.push(sc.name) }
+  const w = conds.join(' AND ')
+  const rows = await db.prepare(`SELECT id, customer, item_name, price, due_date, substr(created_at,1,7) AS mo FROM orders WHERE ${w} ORDER BY id DESC LIMIT 500`).bind(...b).all()
+  const list = (rows && rows.results) || []
+  const months = Array.from(new Set(list.map((r) => r.mo))).sort()
+  const locked = []
+  for (const m of months) { if (await isMonthLocked(db, m)) locked.push(m) }
+  const head = { count: list.length, amount: list.reduce((a, r) => a + num(r.price), 0), months, locked_months: locked, sample: list.slice(0, 8) }
+  if (q.dry !== false) return c.json(Object.assign({ ok: true, dry: true, due }, head))
+  if (!list.length) return c.json(Object.assign({ ok: true, changed: 0 }, head))
+  if (locked.length) return c.json(Object.assign({ error: '这些月份已结账锁定，先解锁再改：' + locked.join('、'), code: 'month_locked' }, head), 403)
+  await db.prepare(`UPDATE orders SET due_date = ? WHERE ${w}`).bind(due || null, ...b).run()
+  await logAudit(db, '批量改到期日', '应收', list.length + ' 张 → ' + (due || '清空'), 'bulk-due', '老板')
+  return c.json(Object.assign({ ok: true, dry: false, changed: list.length, due }, head))
+})
+app.post('/ar/batch-cat', async (c) => {
+  const db = c.env.DB
+  const q = await c.req.json().catch(() => ({}))
+  const raw = String(q.cat_to === undefined ? '' : q.cat_to).trim()
+  const to = raw ? (arCatOf(raw) || '') : ''
+  if (raw && !to) return c.json({ error: '分类只能是：' + AR_CATS.join('、') + '（或留空=清成未分类）', code: 'bad_cat', cats: AR_CATS }, 400)
+  const b = []
+  let conds
+  try { conds = arBatchConds(c, q, b) } catch (e) { return c.json({ error: '要说清改哪一档：未结清 / 已结清 / 全部（不敢一次改全部）', code: 'no_filter' }, 400) }
+  const selfAr = await selfOnly(c)
+  if (selfAr.on) { conds.push('created_by = ?'); b.push(selfAr.who) }
+  const sc = await scopeOwn(c)
+  if (sc.on) { conds.push('customer IN (SELECT party FROM party_staff WHERE staff = ?)'); b.push(sc.name) }
+  const w = conds.join(' AND ')
+  const rows = await db.prepare(`SELECT id, customer, item_name, price, COALESCE(NULLIF(TRIM(ar_cat),''),'未分类') AS cat, substr(created_at,1,7) AS mo FROM orders WHERE ${w} ORDER BY id DESC LIMIT 500`).bind(...b).all()
+  const list = (rows && rows.results) || []
+  const months = Array.from(new Set(list.map((r) => r.mo))).sort()
+  const locked = []
+  for (const m of months) { if (await isMonthLocked(db, m)) locked.push(m) }
+  const dist = {}
+  for (const r of list) dist[r.cat] = (dist[r.cat] || 0) + 1
+  const head = { count: list.length, amount: list.reduce((a, r) => a + num(r.price), 0), months, locked_months: locked, from: dist, to: to || '未分类', sample: list.slice(0, 8) }
+  if (q.dry !== false) return c.json(Object.assign({ ok: true, dry: true }, head))
+  if (!list.length) return c.json(Object.assign({ ok: true, changed: 0 }, head))
+  if (locked.length) return c.json(Object.assign({ error: '这些月份已结账锁定，先解锁再改：' + locked.join('、'), code: 'month_locked' }, head), 403)
+  await db.prepare(`UPDATE orders SET ar_cat = ? WHERE ${w}`).bind(to || null, ...b).run()
+  await logAudit(db, '批量改应收分类', '应收', list.length + ' 张 → ' + (to || '未分类'), 'bulk-cat', '老板')
+  return c.json(Object.assign({ ok: true, dry: false, changed: list.length }, head))
+})
 
 app.get('/ar', async (c) => {
   const db = c.env.DB

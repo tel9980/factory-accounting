@@ -2716,6 +2716,75 @@ Page({
   _pageSeqOk(key, seq) {
     return seq === ((this._pageSeqs && this._pageSeqs[key]) || 0)
   },
+  // ---------- B3：批量改到期日 / 批量改应收分类 ----------
+  // 口径和应收列表完全一致：屏幕上筛出什么就改什么（状态 + 关键词 + 分类 + 月份）。
+  arBatchBody(extra) {
+    const d = this.data
+    return Object.assign({ status: d.ar_filter || 'open', kw: d.ar_kw || '', cat: d.ar_cat || '', month: d.ar_month || '' }, extra || {})
+  },
+  bulkDue() {
+    wx.showModal({
+      title: '批量改到期日',
+      editable: true,
+      placeholderText: '2026-12-31（留空=清掉到期日）',
+      success: (r) => {
+        if (!r.confirm) return
+        const due = String(r.content || '').trim()
+        this._bulkPreview('/ar/batch-due', { due }, (d) => {
+          if (d.locked_months && d.locked_months.length) {
+            return wx.showModal({ title: '这些月份封账了', content: d.locked_months.join('、') + ' 已经结账锁定，先解锁再改', showCancel: false })
+          }
+          wx.showModal({
+            title: '确认改 ' + d.count + ' 张',
+            content: '合计 ¥' + d.amount + '，到期日 → ' + (due || '清空') + '。只动当前筛选出来的这 ' + d.count + ' 张。',
+            success: (r2) => {
+              if (!r2.confirm) return
+              this.req({ url: API_BASE + '/ar/batch-due', method: 'POST', data: this.arBatchBody({ due, dry: false }), success: (res) => {
+                const e = (res && res.data) || {}
+                if (e.ok) { wx.showToast({ title: '改了 ' + e.changed + ' 张', icon: 'none' }); this.loadAr('keep') } else wx.showToast({ title: e.error || '没改成', icon: 'none' })
+              } })
+            }
+          })
+        })
+      }
+    })
+  },
+  bulkCat() {
+    wx.showModal({
+      title: '批量改应收分类',
+      editable: true,
+      placeholderText: '货款 / 加工费 / 打样费 / 模具费 / 运费代垫 / 包装代垫 / 维修费 / 其他（留空=未分类）',
+      success: (r) => {
+        if (!r.confirm) return
+        const to = String(r.content || '').trim()
+        this._bulkPreview('/ar/batch-cat', { cat_to: to }, (d) => {
+          if (d.locked_months && d.locked_months.length) {
+            return wx.showModal({ title: '这些月份封账了', content: d.locked_months.join('、') + ' 已经结账锁定，先解锁再改', showCancel: false })
+          }
+          wx.showModal({
+            title: '确认改 ' + d.count + ' 张',
+            content: '改成「' + d.to + '」，合计 ¥' + d.amount + '。只动当前筛选出来的这 ' + d.count + ' 张。',
+            success: (r2) => {
+              if (!r2.confirm) return
+              this.req({ url: API_BASE + '/ar/batch-cat', method: 'POST', data: this.arBatchBody({ cat_to: to, dry: false }), success: (res) => {
+                const e = (res && res.data) || {}
+                if (e.ok) { this.afterImport && this.afterImport(); wx.showToast({ title: '改了 ' + e.changed + ' 张', icon: 'none' }); this.loadAr('keep') } else wx.showToast({ title: e.error || '没改成', icon: 'none' })
+              } })
+            }
+          })
+        })
+      }
+    })
+  },
+  // 先 dry 一次：让人看见「要动几张、钱多少」再决定，绝不上来就写
+  _bulkPreview(path, extra, next) {
+    this.req({ url: API_BASE + path, method: 'POST', data: this.arBatchBody(Object.assign({ dry: true }, extra)), success: (res) => {
+      const d = (res && res.data) || {}
+      if (!d.ok) return wx.showToast({ title: d.error || '看不了（先筛一下）', icon: 'none' })
+      if (!d.count) return wx.showToast({ title: '当前筛选下没有要改的单', icon: 'none' })
+      next(d)
+    } })
+  },
   loadAr(more) {
     // 'keep' = onShow 回来：按已经加载的条数重拉，别把分页打回第一页（第 17 轮 C6）
     const keep = more === 'keep'

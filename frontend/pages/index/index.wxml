@@ -130,7 +130,18 @@
         </view>
       </view>
       <view class="bs-prog"><view class="bs-prog-b" style="width:{{boss.t.pct}}%"></view></view>
-      <view class="bs-s">离目标：已收 ¥{{boss.t.target_got}} / 目标 ¥{{boss.t.target_receive}}（{{boss.t.pct}}%）</view>
+      <view class="bs-s">离目标：已收 ¥{{boss.t.target_got}} / 目标 ¥{{boss.t.target_receive}}（{{boss.t.pct}}%）{{boss.t.pct<100 ? ' · 还差 ¥' + boss.t.target_gap : ' · 已达成'}}</view>
+    </view>
+    <view class="card" wx:if="{{boss && boss.verdict}}">
+      <view class="card-h">🔮 接下来三个月会不会缺钱<text class="bs-badge">按已开单的到期日粗算</text></view>
+      <view class="bs-line {{boss.verdict.short_count?'neg':''}}">{{boss.verdict.line}}</view>
+      <view class="bs-tr" wx:for="{{boss.verdict.months}}" wx:key="month">
+        <text class="bs-tm">{{item.month}}</text>
+        <text class="bs-tv">收 {{item.collect_t}}</text>
+        <text class="bs-tv">付 {{item.pay_t}}</text>
+        <text class="bs-tv {{item.cash<0?'neg':''}}">剩 {{item.cash_t}}</text>
+      </view>
+      <view class="bs-s">只算已经开单、写了到期日的钱；还没开单的生意不算进来，所以这个数是「至少」。</view>
     </view>
     <view class="card" wx:if="{{boss && boss.alerts.length}}">
       <view class="card-h">⚠️ 这几件值得你问一句</view>
@@ -578,7 +589,10 @@
       <view class="su"><view class="sun green">{{ar_sum.month_settled || 0}}</view><view class="sul">本月已收 · 新单 {{ar_sum.month_new || 0}}</view></view>
       <view class="frow">
         <button class="btn ghost" size="mini" bindtap="loadStale">⏳ 有哪些单卡住了</button>
+        <button class="btn ghost" size="mini" bindtap="bulkDue">📅 批量改到期日</button>
+        <button class="btn ghost" size="mini" bindtap="bulkCat">🏷 批量改分类</button>
       </view>
+      <view class="tip">批量只动「当前这一屏筛出来的」未结清单：先按客户/分类/月份筛一下，再点批量，会先告诉你要改几张、多少钱。</view>
       <!-- 应收按分类：钱是从哪来的（货款/加工费/打样费分开看）。点一行只看这一类，再点一次看全部。 -->
       <view class="form" wx:if="{{ar_cat_rows.length}}">
         <view class="tip">{{ar_cat_text}}　（点一行只看这类，再点一次看全部）</view>
