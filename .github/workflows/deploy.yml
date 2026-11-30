@@ -354,6 +354,10 @@ jobs:
       - name: 批量改期 / 批量改分类回归
         run: node scripts/test-bulk.mjs --base http://127.0.0.1:8791 --key 8888
 
+      # 客户欠款排行 + 月度作业卡（第 28 轮）：只看已有数据，最怕「算错还很好看」。
+      - name: 客户欠款排行 + 月度作业卡回归
+        run: node scripts/test-capital.mjs --base http://127.0.0.1:8791 --key 8888
+
       - name: 老板结果视角回归
         run: node scripts/test-boss.mjs --base http://127.0.0.1:8791 --key 8888
       # 网页端：客户和老板在浏览器里真正看到的那些页（打印版对账单/工资单/年度总账、

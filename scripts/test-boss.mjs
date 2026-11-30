@@ -143,13 +143,15 @@ const deny = [
   ['GET', '/export-csv', undefined],
   ['GET', '/staff-users', undefined],
   ['GET', '/error-log', undefined],
-  ['GET', '/audit-logs', undefined]
+  ['GET', '/audit-logs', undefined],
+  // 月度作业卡是财务的活，老板不需要看「还剩几件没做」
+  ['GET', '/month-todo', undefined]
 ]
 for (const [m, p, body] of deny) {
   const rr = m === 'GET' ? await get(p, { key: BOSS_KEY }) : await post(p, body, { key: BOSS_KEY })
   yes(`老板不能 ${m} ${p}（403 boss_readonly）`, rr.status === 403 && rr.d && rr.d.code === 'boss_readonly', { s: rr.status, d: rr.d && rr.d.code })
 }
-for (const p of ['/month-brief', '/aging', '/boss-board', '/dashboard', '/accounts', '/party-groups?type=ar']) {
+for (const p of ['/month-brief', '/aging', '/boss-board', '/dashboard', '/accounts', '/party-groups?type=ar', '/party-capital']) {
   const rr = await get(p, { key: BOSS_KEY })
   yes(`老板能看 ${p}`, rr.status === 200, { s: rr.status, d: rr.d && rr.d.code })
 }

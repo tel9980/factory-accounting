@@ -242,7 +242,9 @@ Page({
     role: '', is_boss: false, me_unknown: false, staff_enabled: false,
     // 第 27 轮：老板（只读结果视角）。boss_role 来自后端 /me 的身份字段；
     // is_boss 的老语义是「能看毛利」（主人/演示），两者不是一回事，别混用。
-    boss_role: false, boss: null, boss_key_on: false, boss_scope: 'own', boss_books: [],
+    boss_role: false,
+    capital: null,
+    todo: null, boss: null, boss_key_on: false, boss_scope: 'own', boss_books: [],
     boss_allow: [], book_list: [], demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
     super: false, super_enabled: false, book_admin: false, book_own_key: false,
     key_open: false, key_input: '', key_install: '', key_mode: 'enter', key_err: '', cf: null, cfl: null, mw: null, md: null, sad: null, fund: null, help_open: false,
@@ -1169,6 +1171,8 @@ Page({
     // 老板（结果视角）只刷这一屏：别的列表后端本来就不给（403 boss_readonly），
     // 拉了只会弹「这些没拉出来」，等于用红条告诉老板「你不该看」。
     if (this.data.boss_role) { this.loadBoss(); return }
+    // 月度作业卡：跟页签无关，每次刷新都看一眼「本月还剩几件」
+    this.loadTodo()
     const lite = !!(opts && opts.lite)
     // 第一波：首屏第一眼要看的（首页那几个数字、提醒、我的今天、下一步、应收应付汇总）
     // G2：refresh 现在只刷「当前页签 + 首屏那几个数字」。
@@ -7592,6 +7596,7 @@ Page({
       success: (res) => {
         const d = (res && res.data) || {}
         const patch = { boss: d && d.ok ? d : null }
+        this.loadCapital()
         // 全账套通用的老板：看板会把账套清单带回来，顺手喂给 switchBook 用
         if (d && d.ok && d.books && d.books.length > 1) {
           patch.boss_books = d.books

@@ -143,6 +143,17 @@
       </view>
       <view class="bs-s">只算已经开单、写了到期日的钱；还没开单的生意不算进来，所以这个数是「至少」。</view>
     </view>
+    <view class="card" wx:if="{{boss && capital}}">
+      <view class="card-h">💰 钱压在谁手上<text class="bs-badge">对账金额 − 已收 − 已核销</text></view>
+      <view class="bs-line {{capital.top5_pct>=60?'neg':''}}">{{capital.line}}</view>
+      <view class="bs-row" wx:for="{{capital.top}}" wx:key="party">
+        <text class="bs-rp">{{item.party}}</text>
+        <text class="bs-rv">¥{{item.unpaid_t}}</text>
+        <text class="bs-rd">{{item.days}} 天</text>
+      </view>
+      <view class="bs-s" wx:if="{{capital.slower.length}}">回款比去年变慢：<text wx:for="{{capital.slower}}" wx:key="party" class="neg">{{item.party}}（降 {{item.rate_drop}} 个点）{{index<capital.slower.length-1?'、':''}}</text></view>
+      <view class="bs-s">只算「对账金额」和「实际收款」两个数，不涉及成本，所以这个数是准的。</view>
+    </view>
     <view class="card" wx:if="{{boss && boss.alerts.length}}">
       <view class="card-h">⚠️ 这几件值得你问一句</view>
       <view class="aline {{item.level}}" wx:for="{{boss.alerts}}" wx:key="*this">{{item.text}}</view>
@@ -168,6 +179,23 @@
   </block>
 
 <block wx:if="{{tab=='home'}}">
+    <!-- 月度作业卡：一人财务每月固定动作，能自动判的全自动判，只报「还剩几件」 -->
+    <view class="card" wx:if="{{todo && todo.remain>0}}">
+      <view class="card-h">📋 本月还剩 {{todo.remain}} 件<text class="bs-badge">做完自动打勾</text></view>
+      <view class="bs-line">{{todo.line}}</view>
+      <view class="td-row" wx:for="{{todo.items}}" wx:key="key">
+        <text class="td-ck {{item.done?'on':''}}">{{item.done?'✔':'○'}}</text>
+        <view class="td-mid">
+          <view class="td-n {{item.done?'done':''}}">{{item.name}}</view>
+          <view class="td-d">{{item.detail}}</view>
+        </view>
+        <text class="td-h" wx:if="{{!item.done}}">{{item.hint}}</text>
+      </view>
+    </view>
+    <view class="card" wx:if="{{todo && todo.remain==0}}">
+      <view class="card-h">📋 本月该做的都做完了</view>
+      <view class="bs-line">{{todo.line}}</view>
+    </view>
     <view class="bs-entry" wx:if="{{is_boss && !boss_role}}" bindtap="openBoss">📊 老板看板 · 这个月赚多少 / 账上还剩多少 / 谁欠我 <text class="bs-go">看 →</text></view>
     <view class="qgrid3">
       <view class="qbtn3 blue" bindtap="quickGo" data-t="ar"><view class="qb-t">＋ 记一笔应收</view><view class="qb-d">客户又给活了</view></view>

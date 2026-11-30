@@ -553,3 +553,13 @@
 .bs-books { display:flex; flex-wrap:wrap; gap:10rpx; margin:10rpx 0 4rpx; }
 .bs-bk { font-size:22rpx; color:#666; background:#f4f4f4; border-radius:8rpx; padding:6rpx 14rpx; }
 .bs-bk.on { color:#fff; background:#6a4cd6; }
+
+/* 月度作业卡：每项一行，做完的灰掉；右边灰字是「去哪做」 */
+.td-row { display: flex; align-items: flex-start; padding: 6rpx 0; border-bottom: 1rpx solid #f2f2f2; }
+.td-ck { width: 40rpx; color: #bbb; font-size: 26rpx; }
+.td-ck.on { color: #2e9e4f; }
+.td-mid { flex: 1; min-width: 0; }
+.td-n { font-size: 26rpx; color: #333; }
+.td-n.done { color: #aaa; text-decoration: line-through; }
+.td-d { font-size: 22rpx; color: #999; margin-top: 2rpx; }
+.td-h { font-size: 22rpx; color: #4a7fd1; max-width: 210rpx; text-align: right; }

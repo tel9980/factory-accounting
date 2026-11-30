@@ -73,6 +73,7 @@ export const ONLINE = [
   'test-a123',
   'test-audit-matrix',
   'test-bulk',
+  'test-capital',
   'test-boss',
   // 账套口径核验：同一个「净利」在 /kpi /trend /month-brief /cash-bridge /year-summary
   // /year-book /year-customers 七处必须是同一个数，外加桥接 18 行覆盖与打印页不缺格。

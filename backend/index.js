@@ -7017,7 +7017,7 @@ function bmList12(m) {
   return out
 }
 // 老板能读的接口：白名单（默认拒绝）。只放 GET；/batch 是内部转 GET 的只读批量取数，单独放行。
-const BOSS_READ_OK = [/^\/(boss-board|boss-alerts|me|modules|accounts|dashboard|month-brief|aging|cash-forecast|dunning-report|party-month-matrix|party-groups|month-report|year-report|margin-by|targets|profit-compare|cash-bridge|report-print|report-link|statement|statement-link|weekly-text|invoices|bank-flows|assets|prepaids|loans|debts)$/]
+const BOSS_READ_OK = [/^\/(boss-board|boss-alerts|me|modules|accounts|dashboard|month-brief|aging|cash-forecast|dunning-report|party-month-matrix|party-groups|party-capital|month-report|year-report|margin-by|targets|profit-compare|cash-bridge|report-print|report-link|statement|statement-link|weekly-text|invoices|bank-flows|assets|prepaids|loans|debts)$/]
 // 未结清口径，全站统一：金额 − 已收/付 − 已核销
 const BOSS_AR_OPEN = 'COALESCE(paid,0)+COALESCE(written_off,0) < price'
 const BOSS_AP_OPEN = 'COALESCE(paid,0)+COALESCE(written_off,0) < amount'
@@ -13502,6 +13502,107 @@ app.post('/ar/batch-cat', async (c) => {
   await db.prepare(`UPDATE orders SET ar_cat = ? WHERE ${w}`).bind(to || null, ...b).run()
   await logAudit(db, '批量改应收分类', '应收', list.length + ' 张 → ' + (to || '未分类'), 'bulk-cat', '老板')
   return c.json(Object.assign({ ok: true, dry: false, changed: list.length }, head))
+})
+
+// ---------- C1：客户欠款排行与集中度（只用「对账金额」和「实际收款」） ----------
+// 为什么不算净利：单据是按对账金额批量导入的，订单上的 cost 根本没人填，
+// 拿空成本去减出来的「净利」是假的。老板真正要知道的是「钱压在谁手上」。
+// 口径：未收 = 对账金额 − 已收 − 已核销坏账（核销掉的不算还欠着，但要单独看见）。
+app.get('/party-capital', async (c) => {
+  const db = c.env.DB
+  const n = Math.min(24, Math.max(1, Math.round(num(c.req.query('months'), 12))))
+  const want = String(c.req.query('month') || '').trim()
+  const endM = /^\d{4}-\d{2}$/.test(want) ? want : now().slice(0, 7)
+  const list = []
+  let cur = endM
+  for (let i = 0; i < n; i++) { list.unshift(cur); cur = bmPrev(cur) }
+  const from = list[0]
+  const yFrom = bmPrev(from), yTo = bmPrev(endM)   // 去年同期（同样 n 个月）
+  const sc = await scopeOwn(c)
+  const scopeCond = sc.on ? ' AND customer IN (SELECT party FROM party_staff WHERE staff = ?)' : ''
+  const scB = sc.on ? [sc.name] : []
+
+  const cur1 = await db.prepare(`SELECT customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid, ${SUM_MONEY('COALESCE(written_off,0)')} AS wo, COUNT(*) AS cnt FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY customer`).bind(from, endM, ...scB).all()
+  const last1 = await db.prepare(`SELECT customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY customer`).bind(yFrom, yTo, ...scB).all()
+  const openRows = await db.prepare(`SELECT customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(created_at) AS oldest FROM orders WHERE ${BOSS_AR_OPEN} AND month<=?${scopeCond} GROUP BY customer`).bind(endM, ...scB).all()
+
+  const map = new Map()
+  const slot = (k) => { if (!map.has(k)) map.set(k, { party: k, amt: 0, paid: 0, wo: 0, cnt: 0, unpaid: 0, open_cnt: 0, oldest: '', last_amt: 0, last_paid: 0 }); return map.get(k) }
+  for (const r of ((cur1 && cur1.results) || [])) { const g = slot(String(r.customer || '')); g.amt = round2(num(r.amt)); g.paid = round2(num(r.paid)); g.wo = round2(num(r.wo)); g.cnt = num(r.cnt) }
+  for (const r of ((last1 && last1.results) || [])) { const g = slot(String(r.customer || '')); g.last_amt = round2(num(r.amt)); g.last_paid = round2(num(r.paid)) }
+  for (const r of ((openRows && openRows.results) || [])) { const g = slot(String(r.customer || '')); g.unpaid = round2(num(r.unpaid)); g.open_cnt = num(r.open_cnt); g.oldest = String(r.oldest || '') }
+
+  const rows = []
+  for (const g of map.values()) {
+    if (!g.party) continue
+    // 回款率：本期 vs 去年同期。只看有对账金额的，没单子的不算「变慢」
+    const rate = g.amt > 0 ? round2((g.paid / g.amt) * 100) : 0
+    const lastRate = g.last_amt > 0 ? round2((g.last_paid / g.last_amt) * 100) : null
+    const drop = lastRate === null ? null : round2(lastRate - rate)
+    rows.push(Object.assign({}, g, {
+      rate, last_rate: lastRate, rate_drop: drop,
+      days: g.unpaid > 0 && g.oldest ? bossDaysOf(g.oldest) : 0,
+      amt_t: bossFm(g.amt), paid_t: bossFm(g.paid), unpaid_t: bossFm(g.unpaid), wo_t: bossFm(g.wo)
+    }))
+  }
+  rows.sort((a, b) => b.unpaid - a.unpaid || b.days - a.days)
+  const totalOpen = round2(rows.reduce((a, x) => a + x.unpaid, 0))
+  const top5 = round2(rows.slice(0, 5).reduce((a, x) => a + x.unpaid, 0))
+  const pct5 = totalOpen > 0 ? round2((top5 / totalOpen) * 100) : 0
+  const top = rows.filter((x) => x.unpaid > 0).slice(0, 10)
+  // 「回款变慢」：去年同期有单、今年有单、回款率掉了 10 个点以上
+  const slower = rows.filter((x) => x.last_amt > 0 && x.amt > 0 && x.rate_drop !== null && x.rate_drop >= 10)
+    .sort((a, b) => b.rate_drop - a.rate_drop).slice(0, 8)
+  const line = totalOpen <= 0
+    ? `这 ${n} 个月的钱都收回来了，没有压在外面的。`
+    : `外面还有 ¥${bossFm(totalOpen)} 没收回来，前 5 家占了 ${pct5}%（¥${bossFm(top5)}）${slower.length ? '；' + slower[0].party + ' 的回款率比去年同期掉了 ' + slower[0].rate_drop + ' 个点' : ''}。`
+  return c.json({
+    ok: true, months: n, from, to: endM, line,
+    total_open: totalOpen, total_open_t: bossFm(totalOpen), top5, top5_t: bossFm(top5), top5_pct: pct5,
+    rows: rows.slice(0, 100), top, slower
+  })
+})
+
+// ---------- C2：月度作业卡（一人财务每月固定动作，能自动判的全自动判） ----------
+// 为什么不让人手勾：手勾的清单最后一定是「月底一口气全勾完」。
+// 这里除「备份」「发对账单」这类系统看得见的以外，其余全部从数据里判断。
+app.get('/month-todo', async (c) => {
+  const db = c.env.DB
+  const want = String(c.req.query('month') || '').trim()
+  const mm = /^\d{4}-\d{2}$/.test(want) ? want : now().slice(0, 7)
+  const q = async (sql, ...b) => { try { return await db.prepare(sql).bind(...b).first() } catch (e) { return null } }
+  const one = (r, k) => (r ? num(r[k]) : 0)
+
+  const bk = await q('SELECT COUNT(*) AS c, MAX(created_at) AS t FROM backups')
+  const bkM = await q("SELECT COUNT(*) AS c FROM backups WHERE substr(created_at,1,7)=?", mm)
+  const od = await q('SELECT COUNT(*) AS c, COALESCE(SUM(price),0) AS v FROM orders WHERE month=?', mm)
+  const unrec = await q("SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS v FROM ledger WHERE direction='in' AND cash=1 AND month=? AND (ref_type IS NULL OR ref_type='' OR ref_type='cash')", mm)
+  const bf = await q("SELECT COUNT(*) AS c FROM bank_flows WHERE COALESCE(matched_type,'')='' ")
+  const wg = await q('SELECT COUNT(*) AS c FROM wage_records WHERE month=?', mm)
+  const st = await q('SELECT COUNT(*) AS c FROM statement_log WHERE month=?', mm)
+  const dn = await q('SELECT COUNT(*) AS c FROM dunning_log WHERE substr(COALESCE(created_at,\'\'),1,7)=?', mm)
+  const lk = await q('SELECT 1 AS c FROM month_lock WHERE month=?', mm)
+  const ex = await q("SELECT COUNT(*) AS c FROM ledger WHERE direction='out' AND month=?", mm)
+  const arOpen = await q(`SELECT COUNT(*) AS c, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM orders WHERE ${BOSS_AR_OPEN}`)
+
+  const items = []
+  const add = (key, grp, name, done, detail, hint) => items.push({ key, grp, name, done: !!done, detail: detail || '', hint: hint || '' })
+  add('backup', '月初', '备份一次', one(bkM, 'c') > 0, bk && bk.t ? '最近一次：' + String(bk.t).slice(0, 16) : '还没备份过', '设置 → 备份')
+  add('input', '随时', '本月单据录进来', one(od, 'c') > 0, one(od, 'c') ? one(od, 'c') + ' 笔，合计 ¥' + bossFm(one(od, 'v')) : '本月还没有单', '记账 → 批量导入对账金额')
+  add('receive', '随时', '收到的钱挂到单上', one(unrec, 'c') === 0, one(unrec, 'c') ? '有 ' + one(unrec, 'c') + ' 笔共 ¥' + bossFm(one(unrec, 'v')) + ' 还没核销' : '都挂上了', '记账 → 收款核销')
+  add('expense', '随时', '本月支出录进来', one(ex, 'c') > 0, one(ex, 'c') ? one(ex, 'c') + ' 笔' : '本月还没有支出记录', '记账 → 记一笔')
+  add('bank', '月末', '银行流水对完', one(bf, 'c') === 0, one(bf, 'c') ? '还有 ' + one(bf, 'c') + ' 行没对上' : '全部对上', '对账 → 银行流水')
+  add('wage', '月末', '工资算过', one(wg, 'c') > 0, one(wg, 'c') ? one(wg, 'c') + ' 条计件/工资记录' : '本月没有工资记录', '记账 → 工资')
+  add('statement', '月末', '对账单发过', one(st, 'c') > 0, one(st, 'c') ? '本月发了 ' + one(st, 'c') + ' 份' : '本月还没发对账单', '应收 → 批量对账单')
+  add('dunning', '月末', '催过款', one(dn, 'c') > 0, one(dn, 'c') ? '本月催了 ' + one(dn, 'c') + ' 次' : '本月还没催过', '应收 → 催款清单')
+  add('lock', '月末', '月度结账锁定', !!lk, lk ? mm + ' 已锁定，改不动了' : ('还没锁' + (one(arOpen, 'c') ? '；外面还有 ' + one(arOpen, 'c') + ' 笔未结清共 ¥' + bossFm(one(arOpen, 'v')) : '')), '对账 → 结账前检查 → 锁账')
+
+  const remain = items.filter((x) => !x.done)
+  return c.json({
+    ok: true, month: mm, items, remain: remain.length,
+    remain_names: remain.map((x) => x.name),
+    line: remain.length === 0 ? '本月该做的都做完了，可以放心结账。' : `本月还剩 ${remain.length} 件：${remain.slice(0, 3).map((x) => x.name).join('、')}${remain.length > 3 ? ' 等' : ''}。`
+  })
 })
 
 app.get('/ar', async (c) => {
