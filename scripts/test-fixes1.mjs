@@ -171,7 +171,22 @@ const main = async () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
   const feJs = fs.readFileSync(path.join(root, 'frontend/pages/index/index.js'), 'utf8')
   const feWx = fs.readFileSync(path.join(root, 'frontend/pages/index/index.wxml'), 'utf8')
-  const beJs = fs.readFileSync(path.join(root, 'backend/index.js'), 'utf8')
+  // 第 30 轮第 5 批把 /desk /pc 的脚本外提到 backend/*_client.js（页面只剩 <script src>），
+  // 这里拼回去 —— 否则「/pc 导入请求带 X-Book」这类扫描会扫到 0 处，变成假红。
+  const readClientJs = (file) => {
+    try {
+      const t = fs.readFileSync(path.join(root, file), 'utf8')
+      const i = t.indexOf('= "')
+      if (i < 0) return t
+      const j = t.lastIndexOf(';')
+      try { return JSON.parse(t.slice(i + 2, j).trim()) } catch (e) { return t }
+    } catch (e) { return '' }
+  }
+  const beJs = [
+    fs.readFileSync(path.join(root, 'backend/index.js'), 'utf8'),
+    readClientJs('backend/desk_client.js'),
+    readClientJs('backend/pc_client.js'),
+  ].join('\n')
   const sch = fs.readFileSync(path.join(root, 'backend/schema.sql'), 'utf8')
   const must = (label, src, re) => (re.test(src) ? ok('[7] ' + label) : no('[7] 少了：' + label))
   // C14：两张现金卡不能共用一个 data 字段

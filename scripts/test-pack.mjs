@@ -314,7 +314,15 @@ const main = async () => {
     // /pc 是给电脑浏览器用的：不需要口令就能打开（页面里的动作才要口令）
     const r = await fetch(BASE + '/pc', { headers: { 'user-agent': 'test-pack' } })
     eq('电脑填表页能打开（免口令）', r.status, 200)
-    const h = await r.text()
+    let h = await r.text()
+    // 第 30 轮第 5 批把 /pc 的脚本外提到 /static/pc.js，`import-pack` 这类字样搬到了脚本里，
+    // 只扫 HTML 会漏 —— 把外提脚本一起取回来再判，检查强度不变。
+    for (const m of h.matchAll(/<script[^>]+src="(\/static\/[^"]+)"/g)) {
+      try {
+        const rs = await fetch(BASE + m[1], { headers: { 'user-agent': 'test-pack' } })
+        if (rs.ok) h += await rs.text()
+      } catch (e) {}
+    }
     ok(/下载模板/.test(h) && /上传填好的表/.test(h) && /import-pack/.test(h) ? '…页面里有下载和上传' : '…页面内容不对')
   }
 

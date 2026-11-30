@@ -44,9 +44,21 @@ const call = async (method, p, body) => {
   return { status: r.status, d, headers: r.headers }
 }
 // 公开页：不带口令，只带普通 UA（Cloudflare 会对空 UA 返 403）
+// 第 30 轮第 5 批把 /desk /pc 的内联脚本外提成 /static/desk.js、/static/pc.js（页面只剩
+// <script src>）。这个脚本里几十条断言都是「页面文本里得出现某段 JS」，外提后会全变成假红，
+// 所以在取页时就把它引用到的 /static/*.js 一起取回来拼在后面 —— 断言仍然检查「这段代码
+// 真的会被浏览器执行到」，只是不再假设它写在 HTML 里。
 const page = async (url) => {
   const r = await fetch(/^https?:/.test(url) ? url : BASE + url, { headers: UA })
-  return { status: r.status, text: await r.text().catch(() => ''), headers: r.headers }
+  let text = await r.text().catch(() => '')
+  const srcs = [...text.matchAll(/<script[^>]+src="(\/static\/[^"]+)"/g)].map((m) => m[1])
+  for (const src of srcs) {
+    try {
+      const rs = await fetch(BASE + src, { headers: UA })
+      if (rs.ok) text += '\n<script data-external="' + src + '">\n' + (await rs.text()) + '\n</script>'
+    } catch (e) {}
+  }
+  return { status: r.status, text, headers: r.headers }
 }
 const pathOf = (u) => String(u || '').replace(/^https?:\/\/[^/]+/, '')
 // 判断「哪张卡在前」时先把 HTML 注释去掉 —— 注释里也会写到「第一次用 / 已经在用」，
