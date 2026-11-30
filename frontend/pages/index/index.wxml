@@ -65,30 +65,96 @@
           <button class="btn ghost" size="mini" bindtap="closeEditReq">取消</button>
         </view>
       </view>
-  <view class="mtabs">
+  <view class="mtabs" wx:if="{{!boss_role}}">
     <view class="mtab {{group=='home'?'on':''}}" bindtap="setGroup" data-g="home">工作台</view>
     <view class="mtab {{group=='bill'?'on':''}}" bindtap="setGroup" data-g="bill">记账</view>
     <view class="mtab {{group=='stat'?'on':''}}" bindtap="setGroup" data-g="stat">报表</view>
     <view class="mtab {{group=='me'?'on':''}}" bindtap="setGroup" data-g="me">设置</view>
   </view>
 
-  <view class="subtabs" wx:if="{{group=='bill'}}">
+  <view class="subtabs" wx:if="{{!boss_role && group=='bill'}}">
     <view class="sub {{tab=='ar'?'on':''}}" bindtap="setTab" data-t="ar">应收<text class="sbadge" wx:if="{{ar_sum.open_count}}">{{ar_sum.open_count}}</text></view>
     <view class="sub {{tab=='ap'?'on':''}}" bindtap="setTab" data-t="ap">应付<text class="sbadge" wx:if="{{ap_sum.open_count}}">{{ap_sum.open_count}}</text></view>
     <view class="sub {{tab=='expense'?'on':''}}" bindtap="setTab" data-t="expense">支出</view>
     <view class="sub {{tab=='import'?'on':''}}" bindtap="setTab" data-t="import">导入</view>
   </view>
-  <view class="subtabs" wx:if="{{group=='stat'}}">
+  <view class="subtabs" wx:if="{{!boss_role && group=='stat'}}">
     <view class="sub {{tab=='report'?'on':''}}" bindtap="setTab" data-t="report">报表</view>
     <view class="sub {{tab=='asset'?'on':''}}" wx:if="{{is_boss && mod.asset!==false}}" bindtap="setTab" data-t="asset">家底</view>
     <view class="sub {{tab=='history'?'on':''}}" bindtap="setTab" data-t="history">历史</view>
     <view class="sub {{tab=='flows'?'on':''}}" bindtap="setTab" data-t="flows">流水</view>
   </view>
-  <view class="subtabs" wx:if="{{group=='me'}}">
+  <view class="subtabs" wx:if="{{!boss_role && group=='me'}}">
     <view class="sub on" bindtap="setTab" data-t="contact">单位 · 账户 · 设置</view>
   </view>
 
-  <block wx:if="{{tab=='home'}}">
+    <!-- 老板结果视角（第 27 轮）：赚没赚 / 钱在不在 / 谁欠我 / 我欠谁 / 离目标多远。
+       数字全部由 /boss-board 一次算全（口径就是首页那个 plOf），这里不再二次计算，免得两处对不上。 -->
+  <block wx:if="{{tab=='boss'}}">
+    <view class="card" wx:if="{{boss}}">
+      <view class="card-h">📊 {{boss.month}} 的经营结果<text class="bs-badge">老板视角 · 只看不改</text></view>
+      <view class="bs-line" wx:for="{{boss.lines}}" wx:key="*this">{{item}}</view>
+      <view class="bs-acts">
+        <button class="btn" size="mini" bindtap="bossGo" data-t="ar">📣 去催款</button>
+        <button class="btn ghost" size="mini" bindtap="bossGo" data-t="report">📄 报表</button>
+        <button class="btn ghost" size="mini" bindtap="bossGo" data-t="history">📈 今年按月</button>
+        <button class="btn ghost" size="mini" bindtap="bossCopy">📋 复制</button>
+      </view>
+    </view>
+    <view class="card" wx:if="{{boss}}">
+      <view class="bs-grid">
+        <view class="bs-cell">
+          <view class="bs-v {{boss.profit.cash<0?'neg':''}}">¥{{boss.t.profit}}</view>
+          <view class="bs-l">这个月到手（收 − 付）</view>
+          <view class="bs-s">比上月{{boss.t.up?'多':'少'}} ¥{{boss.t.delta}}</view>
+        </view>
+        <view class="bs-cell">
+          <view class="bs-v">¥{{boss.t.cash}}</view>
+          <view class="bs-l">账上现金</view>
+          <view class="bs-s">按近三个月花法够 {{boss.t.months_left}} 个月</view>
+        </view>
+      </view>
+      <view class="bs-grid">
+        <view class="bs-cell">
+          <view class="bs-v">¥{{boss.t.ar}}</view>
+          <view class="bs-l">外面欠我（{{boss.t.ar_count}} 笔）</view>
+          <view class="bs-s {{boss.ar.over90>0?'neg':''}}">{{boss.ar.over90>0 ? '超 90 天 ¥'+boss.t.ar_over90 : '没有超 90 天的'}}</view>
+        </view>
+        <view class="bs-cell">
+          <view class="bs-v">¥{{boss.t.ap}}</view>
+          <view class="bs-l">我欠别人（{{boss.t.ap_count}} 笔）</view>
+          <view class="bs-s">7 天内要付 ¥{{boss.t.ap_due7}}</view>
+        </view>
+      </view>
+      <view class="bs-prog"><view class="bs-prog-b" style="width:{{boss.t.pct}}%"></view></view>
+      <view class="bs-s">离目标：已收 ¥{{boss.t.target_got}} / 目标 ¥{{boss.t.target_receive}}（{{boss.t.pct}}%）</view>
+    </view>
+    <view class="card" wx:if="{{boss && boss.alerts.length}}">
+      <view class="card-h">⚠️ 这几件值得你问一句</view>
+      <view class="aline {{item.level}}" wx:for="{{boss.alerts}}" wx:key="*this">{{item.text}}</view>
+    </view>
+    <view class="card" wx:if="{{boss}}">
+      <view class="card-h">最近 12 个月到手（收 − 付）</view>
+      <view class="bs-tr" wx:for="{{boss.trend}}" wx:key="month">
+        <text class="bs-tm">{{item.month}}</text>
+        <view class="bs-tbar"><view class="bs-tfill {{item.net<0?'neg':''}}" style="width:{{item.net>0?100:0}}%"></view></view>
+        <text class="bs-tv {{item.net<0?'neg':''}}">{{item.net<0?'-':''}}¥{{item.net_t}}</text>
+      </view>
+    </view>
+    <view class="card" wx:if="{{boss && boss.ar.top.length}}">
+      <view class="card-h">最该催的几家</view>
+      <view class="bs-row" wx:for="{{boss.ar.top}}" wx:key="party">
+        <text class="bs-rp">{{item.party}}</text>
+        <text class="bs-rv">¥{{item.unpaid}}</text>
+        <text class="bs-rd">{{item.days}} 天</text>
+      </view>
+    </view>
+    <view class="tip">这一屏只能看。要改账（改单价 / 删单 / 改分类）请换成员工或老板口令登录，或在「申请」里让人处理。</view>
+    <view class="tip" wx:if="{{!boss}}">这一屏没拉出来（网不太好），下拉刷新再试。</view>
+  </block>
+
+<block wx:if="{{tab=='home'}}">
+    <view class="bs-entry" wx:if="{{is_boss && !boss_role}}" bindtap="openBoss">📊 老板看板 · 这个月赚多少 / 账上还剩多少 / 谁欠我 <text class="bs-go">看 →</text></view>
     <view class="qgrid3">
       <view class="qbtn3 blue" bindtap="quickGo" data-t="ar"><view class="qb-t">＋ 记一笔应收</view><view class="qb-d">客户又给活了</view></view>
       <view class="qbtn3 green" bindtap="goCollect"><view class="qb-t">💰 收钱</view><view class="qb-d">看谁还欠，点一下收清</view></view>
@@ -1921,6 +1987,10 @@
       <view class="tip" wx:if="{{role=='owner'}}">微信审核 / 想先看看的人用的口令（只能看，不能改账、不能导出；审核驳回常因为「登录受限」，填它就能过）：{{demo_enabled?'已开着，可修改或清空关闭':'未设置'}}</view>
       <button class="btn" size="mini" wx:if="{{role=='owner'}}" bindtap="setDemoKey">{{demo_enabled?'🎬 改演示口令（审核 / 试用）':'🎬 设演示口令（审核 / 试用）'}}</button>
       <button class="btn ghost" size="mini" wx:if="{{role=='owner'}}" bindtap="toggleDemoBuiltin">{{demo_builtin!==false?'👀 内置演示入口：开着（点这里关掉）':'👀 内置演示入口：关着（点这里打开）'}}</button>
+      <view class="tip" wx:if="{{role=='owner'}}">老板口令（只读）：给老板本人用的「只看结果」账号 —— 能看赚了多少、账上还有多少、谁欠我，但改不了账、导不走数据、看不到凭证分类。{{boss_key_on?'已开启':'未设置'}}</view>
+      <button class="btn" size="mini" wx:if="{{role=='owner'}}" bindtap="setBossKey">{{boss_key_on?'🔑 改老板口令':'🔑 设老板口令（只读看结果）'}}</button>
+      <button class="btn warn" size="mini" wx:if="{{role=='owner' && boss_key_on}}" bindtap="bossKeyOff">🚫 停用老板口令</button>
+      <button class="btn ghost" size="mini" wx:if="{{role=='owner' && boss_key_on}}" bindtap="previewBoss">👀 先看看老板屏长什么样</button>
       <view class="hobtns" wx:if="{{is_boss}}">
         <button class="btn gray" size="mini" bindtap="loadAccessGuide">🔄 换手机 / 停用员工向导</button>
       </view>

@@ -2264,7 +2264,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 
 ## 附录：接口清单（由 `scripts/gen-api-list.mjs` 自动生成，请勿手改）
 
-共 448 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
+共 453 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
 
 **accounts**（4）
 
@@ -2563,6 +2563,11 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `POST /auth/super`
 - `POST /auth/super-state`
 
+**boss-key**（2）
+
+- `GET /boss-key`
+- `POST /boss-key`
+
 **collect-config**（2）
 
 - `GET /collect-config`
@@ -2656,7 +2661,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /wx-config`
 - `POST /wx-config`
 
-**其它（单个接口）**（244）
+**其它（单个接口）**（247）
 
 - `GET /`
 - `GET /access-guide`
@@ -2693,6 +2698,9 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /books`
 - `GET /books-all`
 - `GET /books-check`
+- `GET /boss-alerts`
+- `GET /boss-board`
+- `POST /boss-monthly`
 - `GET /break-even`
 - `GET /cash-bridge`
 - `GET /cash-forecast`

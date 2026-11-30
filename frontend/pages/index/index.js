@@ -239,7 +239,10 @@ Page({
     // 弱网/超时的时候 role 停在 'owner'，wxml 里 30 处 role!='staff' 全部放行，
     // 员工在手机上就看到老板界面（后端有闸不泄数据，但员工会以为「我能看只是点不动」）。
     // 现在：初值空、失败置 'unknown'；「能不能看钱」统一由 is_boss 决定（老板和演示=能看）。
-    role: '', is_boss: false, me_unknown: false, staff_enabled: false, demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
+    role: '', is_boss: false, me_unknown: false, staff_enabled: false,
+    // 第 27 轮：老板（只读结果视角）。boss_role 来自后端 /me 的身份字段；
+    // is_boss 的老语义是「能看毛利」（主人/演示），两者不是一回事，别混用。
+    boss_role: false, boss: null, boss_key_on: false, demo: false, demo_book: false, demo_enabled: false, demo_builtin: true,
     super: false, super_enabled: false, book_admin: false, book_own_key: false,
     key_open: false, key_input: '', key_install: '', key_mode: 'enter', key_err: '', cf: null, cfl: null, mw: null, md: null, sad: null, fund: null, help_open: false,
     er_open: false, er_kind: '', er_id: 0, er_title: '', er_item: '', er_amount: '', er_cost: '', er_due: '',
@@ -1162,6 +1165,9 @@ Page({
   // 体检分数、目标、在制、资金预测、账本、分类这些跟这笔账无关，晚一点或下次进来再拉。
   // 一次记账原来要连带 21 个请求，lite 之后是 11 个。
   refresh(opts) {
+    // 老板（结果视角）只刷这一屏：别的列表后端本来就不给（403 boss_readonly），
+    // 拉了只会弹「这些没拉出来」，等于用红条告诉老板「你不该看」。
+    if (this.data.boss_role) { this.loadBoss(); return }
     const lite = !!(opts && opts.lite)
     // 第一波：首屏第一眼要看的（首页那几个数字、提醒、我的今天、下一步、应收应付汇总）
     // G2：refresh 现在只刷「当前页签 + 首屏那几个数字」。
@@ -7507,6 +7513,88 @@ Page({
     this.loadMe()
     this.refresh({ fresh: true })
   },
+  // ---------------- 老板结果视角（第 27 轮） ----------------
+  // 一屏只拉一个接口：/boss-board 一次把「这个月 / 钱 / 欠我 / 我欠人 / 离目标」全算完。
+  // 老板口令下别的列表后端本来就会 403，所以这里也不去拉 —— 不拉就不会有红条。
+  loadBoss() {
+    this.req({
+      url: API_BASE + '/boss-board',
+      success: (res) => {
+        const d = (res && res.data) || {}
+        this.setData({ boss: d && d.ok ? d : null })
+      }
+    })
+  },
+  openBoss() {
+    this.setData({ tab: 'boss', group: 'home' })
+    wx.pageScrollTo({ scrollTop: 0, duration: 0 })
+    this.loadBoss()
+  },
+  bossGo(e) {
+    const t = e.currentTarget.dataset.t
+    if (t) this.setTab({ currentTarget: { dataset: { t } } })
+  },
+  // 三句人话复制成文字，直接发微信给股东/家里
+  bossCopy() {
+    const b = this.data.boss
+    if (!b) return
+    const txt = (b.lines || []).join('\n')
+    wx.setClipboardData({ data: txt, success: () => wx.showToast({ title: '已复制，可直接发微信', icon: 'none' }) })
+  },
+  // 老板口令（只读）：给老板本人用 —— 能看结果，改不了账，导不走数据
+  setBossKey() {
+    const tip = this.data.boss_key_on
+      ? '输入新的老板口令（至少 6 位；输空并确定=停用）'
+      : '老板自己用的口令：能看赚了多少 / 账上还有多少 / 谁欠我，但改不了账（至少 6 位）'
+    wx.showModal({
+      title: this.data.boss_key_on ? '修改老板口令' : '设老板口令（只读）',
+      content: tip,
+      editable: true,
+      placeholderText: '老板口令',
+      success: (r) => {
+        if (!r.confirm) return
+        const k = String(r.content || '').trim()
+        if (!k) { this.bossKeyOff(); return }
+        this.req({
+          url: API_BASE + '/boss-key',
+          method: 'POST',
+          data: { key: k },
+          success: (res) => {
+            const d = (res && res.data) || {}
+            if (d.ok) {
+              this.setData({ boss_key_on: !!d.on })
+              wx.showToast({ title: '老板口令已保存（只能看，不能改账）', icon: 'none' })
+              this.loadMe()
+            } else wx.showToast({ title: d.error || '没设成功', icon: 'none' })
+          }
+        })
+      }
+    })
+  },
+  bossKeyOff() {
+    wx.showModal({
+      title: '停用老板口令？',
+      content: '停用后老板口令立刻不能用（已经登录的也要重新进）。',
+      success: (r) => {
+        if (!r.confirm) return
+        this.req({
+          url: API_BASE + '/boss-key',
+          method: 'POST',
+          data: { off: true },
+          success: (res) => {
+            const d = (res && res.data) || {}
+            if (d.ok) {
+              this.setData({ boss_key_on: false })
+              wx.showToast({ title: '老板口令已停用', icon: 'none' })
+              this.loadMe()
+            } else wx.showToast({ title: d.error || '没停用成功', icon: 'none' })
+          }
+        })
+      }
+    })
+  },
+  // 「先看看老板屏长什么样」：主人身份下直接切到看板
+  previewBoss() { this.openBoss() },
   setStaffKey() {
     const tip = this.data.staff_enabled ? '输入新的员工口令（至少 4 位）；输空并确定=关闭员工登录' : '给员工用的口令（至少 4 位，别和你的口令一样）；输空并确定=关闭'
     wx.showModal({
@@ -7809,7 +7897,7 @@ Page({
         const d = res.data || {}
         // 三种身份：老板 / 员工 / 演示（只读，给微信审核和试用的人看）
         const r = d.role === 'staff' ? 'staff' : d.role === 'demo' ? 'demo' : 'owner'
-        this.setData({ role: r, is_boss: r === 'owner' || r === 'demo', me_unknown: false, demo: r === 'demo', demo_book: !!d.demo_book, staff_enabled: !!d.staff_enabled, demo_enabled: !!d.demo_enabled, demo_builtin: d.demo_builtin !== false, super: !!d.super, super_enabled: !!d.super_enabled, book_admin: !!d.book_admin, book_own_key: !!d.book_own_key })
+        this.setData({ role: r, is_boss: r === 'owner' || r === 'demo', me_unknown: false, demo: r === 'demo', demo_book: !!d.demo_book, staff_enabled: !!d.staff_enabled, demo_enabled: !!d.demo_enabled, boss_role: !!d.boss_role, boss_key_on: !!d.boss_key_on, demo_builtin: d.demo_builtin !== false, super: !!d.super, super_enabled: !!d.super_enabled, book_admin: !!d.book_admin, book_own_key: !!d.book_own_key })
         this._err('me', false)
       },
       // 第 17 轮 C1：身份没确认就不许按老板渲染（宁可少显示，也别让员工看到老板界面）

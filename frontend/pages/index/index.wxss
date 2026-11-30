@@ -523,3 +523,30 @@
 .mx-p { width: 220rpx; text-align: left; }
 .mx-tot { width: 120rpx; font-weight: 600; }
 .mx-blank { color: #d9dde5; }
+
+/* 第 27 轮：老板结果视角（一屏看结果，不复用记账页的样式，免得跟着那边一起改） */
+.bs-entry { background:#fff; border-left:8rpx solid #6a4cd6; border-radius:12rpx; padding:20rpx 22rpx; margin:12rpx 0; font-size:26rpx; color:#333; display:flex; align-items:center; justify-content:space-between; }
+.bs-go { color:#6a4cd6; font-weight:700; font-size:24rpx; }
+.bs-badge { font-size:20rpx; color:#6a4cd6; background:#f0ecff; border-radius:6rpx; padding:2rpx 10rpx; margin-left:12rpx; font-weight:400; }
+.bs-line { font-size:26rpx; line-height:1.75; color:#333; }
+.bs-acts { display:flex; flex-wrap:wrap; gap:12rpx; margin-top:14rpx; }
+.bs-grid { display:flex; gap:12rpx; margin-bottom:12rpx; }
+.bs-cell { flex:1; background:#fafafa; border-radius:10rpx; padding:14rpx 16rpx; }
+.bs-v { font-size:34rpx; font-weight:700; color:#1f2d3d; }
+.bs-v.neg { color:#d93025; }
+.bs-l { font-size:22rpx; color:#888; margin-top:4rpx; }
+.bs-s { font-size:22rpx; color:#777; margin-top:4rpx; }
+.bs-s.neg { color:#d93025; }
+.bs-prog { height:14rpx; background:#f0f0f0; border-radius:8rpx; overflow:hidden; margin:16rpx 0 8rpx; }
+.bs-prog-b { height:14rpx; background:#43a047; }
+.bs-tr { display:flex; align-items:center; gap:10rpx; padding:6rpx 0; font-size:22rpx; }
+.bs-tm { width:118rpx; color:#888; }
+.bs-tbar { flex:1; height:12rpx; background:#f2f2f2; border-radius:6rpx; overflow:hidden; }
+.bs-tfill { height:12rpx; background:#8ab4f8; }
+.bs-tfill.neg { background:#f28b82; }
+.bs-tv { width:180rpx; text-align:right; color:#333; }
+.bs-tv.neg { color:#d93025; }
+.bs-row { display:flex; align-items:center; padding:10rpx 0; border-bottom:1rpx solid #f2f2f2; font-size:26rpx; }
+.bs-rp { flex:1; }
+.bs-rv { width:200rpx; text-align:right; font-weight:700; }
+.bs-rd { width:130rpx; text-align:right; color:#d9251e; font-size:22rpx; }
