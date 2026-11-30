@@ -20206,8 +20206,16 @@ async function tableList(db) {
   // _cf_KV 之类的内部表不能 SELECT，跳过（表名带下划线开头）
   return r.map((x) => x.name).filter((n) => !DUMP_SKIP.has(n) && !String(n).startsWith('_'))
 }
+// 第 32 轮：整库包里不该带「只对这台机器有意义」的表。
+// backups / backup_parts 是本机快照（实测 12 行就占 1.9MB，是整个包的 79%），
+// 换机器恢复过去没有意义，还会盖掉目标机器自己的备份位；
+// op_dedupe 是「这台机器最近处理过哪些 client_id」的幂等键，跟着搬家会误判成重复提交。
+// 这三张表不带，包从 2.48MB 降到 0.5MB 左右 —— 厂里网慢，少 2MB 就是能传完和传不完的区别。
+const EXPORT_LOCAL_SKIP = new Set(['backups', 'backup_parts', 'op_dedupe'])
 async function dumpAll(db) {
-  const tabs = await tableList(db)
+  const allTabs = await tableList(db)
+  const tabs = allTabs.filter((t) => !EXPORT_LOCAL_SKIP.has(t))
+  const local_skip = allTabs.filter((t) => EXPORT_LOCAL_SKIP.has(t))
   const tables = {}
   const counts = {}
   const truncated = {}
@@ -20276,7 +20284,8 @@ async function dumpAll(db) {
     tables.settings = keep
     counts.settings = keep.length
   }
-  return { ok: true, kind: 'factory-accounting-full', v: 1, at: now(), book: null, tables, counts,
+  return {
+    local_skip, ok: true, kind: 'factory-accounting-full', v: 1, at: now(), book: null, tables, counts,
     truncated: Object.keys(truncated).length ? truncated : undefined,
     // 第 14 轮：截断只写进 JSON 里没人看得见，导出的人以为「拿到全部了」。
     // 现在同时给一句人话，前端直接弹出来。
