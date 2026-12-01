@@ -801,6 +801,29 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
   isTrue('C12 记预收能成，重复提交不记两笔', !!(av1.d && av1.d.ok && av2.d && av2.d.dup_ok))
 }
 
+// ── G. 网页端页面（/web/*）：第 41 轮加年度结算页时发现这一族此前完全没被自动回归覆盖
+console.log('\nG. 网页端页面')
+{
+  const pages = [
+    ['/web/boss', '老板屏', '这个月到手'],
+    ['/web/audit', '月度体检', '先换个月份再看'],
+    ['/web/precheck', '结账前', '结'],
+    ['/web/acks', '客户确认', '确认'],
+    ['/web/matrix', '客户×月', '客户'],
+    ['/web/tax', '税费台账', '另外收到的税'],
+    ['/web/year', '年度结算', '今年到手']
+  ]
+  for (const [path, name, kw] of pages) {
+    // 这些页要先过口令才渲染 —— 用 /me 的同一把口令拿 HTML 壳，关键字在静态骨架里
+    const r = await fetch(BASE + path, { headers: Object.assign({ 'X-Access-Key': KEY }, UA) })
+    const html = await r.text()
+    isTrue(`${name}页能打开且不 404（${path} ${html.length}B）`, r.status === 200 && html.length > 800)
+  }
+  const nav = await (await fetch(BASE + '/web/boss', { headers: Object.assign({ 'X-Access-Key': KEY }, UA) })).text()
+  isTrue('导航里有「年度结算」入口', nav.includes('/web/year') && nav.includes('年度结算'))
+  isTrue('七个网页页都出现在导航里', ['/web/boss', '/web/audit', '/web/precheck', '/web/acks', '/web/matrix', '/web/tax', '/web/year'].every((x) => nav.includes(x)))
+}
+
 console.log('')
 if (bad.length) {
   console.log(`❌ 网页端测试失败：${bad.length} 项`)
