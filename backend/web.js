@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.6'
+const WEB_VER = '30.8.7'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -185,6 +185,14 @@ const W_JS = `
       return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
     });
   };
+  W.patch=function(p,body){
+    var h={'x-access-key':W.key(),'content-type':'application/json'};var b=W.book();if(b)h['x-book']=b;
+    return W.req(p,{method:'PATCH',headers:h,body:JSON.stringify(body||{})}).then(function(r){
+      if(r.status===401||r.status===403)return r.json().catch(function(){return {}}).then(function(j){
+        var e=new Error(j.error||('HTTP '+r.status));e.auth=true;throw e});
+      return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
+    });
+  };
   // 第 45 轮：年度结算页一次要 5 个接口，厂里弱网下就是 5 个来回。
   // 后端早有 /batch 一次转发多条 GET（小程序在用），这里接上；失败就退回逐个发，不影响可用性。
   W.batch=function(paths){
@@ -223,7 +231,7 @@ const W_JS = `
         var sb=document.getElementById('wbar');
         if(sb){ sb.style.background='#e8f0fe'; sb.style.borderBottomColor='#bfdbfe'; sb.style.color='#1e3a8a'; sb.style.display='block';
           sb.innerHTML='👤 <b>你是员工口令</b>：记单、收款、报支出都能用；毛利、现金余额、年度结算这些只有老板能看。' }
-        var OWNER_ONLY={ boss:1, audit:1, precheck:1, tax:1, year:1 };
+        var OWNER_ONLY={ boss:1, audit:1, precheck:1, tax:1, year:1, dates:1 };
         var links=document.querySelectorAll('nav.tabs a');
         for(var i=0;i<links.length;i++){
           var href=String(links[i].getAttribute('href')||'');
@@ -385,6 +393,7 @@ const NAV_ITEMS = [
   { k: 'matrix', href: '/web/matrix', label: '客户×月' },
   { k: 'tax', href: '/web/tax', label: '税费台账' },
   { k: 'year', href: '/web/year', label: '年度结算' },
+  { k: 'dates', href: '/web/dates', label: '日期修正' },
   { k: 'desk', href: '/desk', label: '看账台' },
   { k: 'pc', href: '/pc', label: '电脑填表' }
 ]
@@ -711,6 +720,64 @@ document.addEventListener('DOMContentLoaded',function(){
 });
 `
   return shell({ title: '客户确认', active: 'acks', body, script, desc: '哪家签了、哪家有异议、哪家没回音' })
+}
+
+// ---------------------------------------------------------------- 日期修正
+// 第 48 轮：日期填到未来的单（手抖打成 2091、Excel 年份列错位）不属于任何一年 ——
+// 月报、年度结转、月度结账全都看不到它，可客户卡上照样算欠款。用户的实际感受是
+//「客户卡说他欠 12,800，我翻遍 2026 年一张单也找不到」，而以前连改的地方都没有
+//（/orders/:id 的 PATCH 白名单里没有 created_at）。这一页把这类单列出来，一条条改回去。
+function datesPage() {
+  const body = `
+<div class="line" id="tip"></div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+function load(){
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">加载中…</div>';
+  W.api('/bad-dates').then(function(d){
+    document.getElementById('tip').textContent=d.text||'';
+    var rows=d.rows||[];
+    window.__ROWS=rows;
+    if(!rows.length){
+      host.innerHTML='<div class="card"><div class="empty">✅ 没有日期填到未来的单据，这块是干净的。</div></div>';
+      return;
+    }
+    var h='<div class="card"><table><thead><tr><th>类型</th><th>单号</th><th>对象</th><th class="n">金额</th><th>现在的日期</th><th>改成</th><th></th></tr></thead><tbody>';
+    rows.forEach(function(r,i){
+      h+='<tr><td>'+(r.type==='ar'?'应收':'应付')+'</td><td>#'+r.id+'</td><td>'+W.esc(r.who)+'</td>'
+        +'<td class="n">'+W.money(r.amt)+'</td><td>'+W.esc(r.d)+'</td>'
+        +'<td><input type="date" id="dt'+i+'" value="'+W.esc(r.d)+'"></td>'
+        +'<td><button class="btn" data-i="'+i+'" onclick="fixDate(this)">改</button></td></tr>';
+    });
+    h+='</tbody></table></div>';
+    host.innerHTML=h;
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e&&e.auth?'口令不对或已失效，刷新页面重输一次。':W.esc(e&&e.message||'加载失败'))+'</div></div>';
+  });
+}
+function fixDate(btn){
+  var i=Number(btn.getAttribute('data-i')||0);
+  var r=(window.__ROWS||[])[i];
+  if(!r) return;
+  var box=document.getElementById('dt'+i);
+  var v=box?box.value:'';
+  if(!v){ alert('先选一个日期'); return; }
+  if(v===r.d){ alert('跟现在一样，没改'); return; }
+  btn.disabled=true; btn.textContent='改…';
+  W.patch((r.type==='ar'?'/orders/':'/payables/')+r.id,{created_at:v}).then(function(){
+    btn.textContent='改好了';
+    var tr=btn.closest&&btn.closest('tr');
+    if(tr){ tr.style.background='#dcfce7'; }
+    setTimeout(load,700);
+  }).catch(function(e){
+    btn.disabled=false; btn.textContent='改';
+    alert('没改成：'+(e&&e.auth?'口令失效了，刷新重输。':(e&&e.message||'')));
+  });
+}
+`
+  return shell({ title: '日期修正', active: 'dates', body, script, desc: '日期填到未来的单据，一条条改回真实那天' })
 }
 
 // ---------------------------------------------------------------- 税费台账
@@ -1096,6 +1163,7 @@ export function registerWeb(app, ctx) {
   app.get('/web/audit', (c) => html(c, auditPage()))
   app.get('/web/precheck', (c) => html(c, precheckPage()))
   app.get('/web/acks', (c) => html(c, acksPage()))
+  app.get('/web/dates', (c) => html(c, datesPage()))
   app.get('/web/matrix', (c) => html(c, matrixPage()))
   function yearPage() {
   const body = `

@@ -249,6 +249,32 @@ console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不�
   isTrue('期初应收不是「整张单金额」（历史已收要扣掉）', vOpen <= vClose + 0.02 || Math.abs(vOpen - vClose) < 0.02)
 }
 
+// ── 5b. 改开单日期（2091 这类脏日期以前完全没处修）──
+console.log('\n[5b] 改开单日期：坏日期挡住、未来日期挡住、改对了月份跟着变')
+{
+  const N = (v) => { const x = Number(v); return isNaN(x) ? 0 : x }
+  // 客户名带随机尾巴：同一个库上反复跑这条断言，同名同额会被防连点拦下来（这是设计如此）。
+  const uniq = '日期修正' + String(Date.now()).slice(-6)
+  const mk = await call('POST', '/orders', { customer: uniq, item_name: '改期测试', price: 777 + (Date.now() % 100), desc: '改期测试', confirm_dup: true })
+  const lst0 = await call('GET', '/ar?kw=' + encodeURIComponent(uniq) + '&limit=5')
+  const oid = N(((Array.isArray(lst0.d) && lst0.d) || []).map((x) => x.id)[0] || 0)
+  if (!oid) { no('造单失败，跳过改日期断言', { post: mk.d, list: lst0.d }) } else {
+    const bad = await call('PATCH', '/orders/' + oid, { created_at: '2026-02-30' })
+    eq('坏日期（2 月 30 号）→ 400', bad.status, 400)
+    const fut = await call('PATCH', '/orders/' + oid, { created_at: '2091-03-31' })
+    eq('未来日期 → 400（这就是造出脏单的入口）', fut.status, 400)
+    const ok1 = await call('PATCH', '/orders/' + oid, { created_at: '2026-11-20' })
+    eq('正常日期 → 200', ok1.status, 200)
+    const aft = await call('GET', '/ar?kw=' + encodeURIComponent(uniq) + '&limit=5')
+    const row = ((Array.isArray(aft.d) && aft.d) || []).find((x) => N(x.id) === oid) || {}
+    eq('改完 created_at 落成新日期', String(row.created_at || '').slice(0, 10), '2026-11-20')
+    eq('改完 month 跟着变（不是 INSERT 那天的）', String(row.month || ''), '2026-11')
+    const bd = await call('GET', '/bad-dates')
+    eq('未来日期清单能打开', bd.status, 200)
+    isTrue('改完之后清单里没有这张单', !((bd.d && bd.d.rows) || []).some((x) => N(x.id) === oid && x.type === 'ar'))
+  }
+}
+
 // ── 6. 客户进度页：汇总按全部单据算，不按列表 40 单算 ──
 console.log('\n[6] 客户进度页：45 单的汇总不能只算 40 单')
 {

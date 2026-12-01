@@ -19282,6 +19282,30 @@ const ANOM_PARTY_RATIO = 2      // 某客户接单额超过平均的 2 倍
 const ANOM_PARTY_MIN = 1000     // 且至少多出 1000 元
 const ANOM_NOCOST_MIN = 1000    // 没填成本的单合计过 1000 才提醒
 
+// 第 48 轮：日期填到未来的单据（手抖打成 2091、Excel 年份列错位）单独列出来，
+// 让用户能一条条改回去。它们不属于任何一年 —— 月报、年度结转、月度结账全看不到，
+// 但客户卡上照样算欠款，是「数对不上又找不到原因」的经典来源。
+app.get('/bad-dates', async (c) => {
+  const db = c.env.DB
+  const futYr = String(num(now().slice(0, 4)) + 1)
+  const rows = []
+  for (const [tbl, amt, who] of [['orders', 'price', 'customer'], ['payables', 'amount', 'supplier']]) {
+    try {
+      const r = await db.prepare(`SELECT id, ${who} AS who, ${amt} AS amt, substr(created_at,1,10) AS d,
+        substr(COALESCE(NULLIF(due_date,''),''),1,10) AS due
+        FROM ${tbl} WHERE substr(created_at,1,4) >= ? ORDER BY created_at ASC LIMIT 200`).bind(futYr).all()
+      for (const x of (r.results || [])) rows.push({ type: tbl === 'orders' ? 'ar' : 'ap', id: x.id, who: String(x.who || ''), amt: round2(num(x.amt)), d: String(x.d || ''), due: String(x.due || '') })
+    } catch (e) { noteFail(e, '未来日期清单·' + tbl) }
+  }
+  const total = round2(rows.reduce((x, r) => x + r.amt, 0))
+  return c.json({
+    ok: true, count: rows.length, total, rows,
+    text: rows.length
+      ? `有 ${rows.length} 张单的日期在 ${futYr} 年或更晚，合计 ${round2(total)} 元 —— 多半是把年份打错了（比如 2026 打成 2091）。这些单哪一年的报表、哪一年的结转都看不到，可客户卡上照样算他欠这笔钱。把日期改成真实的那天就行，金额、客户都不用动。`
+      : '没有日期填到未来的单据，这块是干净的。'
+  })
+})
+
 app.get('/anomaly', async (c) => {
   const db = c.env.DB
   const months = []
@@ -19311,6 +19335,28 @@ app.get('/anomaly', async (c) => {
   })
   const uncovered = (await db.prepare(`SELECT ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS t, COUNT(*) AS c FROM orders WHERE price-COALESCE(paid,0)-COALESCE(written_off,0) > 0 AND COALESCE(cost,0)=0`).first()) || {}
   if (num(uncovered.c) > 0 && num(uncovered.t) >= ANOM_NOCOST_MIN) list.push({ tone: 'warn', kind: 'nocost', party: '', text: '有 ' + num(uncovered.c) + ' 张单（合计 ' + round2(num(uncovered.t)) + ' 元）没填成本，毛利算不准 —— 补上成本才知道到底赚没赚。', cur: round2(num(uncovered.t)), avg: 0 })
+  // 第 48 轮：日期填到未来的单（手抖打成 2091、Excel 里年份列错位）永远不会被月份报表、
+  // 月度结账、年度结转看到 —— 它不属于任何一年。可客户卡（/party-capital）不管年份，
+  // 这笔欠款一直挂在客户名下。用户的实际感受是「客户卡说他欠 12,800，我翻遍 2026 年
+  // 一张单也找不到」，只能干瞪眼。所以放进数据体检里主动点名。
+  const futYr = String(num(now().slice(0, 4)) + 1)
+  const futRows = await (async () => {
+    const out = []
+    for (const [tbl, amt] of [['orders', 'price'], ['payables', 'amount']]) {
+      try {
+        const r = await db.prepare(`SELECT COUNT(*) AS c, ${SUM_MONEY(amt)} AS t,
+          MIN(substr(created_at,1,10)) AS a, MAX(substr(created_at,1,10)) AS b
+          FROM ${tbl} WHERE substr(created_at,1,4) >= ?`).bind(futYr).first()
+        if (r && num(r.c) > 0) out.push({ tbl, amt: round2(num(r.t)), cnt: num(r.c), a: String(r.a || '').slice(0, 10), b: String(r.b || '').slice(0, 10) })
+      } catch (e) { noteFail(e, '体检·未来日期·' + tbl) }
+    }
+    return out
+  })()
+  for (const f of (futRows || [])) {
+    list.push({ tone: 'bad', kind: 'future', party: '',
+      text: '有 ' + f.cnt + ' 张' + (f.tbl === 'orders' ? '应收' : '应付') + '单的日期在 ' + f.a + ' 至 ' + f.b + '（' + futYr + ' 年或更晚），合计 ' + round2(f.amt) + ' 元 —— 多半是把年份打错了。这些单哪一年的报表、哪一年的结转都看不到，可客户卡上照样算他欠这笔钱，赶紧把日期改回来。',
+      cur: round2(f.amt), avg: 0 })
+  }
   list.sort((a, b) => (a.tone === 'bad' ? -1 : 1) - (b.tone === 'bad' ? -1 : 1))
   return c.json({ ok: true, month: cur, list, count: list.length })
 })
@@ -21691,6 +21737,22 @@ app.patch('/orders/:id', async (c) => {
   const nd = due_date !== undefined ? (toIsoDate(due_date) || null) : (o.due_date || null)
   const op = operator !== undefined ? (String(operator).trim() || null) : (o.operator || null)
   const nc = cost !== undefined ? round2(num(cost)) : round2(num(o.cost))
+  // 第 48 轮：开单日期以前根本改不了 —— PATCH 白名单里没有 created_at。
+  // 可手抖打成 2091、Excel 年份列错位造出来的单，哪一年的报表和结转都看不到，
+  // 客户卡上却一直挂着这笔欠款，用户只能干瞪眼。所以放开改日期。
+  // 注意 month 是 INSERT 时触发器填的，UPDATE 不会跟着变，必须一起写。
+  let nCreated = o.created_at
+  let nMonth = o.month
+  if (body.created_at !== undefined && String(body.created_at).trim() !== '') {
+    const cd = (toIsoDate(body.created_at) || '').slice(0, 10)
+    if (!isIsoDay(cd)) return c.json({ error: '开单日期要写成 2026-03-31 这样（月和日两位）', code: 'bad_date' }, 400)
+    if (cd < '2000-01-01') return c.json({ error: '开单日期不能早于 2000 年', code: 'bad_date' }, 400)
+    if (cd > addDaysIso(todayIso(), 366)) return c.json({ error: '开单日期不能超过今天一年以后 —— 这是还没到的日子，多半是把年份打错了', code: 'bad_date' }, 400)
+    const nm = cd.slice(0, 7)
+    if (nm !== String(o.month || '') && await isMonthLocked(db, nm)) return c.json({ error: '改到 ' + nm + ' 不行，那个月已经结账锁定了' }, 403)
+    nCreated = cd + String(o.created_at || '').slice(10)
+    nMonth = nm
+  }
   const ncust = customer || o.customer
   const nitem = item_name || o.item_name
   const ndd = deliver_date !== undefined ? (toIsoDate(deliver_date) || null) : (o.deliver_date || null)
@@ -21712,10 +21774,11 @@ app.patch('/orders/:id', async (c) => {
   const ncat = body.ar_cat !== undefined ? (arCatOf(body.ar_cat) || String(body.ar_cat || '').trim()) : String(o.ar_cat || '')
   // 乐观锁落到 SQL 里：光在前面比一次 rev 不算（两个并发请求都能过前置检查 → 丢更新）。
   // 真正靠 WHERE 里的 rev 闸门，changes=0 说明刚被别人改过 → 409。
-  const updO = await db.prepare('UPDATE orders SET customer=?, item_name=?, price=?, due_date=?, operator=?, cost=?, deliver_date=?, tax_kind=?, tax_rate=?, tax_amt=?, ar_cat=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
-    .bind(ncust, nitem, p, nd, op, nc, ndd, ntkind, ntrate, ntamt, ncat || null, id, num(o.rev)).run()
+  const updO = await db.prepare('UPDATE orders SET customer=?, item_name=?, price=?, due_date=?, operator=?, cost=?, deliver_date=?, tax_kind=?, tax_rate=?, tax_amt=?, ar_cat=?, created_at=?, month=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
+    .bind(ncust, nitem, p, nd, op, nc, ndd, ntkind, ntrate, ntamt, ncat || null, nCreated, nMonth, id, num(o.rev)).run()
   if (!changesOf(updO)) return c.json({ error: '这张单刚被别人改过（或被收过款），请下拉刷新后再改', code: 'conflict' }, 409)
   const d = diffText([
+    ['开单日期', String(o.created_at || '').slice(0, 10), String(nCreated || '').slice(0, 10)],
     ['客户', o.customer, ncust], ['产品', o.item_name, nitem],
     ['金额', round2(num(o.price)), p], ['成本', round2(num(o.cost)), nc],
     ['经手人', o.operator, op], ['到期日', (o.due_date || '').slice(0, 10), (nd || '').slice(0, 10)],
@@ -21879,6 +21942,19 @@ app.patch('/payables/:id', async (c) => {
     return c.json({ error: `这笔已经付了 ${round2(num(p.paid))} 元${num(p.written_off) ? `、豁免 ${round2(num(p.written_off))} 元` : ''}，金额不能改成比 ${floor} 少` }, 400)
   }
   const nd = due_date !== undefined ? (toIsoDate(due_date) || null) : (p.due_date || null)
+  // 同应收单：开单日期放开改（2091 这类脏日期以前完全没处修），month 要一起写。
+  let nCreatedP = p.created_at
+  let nMonthP = p.month
+  if (apbody.created_at !== undefined && String(apbody.created_at).trim() !== '') {
+    const cd2 = (toIsoDate(apbody.created_at) || '').slice(0, 10)
+    if (!isIsoDay(cd2)) return c.json({ error: '开单日期要写成 2026-03-31 这样（月和日两位）', code: 'bad_date' }, 400)
+    if (cd2 < '2000-01-01') return c.json({ error: '开单日期不能早于 2000 年', code: 'bad_date' }, 400)
+    if (cd2 > addDaysIso(todayIso(), 366)) return c.json({ error: '开单日期不能超过今天一年以后 —— 这是还没到的日子，多半是把年份打错了', code: 'bad_date' }, 400)
+    const nm2 = cd2.slice(0, 7)
+    if (nm2 !== String(p.month || '') && await isMonthLocked(db, nm2)) return c.json({ error: '改到 ' + nm2 + ' 不行，那个月已经结账锁定了' }, 403)
+    nCreatedP = cd2 + String(p.created_at || '').slice(10)
+    nMonthP = nm2
+  }
   const nsup = supplier || p.supplier
   const nremark = remark !== undefined ? remark : p.remark
   const nop = operator !== undefined ? (String(operator).trim() || null) : (p.operator || null)
@@ -21895,10 +21971,11 @@ app.patch('/payables/:id', async (c) => {
     ? taxOf(aptk, aptr, apbody.tax_amt, a)
     : (apTouchedTax ? taxOf(aptk, aptr, 0, a)
       : (round2(num(p.tax_amt)) > 0 && a === round2(num(p.amount)) ? round2(num(p.tax_amt)) : taxOf(aptk, aptr, 0, a)))
-  const updP = await db.prepare('UPDATE payables SET supplier=?, amount=?, remark=?, due_date=?, operator=?, tax_kind=?, tax_rate=?, tax_amt=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
-    .bind(nsup, a, nremark, nd, nop, aptk, aptr, apta, id, num(p.rev)).run()
+  const updP = await db.prepare('UPDATE payables SET supplier=?, amount=?, remark=?, due_date=?, operator=?, tax_kind=?, tax_rate=?, tax_amt=?, created_at=?, month=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
+    .bind(nsup, a, nremark, nd, nop, aptk, aptr, apta, nCreatedP, nMonthP, id, num(p.rev)).run()
   if (!changesOf(updP)) return c.json({ error: '这笔刚被别人改过（或被付过款），请下拉刷新后再改', code: 'conflict' }, 409)
   const d = diffText([
+    ['开单日期', String(p.created_at || '').slice(0, 10), String(nCreatedP || '').slice(0, 10)],
     ['供应商', p.supplier, nsup], ['金额', round2(num(p.amount)), a],
     ['备注', p.remark, nremark], ['经手人', p.operator, nop],
     ['到期日', (p.due_date || '').slice(0, 10), (nd || '').slice(0, 10)],

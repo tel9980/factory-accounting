@@ -4387,7 +4387,10 @@ Page({
       { k: 'item_name', t: '产品', v: String(it.item_name || ''), num: false },
       { k: 'price', t: '金额', v: String(it.price || 0), num: true },
       { k: 'cost', t: '成本', v: String(it.cost || 0), num: true },
-      { k: 'ar_cat', t: '分类', v: String(it.ar_cat || ''), num: false, empty: true }
+      { k: 'ar_cat', t: '分类', v: String(it.ar_cat || ''), num: false, empty: true },
+      // 开单日期以前改不了：手抖打成 2091、Excel 年份列错位造出来的单，
+      // 哪一年的报表和结转都看不到，客户卡上却一直挂着这笔欠款。
+      { k: 'created_at', t: '开单日期', v: String(it.created_at || '').slice(0, 10), num: false }
     ]
     this._editFields(fields, API_BASE + '/orders/' + id, { rev: it.rev })
   },
@@ -4438,7 +4441,8 @@ Page({
     const fields = [
       { k: 'supplier', t: '供应商', v: String(it.supplier || ''), num: false },
       { k: 'amount', t: '金额', v: String(it.amount || 0), num: true },
-      { k: 'remark', t: '备注', v: String(it.remark || ''), num: false, empty: true }
+      { k: 'remark', t: '备注', v: String(it.remark || ''), num: false, empty: true },
+      { k: 'created_at', t: '开单日期', v: String(it.created_at || '').slice(0, 10), num: false }
     ]
     this._editFields(fields, API_BASE + '/payables/' + id, { rev: it.rev })
   },
