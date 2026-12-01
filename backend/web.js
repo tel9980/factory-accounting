@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.6.0'
+const WEB_VER = '30.6.5'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -1025,23 +1025,30 @@ export function registerWeb(app) {
   app.get('/web/matrix', (c) => html(c, matrixPage()))
   function yearPage() {
   const body = `
-<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap" id="yrBar">
   <label>看哪一年 <input type="number" id="yr" min="2020" max="2099" step="1" style="width:110px"></label>
   <button type="button" class="primary" id="yrGo">刷新</button>
   <span class="hint" id="yrSum"></span>
 </div>
-<div id="app"><div class="empty">算这一年…</div></div>
 `
   const script = `
-function PAGE_INIT(){ load() }
+function PAGE_INIT(){
+  var yi=document.getElementById('yr');
+  if(yi && !yi.value) yi.value=String(new Date().getFullYear());
+  var yg=document.getElementById('yrGo');
+  if(yg) yg.onclick=function(){ load() };
+  load()
+}
 function money(n){ return W.money(n) }
 function kpi(k,v,n,cls){
   return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+W.esc(String(v==null?'':v))+'</div><div class="n">'+W.esc(n||'')+'</div></div>'
 }
+var FLASH={close:'',open:''};
 function load(){
   var y=document.getElementById('yr').value||String(new Date().getFullYear());
   var host=document.getElementById('app');
   host.innerHTML='<div class="empty">算这一年…</div>';
+
   Promise.all([
     W.api('/year-summary?year='+encodeURIComponent(y)).catch(function(){return {}}),
     W.api('/year-book?year='+encodeURIComponent(y)).catch(function(){return {}}),
@@ -1092,9 +1099,11 @@ function load(){
     h+='<div class="line '+(C.can_close?'ok':'warn')+'">'+W.esc(C.text||'')+'</div>';
     var tl=C.todo_list||[];
     if(tl.length) h+='<div class="hint">还没结的月份：'+tl.map(function(x){return W.esc(x)}).join('、')+'</div>';
-    if(C.can_close) h+='<div class="rowbtns"><button type="button" class="primary" id="doClose">把这 '+tl.length+' 个月结掉</button></div>';
-    else h+='<div class="hint">有月份缺东西，先补完再封账。</div>';
-    h+='<div id="closeMsg" class="note"></div></div>';
+    h+='<div class="rowbtns">';
+    if(C.can_close) h+='<button type="button" class="primary" id="doClose">把这 '+tl.length+' 个月结掉</button>';
+    h+='<button type="button" id="yrp">打印年度总账</button></div>';
+    if(!C.can_close) h+='<div class="hint">有月份缺东西，先补完再封账。</div>';
+    h+='<div id="closeMsg" class="note">'+W.esc(FLASH.close)+'</div></div>';
 
     // ── 开新年度
     h+='<div class="card"><div class="hd"><h2>下一年开账</h2></div>';
@@ -1104,8 +1113,11 @@ function load(){
       h+='<div class="hint">账上差额：现金 '+money(dr.cash)+' · 应收 '+money(dr.ar)+' · 应付 '+money(dr.ap)+' · 净 '+money(dr.net)
         +'（这是「上年结转的数」和「今年实际账」的差，差太多说明有跨年的单据没对上）</div>';
     }
-    if(O.can_open) h+='<div class="rowbtns"><button type="button" class="primary" id="doOpen">把 '+W.esc(String(Number(y)+1))+' 年的期初结过来</button></div>';
-    h+='<div id="openMsg" class="note"></div></div>';
+    h+='<div class="rowbtns">';
+    if(O.can_open) h+='<button type="button" class="primary" id="doOpen">把 '+W.esc(String(Number(y)+1))+' 年的期初结过来</button>';
+    if(O.opened) h+='<button type="button" id="yop">打印开账凭证</button>';
+    h+='</div>';
+    h+='<div id="openMsg" class="note">'+W.esc(FLASH.open)+'</div></div>';
 
     // ── 客户榜
     var cs=(U.rows||[]).slice(0,10);
@@ -1122,18 +1134,34 @@ function load(){
       if(!confirm('封账会把 '+y+' 年这些月份全锁住，之后要改得先解锁。继续吗？')) return;
       bc.disabled=true; bc.textContent='正在结…';
       W.post('/year-close',{year:y,confirm:true}).then(function(d){
-        document.getElementById('closeMsg').textContent=(d&&d.text)||'结完了';
+        FLASH.close=(d&&d.text)||'结完了';
         load();
-      }).catch(function(e){ bc.disabled=false; bc.textContent='再试一次'; document.getElementById('closeMsg').textContent='没结成：'+W.errText(e) });
+      }).catch(function(e){ bc.disabled=false; bc.textContent='再试一次'; FLASH.close='没结成：'+W.errText(e); load() });
+    };
+    var yp=document.getElementById('yrp');
+    if(yp) yp.onclick=function(){
+      yp.disabled=true;
+      W.api('/year-print-link?year='+encodeURIComponent(y)).then(function(d){
+        yp.disabled=false;
+        if(d&&d.url) window.open(d.url,'_blank'); else alert('打不开：'+(d&&d.error)||'先把这个年封了');
+      }).catch(function(e){ yp.disabled=false; alert('打不开：'+W.errText(e)) });
+    };
+    var yop=document.getElementById('yop');
+    if(yop) yop.onclick=function(){
+      yop.disabled=true;
+      W.api('/year-open-print-link?year='+encodeURIComponent(y)).then(function(d){
+        yop.disabled=false;
+        if(d&&d.url) window.open(d.url,'_blank'); else alert('打不开：'+(d&&d.error)||'还没开账');
+      }).catch(function(e){ yop.disabled=false; alert('打不开：'+W.errText(e)) });
     };
     var bo=document.getElementById('doOpen');
     if(bo) bo.onclick=function(){
       if(!confirm('把上一年末的余额、应收、应付结成本年期初？')) return;
       bo.disabled=true; bo.textContent='正在结…';
       W.post('/year-open',{year:y,client_id:'yo-'+y+'-'+Date.now()}).then(function(d){
-        document.getElementById('openMsg').textContent=(d&&d.text)||'结过来了';
+        FLASH.open=(d&&d.text)||'结过来了';
         load();
-      }).catch(function(e){ bo.disabled=false; bo.textContent='再试一次'; document.getElementById('openMsg').textContent='没结成：'+W.errText(e) });
+      }).catch(function(e){ bo.disabled=false; bo.textContent='再试一次'; FLASH.open='没结成：'+W.errText(e); load() });
     };
   });
 }

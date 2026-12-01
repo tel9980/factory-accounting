@@ -22,3 +22,7 @@ data/
 
 # wrangler 的临时标识（每个开发者不一样，提交了会互相覆盖）
 .d1_id
+
+# 崩溃转储（chromium 崩了会在这里落几百 MB 的 core）
+core
+core.*
