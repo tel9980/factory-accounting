@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.4'
+const WEB_VER = '30.8.6'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -162,7 +162,16 @@ const W_JS = `
     return W.retry(function(){return W.req(p,{headers:h})}).then(function(r){
       if(r.status===401||r.status===403){
         return r.json().catch(function(){return {}}).then(function(j){
-          var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;e.staff=(j.code==='staff_denied');throw e});
+          // 第 47 轮：403 和 401 以前都标成 e.auth，于是员工打开老板屏、
+          // 接口回 403「员工看不到毛利」时，页面上写的是「口令不对或已失效」——
+          // 员工会以为自己的口令坏了，反复退出重输。403 是「你身份没问题，但这页不给你看」。
+          var staff=(j.code==='staff_denied')||(j.code==='demo_readonly');
+          var msg=j.error||('HTTP '+r.status);
+          if(staff) msg=(j.code==='demo_readonly')
+            ? '演示账套不能导出、不能备份。要导出请用自己的口令进来。'
+            : '这一页只有老板能看（毛利、现金余额、年度结算）。记单、收款、报支出请用「看账台」。';
+          var e=new Error(msg);
+          e.auth=(r.status===401);e.code=j.code;e.staff=staff;throw e});
       }
       if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+'：'+t.slice(0,160))});
       return r.json();
@@ -194,11 +203,12 @@ const W_JS = `
     if(!host)return;
     // 第 34 轮真机：以前口令已经存在就直接 return，于是「演示条」「导出禁用」只有输口令那一页生效，
     // 换到别的页就全丢了。现在两条路都去问一次 /me（很轻，一次请求），把身份补上。
-    function mark(me){
+    function mark(me,books){
       W.role=(me&&me.role)||'';
       // 账套下拉只有老板能拿（/books-all 对员工/演示是 403）。在这里一次决定，
       // 别让每个页面自己调 W.books —— 少一次请求，也不会在控制台留一条红色 403。
-      if(W.role==='owner') W.books(document.getElementById('wbk'));
+      if(W.role==='owner') W.books(document.getElementById('wbk'), books);
+      // （books 是合批带回来的 /books-all，拿不到就让 W.books 自己再问一次）
       else { var bs=document.getElementById('wbk'); if(bs) bs.style.display='none' }
       if(W.role==='demo'){
         var b=document.getElementById('wexp');
@@ -230,10 +240,11 @@ const W_JS = `
       // 第 46 轮：以前是「等 /me 回来 → 再 onok → 页面才开始拉数据」，
       // 弱网下一趟往返 400ms 全白等。身份只影响导航显隐和演示条，
       // 不影响页面数据，所以两边同时发。
-      fetch('/me',{headers:{'x-access-key':W.key()}}).then(function(r){
-        if(!r.ok)return {};
-        return r.json().catch(function(){return {}});
-      }).then(mark).catch(function(){});
+      // 第 47 轮：/me 和 /books-all 合成一次 /batch（弱网下一趟往返），
+      // 但仍然不让它挡着页面拉数据 —— 身份只影响导航和账套下拉。
+      W.batch(['/me','/books-all']).then(function(rs){
+        mark((rs&&rs[0])||{}, (rs&&rs[1])||null);
+      }).catch(function(){});
       onok&&onok();
       return;
     }
@@ -264,12 +275,13 @@ const W_JS = `
     k.onkeydown=function(e){if(e.key==='Enter')go()};
   };
   // 账套切换：只有老板能拿到列表，员工/老板视角口令会 403，静默隐藏
-  W.books=function(sel){
+  // pre：已经拿到的 /books-all 结果（第 47 轮起由 W.gate 的合批顺带带回来，省一趟往返）
+  W.books=function(sel,pre){
     if(!sel)return;
     // 没口令就别问：第一次进页面时口令还没输，这时候打 /books-all 只会换回一个 401，
     // 控制台里多一条红字，看着像坏了。chars 同上，非老板也不问（/books-all 对他们 403）。
     if(!W.key()){sel.style.display='none';return}
-    W.api('/books-all').then(function(j){
+    function draw(j){
       var list=(j&&j.books)||[];if(list.length<2){sel.style.display='none';return}
       var cur=W.book()||String(j.current||list[0].id);
       sel.innerHTML=list.map(function(b){
@@ -277,7 +289,9 @@ const W_JS = `
           W.esc(b.name||('第'+b.id+'本账'))+'</option>'}).join('');
       sel.style.display='';
       sel.onchange=function(){W.setBook(sel.value);location.reload()};
-    }).catch(function(){sel.style.display='none'});
+    }
+    if(pre&&Array.isArray(pre.books)){ draw(pre); return }
+    W.api('/books-all').then(draw).catch(function(){sel.style.display='none'});
   };
   // 导出 Excel：接口回 {ok,name,b64}
   W.exportXlsx=function(){
