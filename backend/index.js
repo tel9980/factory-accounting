@@ -10866,10 +10866,16 @@ app.get('/export-xlsx', async (c) => {
 
   let inSum = 0
   let outSum = 0
+  // 第 40 轮：导出的「本月收/付」以前把所有 cash=1 的流水都算进去，**包括内部转账**。
+  // 于是同一本账：首页说「本月收 34,220」，导出的 Excel 说「本月收 39,720」，
+  // 差的正好是一笔「从银行卡转现金」的 5,500 —— 老板拿 Excel 去对账会以为系统算错。
+  // 转账是自己口袋换口袋，不是真收真付，按老板口径不算（首页 /kpi 也不算）。
+  let trSum = 0
   for (const r of ledger) {
     if (!num(r.cash)) continue
-    if (r.direction === 'in') inSum += num(r.amount)
-    else outSum += num(r.amount)
+    const isTr = String(r.ref_type || '') === 'transfer'
+    if (isTr) trSum += num(r.amount)
+    if (r.direction === 'in') { if (!isTr) inSum += num(r.amount) } else { if (!isTr) outSum += num(r.amount) }
   }
   const arOpen = orders.reduce((a, r) => a + Math.max(0, num(r.price) - num(r.paid) - num(r.written_off)), 0)
   const apOpen = payables.reduce((a, r) => a + Math.max(0, num(r.amount) - num(r.paid) - num(r.written_off)), 0)
@@ -10880,24 +10886,26 @@ app.get('/export-xlsx', async (c) => {
     { name: '总览', rows: [
       ['项目', '金额/数量'],
       ['账期', useRange ? (from + ' ~ ' + to) : month],
-      ['本月收（现金）', round2(inSum)],
-      ['本月付（现金）', round2(outSum)],
-      ['本月结余', round2(inSum - outSum)],
+      ['本月收（真收到的钱）', round2(inSum)],
+      ['本月付（真付出去的钱）', round2(outSum)],
+      ['本月到手（收 − 付）', round2(inSum - outSum)],
+      ['其中：账户之间互转', round2(trSum / 2)],
+      ['（互转是自己口袋换口袋，收付各记一笔、相抵，不计进上面的到手）', ''],
       ['本月新接单', round2(orders.reduce((a, r) => a + num(r.price), 0))],
       ['本月新赊购', round2(payables.reduce((a, r) => a + num(r.amount), 0))],
-      ['这些单还没收', round2(arOpen)],
-      ['这些单还没付', round2(apOpen)],
+      ['本月开的单里还没收（不是全账）', round2(arOpen)],
+      ['本月赊购的单里还没付（不是全账）', round2(apOpen)],
       ['手头现金合计', round2((accs || []).reduce((a, x) => a + num(x.balance), 0))],
       ['导出时间', now()]
     ] },
     { name: '应收', rows: [['单号', '客户', '产品', '金额', '已收', '已核销', '未收', '状态', '约定收款日', '经手人', '开单日']].concat(
-      orders.map((r) => [r.id, r.customer, r.item_name, round2(num(r.price)), round2(num(r.paid)), round2(num(r.written_off)), round2(num(r.price) - num(r.paid) - num(r.written_off)), num(r.price) - num(r.paid) - num(r.written_off) <= 0 ? '已结清' : '未结清', (r.due_date || '').slice(0, 10), r.operator || '', (r.created_at || '').slice(0, 10)])
+      orders.map((r) => [r.id, r.customer, r.item_name, round2(num(r.price)), round2(num(r.paid)), round2(num(r.written_off)), round2(num(r.price) - num(r.paid) - num(r.written_off)), num(r.price) - num(r.paid) - num(r.written_off) <= 0.005 ? '已结清' : '未结清', (r.due_date || '').slice(0, 10), r.operator || '', (r.created_at || '').slice(0, 10)])
     ) },
     { name: '应付', rows: [['单号', '供应商', '金额', '已付', '已核销', '未付', '状态', '约定付款日', '备注', '经手人', '开单日']].concat(
-      payables.map((r) => [r.id, r.supplier, round2(num(r.amount)), round2(num(r.paid)), round2(num(r.written_off)), round2(num(r.amount) - num(r.paid) - num(r.written_off)), num(r.amount) - num(r.paid) - num(r.written_off) <= 0 ? '已结清' : '未结清', (r.due_date || '').slice(0, 10), r.remark || '', r.operator || '', (r.created_at || '').slice(0, 10)])
+      payables.map((r) => [r.id, r.supplier, round2(num(r.amount)), round2(num(r.paid)), round2(num(r.written_off)), round2(num(r.amount) - num(r.paid) - num(r.written_off)), num(r.amount) - num(r.paid) - num(r.written_off) <= 0.005 ? '已结清' : '未结清', (r.due_date || '').slice(0, 10), r.remark || '', r.operator || '', (r.created_at || '').slice(0, 10)])
     ) },
     { name: '收付流水', rows: [['日期', '收/付', '金额', '分类', '备注', '账户', '是否动现金', '单据类型']].concat(
-      ledger.map((r) => [(r.created_at || '').slice(0, 10), r.direction === 'in' ? '收' : '付', round2(num(r.amount)), r.category || '', r.remark || '', accName[r.account_id] || '', num(r.cash) ? '是' : '否（抵扣/转账）', r.ref_type || ''])
+      ledger.map((r) => [(r.created_at || '').slice(0, 10), r.direction === 'in' ? '收' : '付', round2(num(r.amount)), r.category || '', r.remark || '', accName[r.account_id] || '', !num(r.cash) ? '否（抵扣/不动钱）' : (String(r.ref_type || '') === 'transfer' ? '过户（自己账户互转）' : '是'), r.ref_type || ''])
     ) },
     { name: '借支', rows: [['员工', '借出', '已报销', '已退回', '还欠着', '备注', '日期']].concat(
       loans.map((r) => [r.staff, round2(num(r.amount)), round2(num(r.used)), round2(num(r.returned)), round2(num(r.amount) - num(r.used) - num(r.returned)), r.remark || '', (r.created_at || '').slice(0, 10)])
