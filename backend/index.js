@@ -7511,9 +7511,16 @@ app.get('/boss-board', async (c) => {
       no_due: noDue,
       no_due_t: bossFm(noDue),
       no_due_count: noDueN,
+      // 第 52 轮：第一格把「已逾期」全压进来，数字会大得离谱（模拟数据：现金 1,480 万，
+      // 第一格要收 5.5 亿）—— 那时说「都不缺钱，届时还有 5.68 亿」就是骗人。
+      // 超过现金两倍就明说这是上限，不是预期。
+      collect_heavy: !!(bal > 0 && fwd[0] && fwd[0].collect > bal * 2),
       line: (shorts.length
         ? `按已开单的到期日粗算，${shorts[0].month} 会短 ¥${bossFm(-shorts[0].cash)}${shorts.length > 1 ? '（共 ' + shorts.length + ' 个月要垫钱）' : ''}；最紧的是 ${worst.month}，届时约 ¥${worst.cash_t}。`
         : `按已开单的到期日粗算，本月到往后三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`)
+        + (bal > 0 && fwd[0] && fwd[0].collect > bal * 2
+          ? `⚠ 第一格那 ¥${fwd[0].collect_t} 是把已经逾期的全按这个月能收回来算的 —— 实际收不到这么多，当上限看。`
+          : '')
         + (noDue > 0 ? `另有 ${noDueN} 笔共 ¥${bossFm(noDue)} 没填到期日，没算进这三个月 —— 补上到期日这一屏才准。` : '')
     }
     return c.json({
@@ -12601,6 +12608,14 @@ app.get('/month-audit', async (c) => {
   const frac = curIsThisMonth ? Math.max(0.03, Math.min(1, domNow / dimNow)) : 1
   const paceNote = curIsThisMonth && frac < 0.99 ? `（${month} 才过 ${domNow} 天，按进度折算）` : ''
 
+  // 第 52 轮：月初（1~3 号）别把「本月还没开单」当漏录。
+  // 实测 2 万单的库：12 月 1 号打开月体检，251 家客户里 191 家被报「这月一张单都没有」，
+  // 手机上 5 万像素长 —— 可 1 号本来就没人开单，全是假警报，真该看的那几条被埋了。
+  // 月初这几天的「还没开单」合成一行提示，月中以后照旧逐家报。
+  const earlyQuiet = []
+  const EARLY_DAYS = 3
+  const earlyMode = curIsThisMonth && domNow <= EARLY_DAYS
+
   // ①②③ 逐家过一遍
   Object.keys(map).forEach((p) => {
     const cur = amtOf(p, month)
@@ -12613,6 +12628,7 @@ app.get('/month-audit', async (c) => {
     // 但「一张单都没有」是另一回事 —— 不管月初月尾，有历史就在做的一家人间蒸发，
     // 就是漏录了，不能也不受「本月才过几天」的进度折算影响（那个折算只用在下面的「骤降」）。
     if (cur <= 0 && lastHas > 0) {
+      if (earlyMode) { earlyQuiet.push(round2(lastHas)); return }
       items.push({
         tone: 'bad', kind: 'missing', party: p, cur: 0, prev: round2(lastHas),
         text: `${p} 前几个月一直在做（最近一次 ${moneyText(lastHas)}），${month} 一张单都没有 —— 是这月没做，还是录漏了？`
@@ -12669,18 +12685,31 @@ app.get('/month-audit', async (c) => {
     })
   }
 
+  // 月初那一行汇总（不进「要立刻看」，放「正常」档里）
+  if (earlyQuiet.length) {
+    const q = round2(earlyQuiet.reduce((a, x) => a + x, 0))
+    items.push({
+      tone: 'ok', kind: 'early', party: '', cur: 0, prev: q,
+      text: `今天 ${domNow} 号，${month} 才开头：${earlyQuiet.length} 家上个月还在做（合计 ${moneyText(q)}）这个月还没开单，正常，等月中再看。`
+    })
+  }
+
   // 要立刻看的排前面，同类按金额大的排前面
   const order = { missing: 0, dupe: 1, drop: 2, zero: 3, overdue: 4 }
   items.sort((a, b) => (a.tone === b.tone ? (order[a.kind] - order[b.kind]) || (b.prev - a.prev) : (a.tone === 'bad' ? -1 : 1)))
   items.forEach((it) => { it.k = it.kind + '|' + it.party })
 
   const bad = items.filter((x) => x.tone === 'bad').length
-  const warn = items.length - bad
+  // 第 52 轮：'ok' 档（比如月初那条汇总）不该算进「留意」，否则月初会显示「1 条留意」，
+  // 老板点进去发现是「今天 1 号，正常」—— 白白吓一次。
+  const okN = items.filter((x) => x.tone === 'ok').length
+  const warn = items.length - bad - okN
   const checked = Object.keys(map).length
-  const summary = items.length === 0
-    ? `${month} 体检：${checked} 家${cols.unit}过了一遍，五条规则都没发现问题 —— 该有的单都有，没有 0 元单、没有重复单。`
-    : `${month} 体检：${checked} 家${cols.unit}里，${bad} 条要立刻看，${warn} 条留意。`
-  return c.json({ ok: true, month, type: cols.isAr ? 'ar' : 'ap', prev_months: prev, checked, counts: { bad, warn, total: items.length }, summary, items })
+  const quiet = okN ? `，另有 ${okN} 条正常提示` : ''
+  const summary = bad + warn === 0
+    ? `${month} 体检：${checked} 家${cols.unit}过了一遍，五条规则都没发现问题 —— 该有的单都有，没有 0 元单、没有重复单${quiet}。`
+    : `${month} 体检：${checked} 家${cols.unit}里，${bad} 条要立刻看，${warn} 条留意${quiet}。`
+  return c.json({ ok: true, month, type: cols.isAr ? 'ar' : 'ap', prev_months: prev, checked, counts: { bad, warn, ok: okN, total: items.length }, summary, items })
 })
 
 // 客户×月矩阵：70 家 × 12 个月，一眼看出哪个格子是空的
@@ -19520,12 +19549,18 @@ async function yearBook(db, y) {
       (SELECT ${SUM_MONEY("CASE WHEN direction='in' THEN amount ELSE -amount END")} FROM ledger WHERE cash=1 AND substr(created_at,1,10)<=?) AS upto_flow
       FROM accounts`).bind(y0, y1).first(),
     // 年底应收 / 应付（按「截至年底收付了多少」算，不能用现在的 paid）
-    db.prepare(`SELECT ${SUM_MONEY('CASE WHEN t.price - COALESCE(p.s,0) - COALESCE(w.s,0) > 0 THEN t.price - COALESCE(p.s,0) - COALESCE(w.s,0) ELSE 0 END')} AS v, COUNT(*) AS c
+    // 第 52 轮：老账本（Excel 导入、早期版本导出的包、直接写库的模拟数据）里，
+    // 流水常常没有 ref_id，一笔收款只知道「收到钱了」，不知道收的是哪张单。
+    // 这种数据上如果只认流水，每张单都算「一分没收到」，年底应收会变成「全年开单总额」
+    // （实测 20,262 单的库：8.02 亿 vs 实际 5.55 亿，虚高 2.47 亿），
+    // 而年度结转又拿这个数当期初应收，次年期初和「家底」一起虚高。
+    // 所以：有流水就按流水（能精确切到 12-31 那一刻），没有流水就退回单据上的 paid。
+    db.prepare(`SELECT ${SUM_MONEY(`CASE WHEN t.price - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) > 0 THEN t.price - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) ELSE 0 END`)} AS v, COUNT(*) AS c
       FROM orders t
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM ledger WHERE ref_type='order' AND direction='in' AND substr(created_at,1,10)<=? GROUP BY ref_id) p ON p.ref_id=t.id
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM writeoffs WHERE ref_type='order' AND substr(created_at,1,10)<=? GROUP BY ref_id) w ON w.ref_id=t.id
       WHERE substr(t.created_at,1,10)<=?`).bind(y1, y1, y1).first(),
-    db.prepare(`SELECT ${SUM_MONEY('CASE WHEN t.amount - COALESCE(p.s,0) - COALESCE(w.s,0) > 0 THEN t.amount - COALESCE(p.s,0) - COALESCE(w.s,0) ELSE 0 END')} AS v, COUNT(*) AS c
+    db.prepare(`SELECT ${SUM_MONEY(`CASE WHEN t.amount - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) > 0 THEN t.amount - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) ELSE 0 END`)} AS v, COUNT(*) AS c
       FROM payables t
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM ledger WHERE ref_type='payable' AND direction='out' AND substr(created_at,1,10)<=? GROUP BY ref_id) p ON p.ref_id=t.id
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM writeoffs WHERE ref_type='payable' AND substr(created_at,1,10)<=? GROUP BY ref_id) w ON w.ref_id=t.id
@@ -24172,7 +24207,11 @@ app.get('/kpi', async (c) => {
   const avg_days = round2(num(paidAgg.avg_days))
   const cntD = num(paidAgg.n)
   const in3 = num(agg.in3)
-  const ar = round2(Math.max(num(agg.ar_end_a) - num(agg.ar_end_b), 0))
+  // 第 52 轮：应收口径统一。以前这里是「开单总额 − 挂在单上的流水」，而 /ar-summary、
+  // /boss-board、净家底都用「单据上的 paid」。数据规整时两者一样，但老账本流水没有 ref_id 时
+  // 这条会算成「全年开单总额」（实测 7.8 亿 vs 实际 5.55 亿），同一个接口里 ar_end 和 net_worth
+  // 各说各话。现在一律用 paid 口径，和别处对齐；ar_end_a/ar_end_b 留着不用，是历史包袱。
+  const ar = round2(Math.max(arOpen, 0))
   const turnDays = in3 > 0 ? round2((ar / (in3 / 3)) * 30) : 0
   const out3 = num(agg.out3)
   const cushion = out3 > 0 ? round2(cashNow / (out3 / 3)) : 0

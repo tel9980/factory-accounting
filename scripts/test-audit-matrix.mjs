@@ -90,13 +90,22 @@ const kinds = items.map((x) => x.kind)
 const at = (kind, party) => items.find((x) => x.kind === kind && x.party === party)
 eq('月份回显', au.d && au.d.month, MONTH)
 eq('前三个月回显', JSON.stringify(au.d && au.d.prev_months), JSON.stringify([P3, P2, P1]))
-yes('抓到「漏录」', kinds.includes('missing'))
-yes('漏录点的是乙', !!at('missing', B), items.filter((x) => x.kind === 'missing'))
-yes('漏录语气包含「一张单都没有」', !!at('missing', B) && /一张单都没有/.test(at('missing', B).text))
+// 第 52 轮：月初 1~3 号，/month-audit 把「本月还没开单」合成一条提示（实测 2 万单的库上
+// 12 月 1 号会报 191 家「一张单都没有」，手机上 5 万像素，全是假警报）。
+// 所以这几天「漏录」不再逐家报，改验那条汇总。
+const DOM = new Date().getDate()
+if (DOM <= 3) {
+  console.log('  ⏭ 跳过「漏录」两条：今天 ' + MONTH + '-' + DOM + '，月初 3 天内不逐家报「这月还没开单」（这是设计）')
+  yes('月初给一条汇总提示', !!at('early', ''), items.filter((x) => x.kind === 'early'))
+  yes('汇总提示不算「留意」', (au.d && au.d.counts && au.d.counts.ok) >= 1)
+} else {
+  yes('抓到「漏录」', kinds.includes('missing'))
+  yes('漏录点的是乙', !!at('missing', B), items.filter((x) => x.kind === 'missing'))
+  yes('漏录语气包含「一张单都没有」', !!at('missing', B) && /一张单都没有/.test(at('missing', B).text))
+}
 // 第 38 轮：产品上改成了「月初不判骤降」—— 本月才过 1 天就说人家少了一半是瞎猜，
 // /month-audit 现在按进度折算（fraction = 已过天数/本月天数，最少 0.03）。
 // 所以每月 1–4 号这组断言没法成立，跟本地 shim 那几条一样跳过并打印原因。
-const DOM = new Date().getDate()
 if (DOM >= 5) {
   yes('抓到「骤降」', !!at('drop', C))
   yes('骤降带上前三个月均值', !!at('drop', C) && at('drop', C).prev > 0)
@@ -111,9 +120,11 @@ if (dataArg) yes('抓到「0 元单」', !!at('zero', D))
 const textAll = items.map((x) => x.text).join(' ')
 yes('正常客户甲没被点名', !textAll.includes(A), textAll.slice(0, 200))
 yes('新客户庚没被点名', !textAll.includes(G))
-yes('要立刻看的排在最前', items.length === 0 || items[0].tone === 'bad')
+// 月初 1~3 号没有 bad 项（「本月还没开单」合成了一条 ok 提示），那时验「bad 在前」没意义
+yes('要立刻看的排在最前', items.length === 0 || DOM <= 3 || items[0].tone === 'bad')
 yes('条数统计与清单一致', au.d.counts.total === items.length)
-yes('bad + warn = total', au.d.counts.bad + au.d.counts.warn === au.d.counts.total)
+// 第 52 轮：counts 多了一档 ok（月初那条汇总提示不算「留意」），三档相加才等于 total
+yes('bad + warn + ok = total', au.d.counts.bad + au.d.counts.warn + (au.d.counts.ok || 0) === au.d.counts.total)
 yes('summary 里带月份', new RegExp(MONTH).test(au.d.summary || ''))
 
 console.log('\n=== ② 客户×月矩阵 /party-month-matrix ===')

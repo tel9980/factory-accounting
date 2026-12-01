@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.9'
+const WEB_VER = '30.8.14'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -130,7 +130,14 @@ const W_JS = `
   };
   W.num=numOf;
   // 「比上月多/少 ¥x」这一句，主数字变动时一起用，避免卡片里句子各写一份
-  W.fxUpDown=function(t){t=t||{};return '；比上月'+(t.up?'多':'少')+' ¥'+(W.money0(t.delta)||'0')};
+  // 第 52 轮：月初打开老板屏，本月才过 1 天，「比上月少 ¥1,345,638」是必然的 ——
+  // 老板看到会以为出事了。当月且不到 8 号时补一句「本月才过 N 天」，别跟整月比。
+  W.dom=function(){ var t=String((typeof window!=='undefined'&&window.__SRV_TODAY)||''); var n=Number(t.slice(8,10)); return n>0?n:0 };
+  W.fxUpDown=function(t){t=t||{};
+    var s='；比上月'+(t.up?'多':'少')+' ¥'+(W.money0(t.delta)||'0');
+    var dm=W.dom();
+    if(t.month&&String(t.month)===W.month()&&dm>=1&&dm<=7) s+='（本月才过 '+dm+' 天，别跟整月比）';
+    return s};
   W.money=function(n){var v=numOf(n);if(!isFinite(v))return '—';
     return v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})};
   W.money0=function(n){var v=numOf(n);if(!isFinite(v))return '—';
@@ -470,7 +477,7 @@ function load(){
     // 第 33 轮：这张卡的三个数必须同一个口径。以前副标题拿「这个月开了多少单」
     // 和「付出去多少」去凑「到手多少」（收付实现制），20,200 − 4,400 根本不等 2,400。
     // 现在副标题用 cash_in / cash_out，和主数字 profit 是同一个口径（都来自 plOf 的现金口径）。
-    h+=kpi('这个月到手',t.profit,'收 '+W.money0(t.cash_in)+' − 付 '+W.money0(t.cash_out)+W.fxUpDown(t),W.num(t.profit)>=0?'ok':'bad');
+    h+=kpi('这个月到手',t.profit,'收 '+W.money0(t.cash_in)+' − 付 '+W.money0(t.cash_out)+W.fxUpDown({up:t.up,delta:t.delta,month:m}),W.num(t.profit)>=0?'ok':'bad');
     // 毛利率也分两种：卡上这个跟「到手」同口径；开单口径的放在小字里说清楚，免得被当成同一个数。
     h+=kpi('现金毛利率',W.num(t.margin_cash).toFixed(2)+'%','按开单额算另为 '+W.num(t.margin).toFixed(2)+'%',W.num(t.margin_cash)>=30?'ok':'warn',true);
     h+=kpi('账上现金',t.cash,'按近三个月花法能撑 '+(t.months_left||0)+' 个月',W.num(t.months_left)>=3?'ok':'bad');
@@ -481,6 +488,8 @@ function load(){
     var ms=(v.months||[]);
     if(ms.length){
       h+='<div class="card"><h2>本月到往后三个月，钱够不够 <span class="sub">按已开单的到期日粗算（本月含已逾期）</span></h2>';
+      // 五列钱在手机上放不下（390px 实测表头被截掉），给一句「左右滑」的提示，
+      // 不然老板以为「净」那列就是全部。
       h+='<div class="scroll" style="max-height:none"><table class="t"><thead><tr><th>月份</th><th class="num">要收</th><th class="num">要付</th><th class="num">净</th><th class="num">月底现金</th></tr></thead><tbody>';
       ms.forEach(function(x){
         h+='<tr><td>'+W.esc(x.month)+'</td><td class="num">'+W.money(x.collect)+'</td><td class="num">'+W.money(x.pay)+
@@ -488,6 +497,7 @@ function load(){
           '</td><td class="num">'+W.money(x.cash)+'</td></tr>';
       });
       h+='</tbody></table></div>';
+      h+='<p class="note">表宽了，手机上左右滑一下能看全五列。</p>';
       if(v.no_due)h+='<p class="note">另有 '+(v.no_due_count||0)+' 笔共 '+W.money(v.no_due)+' 没填到期日，没算进这三个月 —— 补上到期日这一屏才准。</p>';
       h+='</div>';
     }
@@ -543,7 +553,10 @@ function topTable(title,rows,kn,vn,dn,dunit,total,over90){
 document.addEventListener('DOMContentLoaded',function(){
   var el=document.getElementById('bm');
   W.monthPick(el,W.month(),function(){load()});
-  if(W.key())load(); else document.getElementById('app').innerHTML='';
+  // 第 52 轮：这里原来还有一句 if(W.key())load()。PAGE_INIT 已经被 W.gate 调过一次
+  // （第 45 轮修好了「记住口令时 gate 不调 onok」），刷新页面时两个入口都跑 ——
+  // /web/tax 会把「上缴记录」那张表 append 两次，看起来像重复记账。
+  if(!W.key())document.getElementById('app').innerHTML='';
 });
 `
   return shell({ title: '老板屏', active: 'boss', body, script, desc: '这个月赚没赚、账上还有多少钱、谁欠我钱' })
@@ -562,37 +575,59 @@ function auditPage() {
   const script = `
 function PAGE_INIT(){ load() }
 var cur='';
+// 第 52 轮：体检页以前把查出来的每一条都铺出来。2 万单的库上有 251 家客户被点名，
+// 手机上就是 5 万像素长的一页 —— 老板不会翻到第 80 行。现在每档先给 20 条，
+// 底部「还有 N 条，点这里全展开」，数据早就在内存里，展开不重新请求。
+var LAST=[]; var OPEN={};
+var PER_TONE=10;
+function render(){
+  var host=document.getElementById('app');
+  var c=COUNTS||{};
+  var h='';
+  if(!LAST.length){
+    h='<div class="card"><div class="empty">这个月没查出异常。要么真的稳，要么这月还没录单。</div></div>';
+    host.innerHTML=h; return;
+  }
+  ['bad','warn','ok'].forEach(function(tone){
+    var list=LAST.filter(function(x){return x.tone===tone});
+    if(!list.length)return;
+    var title=tone==='bad'?'要立刻看':(tone==='warn'?'留意':'正常');
+    var cap=OPEN[tone]?list.length:Math.min(list.length,PER_TONE);
+    h+='<div class="card"><h2>'+title+' <span class="sub">'+list.length+' 条</span></h2>';
+    h+='<table class="t"><thead><tr><th style="width:34%">单位</th><th>怎么回事</th><th class="num" style="width:90px">本月</th><th class="num" style="width:90px">上月</th></tr></thead><tbody>';
+    list.slice(0,cap).forEach(function(x){
+      h+='<tr><td>'+W.esc(x.party||'（未填）')+'</td><td>'+W.esc(x.text||'')+'</td>'+
+        '<td class="num">'+(x.cur==null?'—':W.money0(x.cur))+'</td>'+
+        '<td class="num">'+(x.prev==null?'—':W.money0(x.prev))+'</td></tr>';
+    });
+    h+='</tbody></table>';
+    if(list.length>cap){
+      h+='<div style="padding:10px 0"><button type="button" class="btn sm" data-more="'+tone+'">还有 '+(list.length-cap)+' 条，点这里全展开</button></div>';
+    }
+    h+='</div>';
+  });
+  host.innerHTML=h;
+  var btns=host.querySelectorAll('[data-more]');
+  for(var i=0;i<btns.length;i++){
+    btns[i].onclick=function(){ OPEN[this.getAttribute('data-more')]=1; render() };
+  }
+}
+var COUNTS={};
 function load(){
   var m=document.getElementById('bm').value||W.month();
-  cur=m;
+  cur=m; OPEN={};
   var host=document.getElementById('app');
   host.innerHTML='<div class="empty">正在比前几个月…</div>';
   W.api('/month-audit?month='+encodeURIComponent(m)).then(function(d){
-    var c=d.counts||{};
+    var c=d.counts||{}; COUNTS=c;
     document.getElementById('sum').textContent=d.summary||'';
     var h='<div class="grid" style="margin-bottom:14px">';
     h+=box('要立刻看',c.bad,'bad');
     h+=box('留意',c.warn,'warn');
     h+=box('比对了多少家',d.checked||0,'dim');
     h+='</div>';
-    if(!(d.items||[]).length){
-      h+='<div class="card"><div class="empty">这个月没查出异常。要么真的稳，要么这月还没录单。</div></div>';
-    }else{
-      ['bad','warn','ok'].forEach(function(tone){
-        var list=(d.items||[]).filter(function(x){return x.tone===tone});
-        if(!list.length)return;
-        var title=tone==='bad'?'要立刻看':(tone==='warn'?'留意':'正常');
-        h+='<div class="card"><h2>'+title+' <span class="sub">'+list.length+' 条</span></h2>';
-        h+='<table class="t"><thead><tr><th style="width:34%">单位</th><th>怎么回事</th><th class="num" style="width:90px">本月</th><th class="num" style="width:90px">上月</th></tr></thead><tbody>';
-        list.forEach(function(x){
-          h+='<tr><td>'+W.esc(x.party||'（未填）')+'</td><td>'+W.esc(x.text||'')+'</td>'+
-            '<td class="num">'+(x.cur==null?'—':W.money0(x.cur))+'</td>'+
-            '<td class="num">'+(x.prev==null?'—':W.money0(x.prev))+'</td></tr>';
-        });
-        h+='</tbody></table></div>';
-      });
-    }
-    host.innerHTML=h;
+    LAST=(d.items||[]);
+    render();
   }).catch(function(e){
     host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
   });
@@ -605,7 +640,6 @@ document.addEventListener('DOMContentLoaded',function(){
   W.monthPick(el,W.month(),function(){load()});
   document.getElementById('prev').onclick=function(){el.value=W.addMonth(cur||el.value,-1);load()};
   document.getElementById('next').onclick=function(){el.value=W.addMonth(cur||el.value,1);load()};
-  if(W.key())load();
 });
 `
   return shell({ title: '月度体检', active: 'audit', body, script, desc: '哪家客户这月没做、哪家掉了一半' })
@@ -664,7 +698,6 @@ function load(){
 }
 document.addEventListener('DOMContentLoaded',function(){
   W.monthPick(document.getElementById('bm'),W.month(),function(){load()});
-  if(W.key())load();
 });
 `
   return shell({ title: '结账前体检', active: 'precheck', body, script, desc: '这个月能不能结账，还差什么' })
@@ -716,7 +749,6 @@ function box(k,v,cls){
 }
 document.addEventListener('DOMContentLoaded',function(){
   document.getElementById('bd').onchange=load;
-  if(W.key())load();
 });
 `
   return shell({ title: '客户确认', active: 'acks', body, script, desc: '哪家签了、哪家有异议、哪家没回音' })
@@ -919,7 +951,6 @@ document.addEventListener('DOMContentLoaded',function(){
       load();
     }).catch(function(e){btn.disabled=false;msg.innerHTML='<b style="color:#dc2626">'+W.esc(e.message||'没记上')+'</b>'});
   };
-  if(W.key())load();
 });
 `
   return shell({ title: '税费台账', active: 'tax', body, script, desc: '该交多少税、交了多少、还差多少；税是另外一条线，不算应收应付' })
@@ -1208,7 +1239,9 @@ function load(){
     h+=kpi('今年开单额', money(t.order_add), '开单口径利润 '+money(t.profit), '');
     var cashEnd = (B.cash && typeof B.cash === 'object') ? B.cash.end : B.cash;
     h+=kpi('年末家底', money(B.net_worth), '现金 '+money(cashEnd)+'（年初 '+money(B.cash&&B.cash.start)+'）+ 应收 '+money(B.ar_end)+' − 应付 '+money(B.ap_end)+(W.num(B.debt_end)?' − 欠款 '+money(B.debt_end):''), '');
-    h+=kpi('最好的一个月', (S.best&&S.best.month_label)||'—', (S.best?('开单口径 '+money(S.best.profit)):'还没有数据'), '');
+    // 第 52 轮：这里原来只写「开单口径 14,722,305.81」，跟下面 12 个月表里 9 月「开单 34,973,509.95」
+    // 一比像是对不上（其实是利润不是开单额）。写成「开单口径利润」，老板不用猜。
+    h+=kpi('最赚的一个月', (S.best&&S.best.month_label)||'—', (S.best?('开单口径利润 '+money(S.best.profit)):'还没有数据'), '');
     h+='</div>';
     if(B.text) h+='<div class="line">'+W.esc(B.text)+'</div>';
 

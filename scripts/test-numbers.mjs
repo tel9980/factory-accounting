@@ -185,6 +185,21 @@ const run = async () => {
   near('应收：应收汇总 / 科目余额表「应收未收」', after.arOpen, after.trial.ar)
   near('应收：应收汇总 / 单据列表逐笔相加', after.arOpen, after.arListSum)
   near('应付：首页 / 应付汇总', after.ap, after.apOpen)
+  // 第 52 轮：应收曾经有三套口径 —— /kpi 用「开单总额 − 挂在单上的流水」、
+  // /year-book 也用流水、/ar-summary 和 /boss-board 用单据上的 paid。
+  // 数据规整时四个数一样，所以以前怎么跑都绿；但老账本（Excel 导入、早期导出的包）
+  // 流水没有 ref_id，/kpi 会算成「全年开单总额」（实测 7.8 亿 vs 实际 5.55 亿），
+  // 而年度结转的期初直接取 year-book 的 ar_end，次年应收与「家底」一起虚高。
+  // 这里把四处摆在一起比，任何一处回退成旧口径都会红。
+  {
+    const k = await call('/kpi')
+    const bd = await call('/boss-board?month=' + MONTH)
+    const yb = await call('/year-book?year=' + YEAR)
+    const kb = k.d || {}, bb = bd.d || {}, ybb = yb.d || {}
+    near('应收四处口径：/kpi / 应收汇总', kb.ar_end, after.arOpen)
+    near('应收四处口径：/kpi / 老板屏', kb.ar_end, (bb.ar || {}).total)
+    near('应收四处口径：/kpi / 年度账（截至年底）', kb.ar_end, ybb.ar_end, 1)
+  }
   near('应付：应付汇总 / 分类卡合计', after.apOpen, after.apCatOpen)
   near('应付：应付汇总 / 科目余额表「应付未付」', after.apOpen, after.trial.ap)
 

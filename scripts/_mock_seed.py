@@ -76,6 +76,12 @@ for mi, mo in enumerate(months):
                            2 if full else random.choice([0, 1, 2]), paid, due, created, mo, wo, None))
 
 c.executemany('INSERT INTO orders (customer,item_name,price,status,paid,due_date,created_at,month,written_off,deliver_date) VALUES (?,?,?,?,?,?,?,?,?,?)', orders)
+# 第 52 轮：流水要带上 ref_id。以前这里是 None，于是「这笔钱收的是哪张单」全丢了 ——
+# 年底应收只能按「开单总额 − 流水」算，算出 8.02 亿（实际 5.55 亿），年度结转期初跟着虚高。
+# 真实记账（/orders/:id/receive）是写 ref_id 的，模拟数据也得像真账。
+_oids = [r[0] for r in c.execute('SELECT id FROM orders ORDER BY id')]
+if len(_oids) != len(orders):
+    sys.exit('订单 id 数量对不上：%d vs %d' % (len(_oids), len(orders)))
 
 # 供应商应付
 sup = ['宏发钢材', '长江塑胶原料', '顺达标准件', '明辉表面处理', '通达物流', '粤海包装', '金鹰刀具', '中电元器件', '利民劳保', '安泰电镀']
@@ -86,20 +92,35 @@ for mo in months:
         paid = round(amt * random.choice([0, 0.3, 0.6, 1.0, 1.0]), 2)
         rows.append((s, amt, paid, '材料', day(mo, random.randint(1, 25)) + ' 09:00:00', mo, day(mo, random.randint(20, 28))))
 c.executemany('INSERT INTO payables (supplier,amount,paid,category,created_at,month,due_date) VALUES (?,?,?,?,?,?,?)', rows)
+_pids = [r[0] for r in c.execute('SELECT id FROM payables ORDER BY id')]
+if len(_pids) != len(rows):
+    sys.exit('应付 id 数量对不上：%d vs %d' % (len(_pids), len(rows)))
 
 # 现金流水：收客户 / 付供应商 / 日常支出
 led = []
-for (name, item, amt, st, paid, due, created, mo, wo, _x) in orders:
+for (o, oid) in zip(orders, _oids):
+    name, item, amt, st, paid, due, created, mo, wo, _x = o
     if paid > 0:
-        led.append(('in', 'order', None, paid, '货款', name, day(mo, random.randint(5, 28)) + ' 15:00:00', mo, 1))
-for (s, amt, paid, cat, created, mo, due) in rows:
+        led.append(('in', 'order', oid, paid, '货款', name, day(mo, random.randint(5, 28)) + ' 15:00:00', mo, 1))
+for (r, pid) in zip(rows, _pids):
+    s_, amt, paid, cat, created, mo, due = r
     if paid > 0:
-        led.append(('out', 'payable', None, paid, '材料', s, day(mo, random.randint(5, 28)) + ' 16:00:00', mo, 1))
+        led.append(('out', 'payable', pid, paid, '材料', s_, day(mo, random.randint(5, 28)) + ' 16:00:00', mo, 1))
 for mo in months:
     for cat, lo, hi in [('工资', 42000, 46000), ('电费', 3000, 9000), ('房租', 12000, 12000), ('运费', 1500, 6000), ('办公', 300, 2500)]:
         led.append(('out', 'expense', None, round(random.uniform(lo, hi), 2), cat, '', day(mo, random.randint(3, 27)) + ' 11:00:00', mo, 1))
 # 预收抵扣：不动现金
-led.append(('in', 'order', None, 20000, '预收抵扣', '恒达五金制品', '2026-06-10 10:00:00', '2026-06', 0))
+# 预收抵扣：真账里走 /orders/:id/apply-advance，它同时做三件事 —— 改 orders.paid、
+# 扣预收、记一条 cash=0 的流水。这里要跟它一致，否则「流水说收了」和「单据说没收」
+# 又对不上（差多少取决于抵了多少）。
+_adv_target = None
+for (o, oid) in zip(orders, _oids):
+    if o[0] == '恒达五金制品' and o[7] == '2026-06' and (o[2] - o[4] - o[8]) >= 20000:
+        _adv_target = oid
+        break
+if _adv_target:
+    c.execute('UPDATE orders SET paid = paid + 20000 WHERE id=?', (_adv_target,))
+    led.append(('in', 'order', _adv_target, 20000, '预收抵扣', '恒达五金制品', '2026-06-10 10:00:00', '2026-06', 0))
 c.executemany('INSERT INTO ledger (direction,ref_type,ref_id,amount,category,remark,created_at,month,cash) VALUES (?,?,?,?,?,?,?,?,?)', led)
 
 c.commit()
