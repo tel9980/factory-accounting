@@ -4387,8 +4387,8 @@ ${prof && (prof.phone || prof.addr || prof.note) ? `<div class="meta2">${prof.ph
 <div class="sum"><table>
 <tr><td>期初${type === 'ar' ? '应收' : '应付'}</td><td class="n">${money(opening)}</td></tr>
 <tr><td>本期新增</td><td class="n">${money(added)}</td></tr>
-<tr><td>本期${type === 'ar' ? '已收' : '已付'}</td><td class="n">-${money(got)}</td></tr>
-<tr><td>本期核销/豁免</td><td class="n">-${money(woff)}</td></tr>
+<tr><td>本期${type === 'ar' ? '已收' : '已付'}</td><td class="n">${got > 0.005 ? '-' + money(got) : money(0)}</td></tr>
+<tr><td>本期核销/豁免</td><td class="n">${woff > 0.005 ? '-' + money(woff) : money(0)}</td></tr>
 <tr><td><b>期末${type === 'ar' ? '应收' : '应付'}</b></td><td class="n big">${money(closing)}</td></tr>
 </table></div>
 ${t.note ? '<div style="font-size:12.5px;color:#555;margin-top:10px">备注：' + esc(t.note) + '</div>' : ''}
