@@ -1138,30 +1138,58 @@ async function seedDemoBook(db) {
     db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('book_name', ?)").bind('演示账套（示例数据）')
   ]).catch(() => {})
 
-  const orders = [
-    ['演示·张老板', '铝合金支架', 12000, 6000, m1, 6, bank],
-    ['演示·李老板', '冲压件', 8000, 8000, m1, 12, bank],
-    ['演示·王老板', '折弯件', 5600, 0, m1, 20, bank],
-    ['演示·张老板', '第二批支架', 15000, 5000, m0, 3, cash],
-    ['演示·李老板', '电池托盘', 3200, 0, m0, 8, bank],
-    ['演示·王老板', '样品费', 1800, 1800, m0, 10, cash]
-  ]
-  const pays = [
-    ['演示·硫酸厂', '硫酸', 3000, 3000, m1, 5, bank],
-    ['演示·染料行', '染料', 5200, 2000, m1, 15, bank],
-    ['演示·外协厂', '外发加工费', 8000, 0, m0, 5, bank],
-    ['演示·电厂', '电费', 2400, 2400, m0, 12, bank]
-  ]
+  // 第 50 轮：以前只种「本月 + 上月」两个月。新用户点「先看看演示」，打开年度结算看到
+  // 1–10 月全是 0.00「没账」、老板屏的趋势图只有两根柱子、客户×月矩阵只有两列有数，
+  // 第一反应是「这系统算错了吧」。现在铺满近 12 个月：每月四家常客各一张单、每月固定支出、
+  // 每月两张应付，最近五个月故意留几张没收的（含逾期超 90 天的），让「没收回来」「逾期」
+  // 也有内容。金额全部按 k 算出来，不用随机数 —— 演示数据每次种出来都一样，截图可复现。
+  const mAt = (n) => monthAdd(today, -n).slice(0, 7)
+  const CU = ['演示·张老板', '演示·李老板', '演示·王老板', '演示·赵老板']
+  const ITEM = ['铝合金支架', '冲压件', '折弯件', '喷塑件']
+  const BASE = [15000, 10000, 5600, 12000]
+  const orders = []
+  for (let k = 11; k >= 0; k--) {
+    const m = mAt(k)
+    for (let i = 0; i < 4; i++) {
+      const price = BASE[i] + ((k * 3 + i * 7) % 5) * 500
+      const rate = k <= 1 ? [0.4, 1, 0, 1][i] : 1
+      const paid = Math.round(price * rate)
+      // 状态：两个月以前的单早交付了（status=2），不然「下一步」会一直提示
+      // 「43 张单还没交付，最久 120 天没动过」—— 演示账一进去就像个烂摊子。
+      const stt = k >= 2 ? 2 : (paid >= price ? 2 : 1)
+      // 成本：加工厂毛利一般在四成上下。以前演示单的 cost 一律是 0，
+      // 于是「开单口径利润」= 开单额（净利率 46.78%），客户榜每行毛利率都是 100%，
+      // 还一直提示「48 张单没填成本，毛利算不准」。给个 55% 上下的成本，看着才像真账。
+      const cost = Math.round(price * (0.52 + ((k + i) % 4) * 0.03))
+      orders.push([CU[i], ITEM[i], price, paid, m, 3 + i * 5, i % 2 ? bank : cash, stt, cost])
+    }
+  }
+  const pays = []
+  for (let k = 11; k >= 0; k--) {
+    const m = mAt(k)
+    // 采购付款要跟单子上的成本对得上：一个月开单 4.66 万、成本五成五，
+    // 那这个月买材料/外协的钱就得两万五上下。以前写 3000+5200，一年下来
+    // 「成本花了 30 万，实际只付出去 10 万」，现金凭空多出二十几万，一看就假。
+    const a1 = 12000 + (k % 3) * 400
+    const a2 = 13500 + (k % 4) * 300
+    pays.push(['演示·硫酸厂', '硫酸', a1, a1, m, 5, bank])
+    // 只有最近两个月欠着供应商；更早的都付清了 —— 否则演示账一打开就是
+    // 「该给 演示·染料行 付款了：2026-01-15 到期，拖了 320 天」，像个赖账的账本。
+    pays.push(['演示·染料行', '染料', a2, k <= 1 ? Math.round(a2 * 0.6) : a2, m, 15, bank])
+  }
   const st = []
-  for (const [cus, item, price, paid, m, d, aid] of orders) {
-    st.push(db.prepare(`INSERT INTO orders (customer, item_name, price, status, paid, cost, due_date, operator, progress, created_at, month)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(cus, item, price, paid >= price ? 1 : 0, paid, 0, day(m, d).slice(0, 10), '演示', '', day(m, d), m))
+  for (const [cus, item, price, paid, m, d, aid, stt, cost] of orders) {
+    const dstr = day(m, d).slice(0, 10)
+    st.push(db.prepare(`INSERT INTO orders (customer, item_name, price, status, paid, cost, due_date, deliver_date, operator, progress, created_at, month)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(cus, item, price, stt, paid, cost, dstr, stt >= 2 ? addDaysIso(dstr, 7) : '', '演示', stt >= 2 ? '已交付' : '', day(m, d), m))
   }
   for (const [sup, cat, amt, paid, m, d] of pays) {
     st.push(db.prepare(`INSERT INTO payables (supplier, amount, paid, category, remark, operator, due_date, created_at, month)
       VALUES (?,?,?,?,?,?,?,?,?)`).bind(sup, amt, paid, cat, '', '演示', day(m, d).slice(0, 10), day(m, d), m))
   }
-  await db.batch(st).catch(() => {})
+  // 第 50 轮：一次塞 130 多条语句时，本地 sqlite 适配层的 batch 会整批失败（而且以前 .catch 把错吞了，
+  // 表现是「单子在、流水一条没有、现金余额 0」，看着像算错了）。改成每 40 条一批。
+  for (let i = 0; i < st.length; i += 40) await db.batch(st.slice(i, i + 40)).catch((e) => { console.error('demo seed batch1', e && e.message) })
 
   // 收款/付款流水要跟单据上的 paid 对上，不然账本自检会报「单据已收 vs 流水合计」不一致
   const st2 = []
@@ -1181,17 +1209,25 @@ async function seedDemoBook(db) {
         VALUES ('out','payable',?,?,?,?,?,?,?,?,1)`).bind(num(p.id), q, '采购', `付 ${p.supplier} 货款`, '演示', p.created_at, p.month, bank))
     }
   }
-  // 日常支出：工资、房租、水电、辅料
-  for (const [amt, cat, m, d] of [[18000, '工资', m1, 28], [6000, '房租', m1, 1], [1200, '水电', m0, 5], [800, '辅料', m0, 7]]) {
-    st2.push(db.prepare(`INSERT INTO ledger (direction, ref_type, amount, category, remark, operator, created_at, month, account_id, cash)
-      VALUES ('out','expense',?,?,?,?,?,?,?,1)`).bind(amt, cat, `${cat}（示例）`, '演示', day(m, d), m, (m === m1 && d === 28) || cat === '房租' ? bank : cash))
+  // 日常支出：每月工资、房租、水电、辅料。本月（k=0）还没到发工资的日子，就不记工资 ——
+  // 否则 1 号打开演示账，「本月到手」被一笔 18000 的工资压成负数，看着像亏了。
+  for (let k = 11; k >= 0; k--) {
+    const m = mAt(k)
+    // 一个月开单 4.6 万的小加工厂，工资 12000 + 房租 4000 才撑得住 7% 上下的净利率；
+    // 原来写 18000+6000，配上 55% 的成本就成了「年年亏」。
+    const rows = [[4000, '房租', 1, bank], [1000 + (k % 3) * 100, '水电', 5, cash], [700 + (k % 4) * 100, '辅料', 7, cash]]
+    if (k > 0) rows.unshift([12000, '工资', 28, bank])
+    for (const [amt, cat, d, aid] of rows) {
+      st2.push(db.prepare(`INSERT INTO ledger (direction, ref_type, amount, category, remark, operator, created_at, month, account_id, cash)
+        VALUES ('out','expense',?,?,?,?,?,?,?,1)`).bind(amt, cat, `${cat}（示例）`, '演示', day(m, d), m, aid))
+    }
   }
   // 材料台账：进料两笔，库存是正的
   st2.push(db.prepare("INSERT INTO materials (name, unit, min_qty, note, active, created_at) VALUES ('硫酸','吨',1,'演示数据',1,?)").bind(day(m1, 3)))
   st2.push(db.prepare("INSERT INTO materials (name, unit, min_qty, note, active, created_at) VALUES ('染料','公斤',5,'演示数据',1,?)").bind(day(m1, 3)))
-  st2.push(db.prepare("INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at) VALUES ('硫酸','in',?,?,10,300,3000,'演示·硫酸厂',0,'进料','演示',?)").bind(day(m1, 3).slice(0, 10), m1, day(m1, 3)))
-  st2.push(db.prepare("INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at) VALUES ('染料','in',?,?,20,260,5200,'演示·染料行',0,'进料','演示',?)").bind(day(m1, 4).slice(0, 10), m1, day(m1, 4)))
-  await db.batch(st2).catch(() => {})
+  st2.push(db.prepare("INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at) VALUES ('硫酸','in',?,?,40,300,12000,'演示·硫酸厂',0,'进料','演示',?)").bind(day(m1, 3).slice(0, 10), m1, day(m1, 3)))
+  st2.push(db.prepare("INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at) VALUES ('染料','in',?,?,50,270,13500,'演示·染料行',0,'进料','演示',?)").bind(day(m1, 4).slice(0, 10), m1, day(m1, 4)))
+  for (let i = 0; i < st2.length; i += 40) await db.batch(st2.slice(i, i + 40)).catch((e) => { console.error('demo seed batch2', e && e.message) })
   await db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('demo_seeded','1')").run().catch(() => {})
   return true
 }

@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.7'
+const WEB_VER = '30.8.9'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -1266,7 +1266,11 @@ function load(){
     if(cs.length){
       h+='<div class="card"><div class="hd"><h2>今年客户榜</h2><div class="r">前 3 家占 '+W.esc(String(U.top3_share||0))+'%</div></div>';
       h+='<table><thead><tr><th>客户</th><th class="num">开单额</th><th class="num">还没收</th></tr></thead><tbody>';
-      cs.forEach(function(x){ h+='<tr><td>'+W.esc(x.party||x.name||'')+'</td><td class="num">'+money(x.amt||x.total)+'</td><td class="num">'+money(x.unpaid||x.left)+'</td></tr>' });
+      // 第 50 轮：这里以前写 x.amt||x.total，而 /year-customers 回的字段叫 income —— 客户榜
+      // 「开单额」整列显示成「—」；「还没收」用 x.unpaid||x.left，客户一分不欠时 unpaid=0 被当成
+      // 空值，又掉到不存在的 x.left，于是欠款 0 的客户显示「—」而不是 0.00。改成只认 null/undefined。
+      var pick=function(o){ for(var i=1;i<arguments.length;i++){ var k=arguments[i]; if(o&&o[k]!=null) return o[k] } return null };
+      cs.forEach(function(x){ h+='<tr><td>'+W.esc(x.party||x.name||'')+'</td><td class="num">'+money(pick(x,'income','amt','total'))+'</td><td class="num">'+money(pick(x,'unpaid','left'))+'</td></tr>' });
       h+='</tbody></table></div>';
     }
     host.innerHTML=h;
