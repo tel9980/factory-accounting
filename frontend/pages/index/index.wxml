@@ -156,7 +156,7 @@
     </view>
     <view class="card" wx:if="{{boss && boss.alerts.length}}">
       <view class="card-h">⚠️ 这几件值得你问一句</view>
-      <view class="aline {{item.level}}" wx:for="{{boss.alerts}}" wx:key="*this">{{item.text}}</view>
+      <view class="aline {{item.level}}" wx:for="{{boss.alerts}}" wx:key="_k">{{item.text}}</view>
     </view>
     <view class="card" wx:if="{{boss}}">
       <view class="card-h">最近 12 个月到手（收 − 付）</view>
@@ -293,14 +293,14 @@
     </view>
     <view class="card" wx:if="{{rem_items.length}}">
       <view class="card-h">今天要做的事<text class="card-n">{{rem_items.length}}</text></view>
-      <view wx:for="{{rem_items}}" wx:key="text" wx:for-item="ri">
+      <view wx:for="{{rem_items}}" wx:key="_k" wx:for-item="ri">
         <view class="todo lv-{{ri.level}}" bindtap="goRem" data-tab="{{ri.tab}}">
           <text class="todo-dot"></text>
           <text class="todo-t">{{ri.text}}</text>
           <text class="todo-a">去处理 ›</text>
         </view>
         <view class="todo-list" wx:if="{{ri.list.length}}">
-          <view class="todo-li" wx:for="{{ri.list}}" wx:for-item="li" wx:key="party">{{li.party}} ¥{{li.amount}} · {{li.note}}</view>
+          <view class="todo-li" wx:for="{{ri.list}}" wx:for-item="li" wx:key="_k">{{li.party}} ¥{{li.amount}} · {{li.note}}</view>
           <view class="todo-more" wx:if="{{ri.list.length >= 3}}">点上面这行进列表看全部 ›</view>
         </view>
       </view>
@@ -3739,7 +3739,7 @@
         <view class="row2">收 ¥{{ar2.no_acc.in}} · 付 ¥{{ar2.no_acc.out}}（先算进第一个账户了）</view>
       </view>
       <view class="row1"><text class="nm">合计</text><text class="amt">收 ¥{{ar2.total_in}} · 付 ¥{{ar2.total_out}}</text></view>
-      <view class="ag-tip" wx:for="{{ar2.issues}}" wx:key="*this">{{item.tone=='bad'?'⚠ ':'· '}}{{item.text}}</view>
+      <view class="ag-tip" wx:for="{{ar2.issues}}" wx:key="_k">{{item.tone=='bad'?'⚠ ':'· '}}{{item.text}}</view>
       <view class="tip" wx:if="{{ar2.issues.length==0}}">各账户都对得上 ✓</view>
       <view class="hobtns">
         <button class="btn" size="mini" bindtap="copyAccRecon">复制这段</button>

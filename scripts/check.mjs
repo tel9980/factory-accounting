@@ -1379,6 +1379,84 @@ for (const [f, name] of [['backend/desk_client.js', 'DESK_JS'], ['backend/pc_cli
   }
 }
 
+// [8] 小程序页面 json 只能是「页面级」配置
+// 第 53 轮：真机控制台一直在刷
+//   pages/index/index: 无效的 page.json ["adjustPosition"]、page.json ["cursorSpacing"]
+// 这两个是 <input>/<textarea> 的组件属性，被误写进了 page.json —— 不生效，只刷日志。
+// 这类错不报错、不影响功能，所以只能靠静态检查钉住：白名单之外的键一律红。
+{
+  const PAGE_KEYS = new Set([
+    'navigationBarBackgroundColor', 'navigationBarTextStyle', 'navigationBarTitleText', 'navigationStyle',
+    'backgroundColor', 'backgroundTextStyle', 'backgroundColorTop', 'backgroundColorBottom',
+    'enablePullDownRefresh', 'onReachBottomDistance', 'pageOrientation', 'disableScroll',
+    'usingComponents', 'initialRenderingCache', 'style', 'singlePage', 'restartStrategy',
+    'handleWebviewPreload', 'visualEffectInBackground', 'renderer', 'componentFramework',
+    'enableShareAppMessage', 'enableShareTimeline', 'darkmode', 'themeLocation'
+  ])
+  const pageDirs = ['frontend/pages']
+  const badKeys = []
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name)
+      const st = fs.statSync(full)
+      if (st.isDirectory()) { walk(full); continue }
+      if (!name.endsWith('.json')) continue
+      let j = null
+      try { j = JSON.parse(fs.readFileSync(full, 'utf8')) } catch (e) { bad.push(full + ' 不是合法 JSON'); continue }
+      for (const k of Object.keys(j || {})) if (!PAGE_KEYS.has(k)) badKeys.push(path.relative(ROOT, full) + ' → ' + k)
+    }
+  }
+  try {
+    for (const d of pageDirs) if (fs.existsSync(path.join(ROOT, d))) walk(path.join(ROOT, d))
+    if (badKeys.length) {
+      bad.push('页面 json 里有页面级不认的键（组件属性该写在 wxml 元素上）：' + badKeys.join('、'))
+      say(false, '页面 json 只有页面级配置', badKeys.join('、'))
+    } else {
+      say(true, '页面 json 只有页面级配置（没有把组件属性误写进去）')
+    }
+  } catch (e) {
+    warn.push('页面 json 检查没跑成：' + e.message)
+  }
+}
+
+// [8b] wx:key="*this" 只能用在字符串/数字数组上
+// 第 53 轮：控制台报 Do not set same key "顺达劳务" —— 因为列表项是对象，*this 取到的是
+// [object Object]，所有行一个 key。判断办法：同一行里既写了 wx:key="*this" 又用了 item.xxx
+// 属性访问，那 item 就是对象，key 一定错。
+{
+  const files = []
+  const walkW = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name)
+      const st = fs.statSync(full)
+      if (st.isDirectory()) { walkW(full); continue }
+      if (name.endsWith('.wxml')) files.push(full)
+    }
+  }
+  const badKeys = []
+  try {
+    if (fs.existsSync(path.join(ROOT, 'frontend/pages'))) walkW(path.join(ROOT, 'frontend/pages'))
+    for (const f of files) {
+      const lines = fs.readFileSync(f, 'utf8').split('\n')
+      lines.forEach((ln, i) => {
+        if (!/wx:key="\*this"/.test(ln)) return
+        // 用 wx:for-item 改了名的（比如 wx:for-item="er"）说明 item.xxx 指的是外层循环，跳过
+        if (/wx:for-item=/.test(ln)) return
+        if (!/\{\{[^}]*\bitem\./.test(ln)) return
+        badKeys.push(path.relative(ROOT, f) + ':' + (i + 1))
+      })
+    }
+    if (badKeys.length) {
+      bad.push('wx:key="*this" 用在了对象数组上（会报 Do not set same key）：' + badKeys.join('、'))
+      say(false, 'wx:key 用法正确（对象数组不用 *this）', badKeys.join('、'))
+    } else {
+      say(true, 'wx:key 用法正确（对象数组不用 *this）')
+    }
+  } catch (e) {
+    warn.push('wx:key 检查没跑成：' + e.message)
+  }
+}
+
 // ── 收尾 ──
 if (warn.length) { console.log('\n⚠️ 提醒（不拦）：'); for (const w of warn) console.log('   · ' + w) }
 if (bad.length) { console.log(`\n❌ 有 ${bad.length} 个问题，修完再部署\n`); process.exit(1) }

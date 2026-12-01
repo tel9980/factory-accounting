@@ -1117,24 +1117,23 @@ Page({
     // 列表跳回第 1 页、滚动位置也没了。这里打一个标记，让列表「按已经加载的条数重新拉一遍」。
     this._keepPages = true
     setTimeout(() => { this._keepPages = false }, 3000)
-    // 大字号模式：老板年纪大看着费劲时用（设置里开关，存本机）
-    const bigOn = wx.getStorageSync('big_font') === '1'
-    if (bigOn !== !!this.data.big) this.setData({ big: bigOn })
-    // 第一次进来沿用上次选的含税口径（报价忽含忽不含，记住上次的少点一下；随时能点别的）
-    if (!this._taxInit) {
-      this._taxInit = true
-      const ka = wx.getStorageSync('tax_kind_ar')
-      const kp = wx.getStorageSync('tax_kind_ap')
-      const d = {}
-      if (ka === '含税' || ka === '不含税') d.o_tax_kind = ka
-      if (kp === '含税' || kp === '不含税') d.p_tax_kind = kp
-      if (Object.keys(d).length) this.setData(d)
-    }
-    // 第一次进来沿用上次记支出用的分类，少点一次
-    if (!this._catInit) {
-      this._catInit = true
-      const lc = wx.getStorageSync('last_cat')
-      if (lc !== '' && lc !== null && lc !== undefined) this.setData({ e_category: Number(lc) })
+    // 第 53 轮：下面三件事都只影响「表单的默认值」，不影响第一屏看到什么，
+    // 但每件都要读一次本机存储 + setData。真机上 onShow 一次 195ms，其中一部分就是它们。
+    // 挪到 nextTick（第一屏渲染完再做），标记位还在外面同步置上，避免连点两次进来重复设。
+    const wantBig = this._bigInit ? null : (this._bigInit = true, wx.getStorageSync('big_font') === '1')
+    const wantTax = this._taxInit ? null : (this._taxInit = true, { ar: wx.getStorageSync('tax_kind_ar'), ap: wx.getStorageSync('tax_kind_ap') })
+    const wantCat = this._catInit ? null : (this._catInit = true, wx.getStorageSync('last_cat'))
+    if (wantBig !== null || wantTax || wantCat !== null) {
+      wx.nextTick(() => {
+        if (wantBig !== null && wantBig !== !!this.data.big) this.setData({ big: wantBig })
+        if (wantTax) {
+          const d = {}
+          if (wantTax.ar === '含税' || wantTax.ar === '不含税') d.o_tax_kind = wantTax.ar
+          if (wantTax.ap === '含税' || wantTax.ap === '不含税') d.p_tax_kind = wantTax.ap
+          if (Object.keys(d).length) this.setData(d)
+        }
+        if (wantCat !== null && wantCat !== '' && wantCat !== undefined) this.setData({ e_category: Number(wantCat) })
+      })
     }
     // 页签序号：切页签时 +1。
     // 这一批（页签专属的）请求带着自己的序号回来；期间用户又切了页签，序号对不上就整批丢掉，
@@ -3052,7 +3051,12 @@ Page({
     this.req({
       url: '/account-recon?mode=' + (mode || 'day'),
       success: (res) => {
-        if (res.data && res.data.ok) { this.setData({ ar2: res.data }); this._err('accrecon', false) }
+        if (res.data && res.data.ok) {
+          // issues 是对象数组（tone/text），wx:key="*this" 拿对象当 key 会报警
+          const d2 = res.data
+          if (Array.isArray(d2.issues)) d2.issues = d2.issues.map((x, i) => Object.assign({}, x, { _k: String(x.tone || '') + '#' + i }))
+          this.setData({ ar2: d2 }); this._err('accrecon', false)
+        }
       },
       fail: () => this._err('accrecon', true),
     })
@@ -7619,6 +7623,11 @@ Page({
       url: API_BASE + '/boss-board',
       success: (res) => {
         const d = (res && res.data) || {}
+        // alerts / trend 都是对象数组，wxml 里以前用 wx:key="*this"，对象当 key 会报
+        // Do not set same key。这里补一个稳定 _k（类型 + 序号），列表用它当 key。
+        if (d && d.ok && Array.isArray(d.alerts)) {
+          d.alerts = d.alerts.map((a, i) => Object.assign({}, a, { _k: String(a.kind || '') + '#' + i }))
+        }
         const patch = { boss: d && d.ok ? d : null }
         this.loadCapital()
         // 全账套通用的老板：看板会把账套清单带回来，顺手喂给 switchBook 用
@@ -9345,7 +9354,16 @@ Page({
     // 「没有提醒」和「没拉到」是两件完全不同的事。
     this.req({
       url: API_BASE + '/reminders',
-      success: (res) => { this.setData({ rem_items: (res.data && res.data.items) || [] }); this._err('rem', false) },
+      success: (res) => {
+        // wx:key 不许重：同一家客户可能同时有「逾期没收」和「该开票」两条，
+        // 以前拿 party 当 key，控制台就报 Do not set same key "顺达劳务"。
+        // 这里给每条补一个稳定的 _k（客户 + 类型 + 序号），列表里用它当 key。
+        const list = ((res.data && res.data.items) || []).map((it, i) => {
+          const sub = (it.list || []).map((li, j) => Object.assign({}, li, { _k: String(li.party || '') + '#' + j }))
+          return Object.assign({}, it, { list: sub, _k: String(it.text || '') + '#' + i })
+        })
+        this.setData({ rem_items: list }); this._err('rem', false)
+      },
       fail: () => { this._err('rem', true); this.setData({ rem_items: [] }) }
     })
   },
