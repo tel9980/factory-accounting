@@ -207,6 +207,23 @@ const main = async () => {
   else ok('没票的支出统计到了（' + ts.no_inv_out.count + ' 笔 ¥' + ts.no_inv_out.amount + '）')
   if (!Array.isArray(ts.by_account) || !ts.by_account.length) no('按账户分解是空的')
   else ok('按账户分解有 ' + ts.by_account.length + ' 个账户')
+  // 第 37 轮（老板原话「不用管申报，全部按实际收付入账」）：
+  // 主数字必须是「实际收到 / 实际付出 / 手上还压着」，有票没票都算进来；
+  // 申报口径那三个（sales_tax / buy_tax / net）保留但只当备查。
+  eq('实收税 = 有票销项 + 没票销项', r2(Number(ts.tax_in)), r2(Number(ts.sales_tax) + Number(ts.tax_no_sales)))
+  eq('实付税 = 有票进项 + 没票进项', r2(Number(ts.tax_out)), r2(Number(ts.buy_tax) + Number(ts.tax_no_buy)))
+  eq('手上压着 = 实收 − 实付 − 已缴', r2(Number(ts.hold)), r2(Number(ts.tax_in) - Number(ts.tax_out) - Number(ts.remit)))
+  if (String(ts.text || '').indexOf('另外收到的税') < 0 && String(ts.text || '').indexOf('没记过税') < 0) no('主文案还停在申报口径：' + String(ts.text || '').slice(0, 60))
+  else ok('主文案讲的是实际收付：' + String(ts.text || '').slice(0, 50))
+  // 含税单的税是含在货款里一起收的，不在 hold 里，但要单独数出来
+  const embBase = r2(Number(base.tax_embedded || 0))
+  const emb = r2(Number(ts.tax_embedded || 0) - embBase)
+  // 本轮造的两张含税单：1130 含税 13%（税 130）、1000 那张后来被第 4 步把税率改成 6%
+  // 重算成 56.6（手填税额按「改税率就重算」的规则让位）→ 合 186.6
+  eq('含税单税额单独列出来（186.6 = 130 + 56.6）', emb, 186.6)
+  eq('含税单张数 ≥2', Number(ts.tax_embedded_count || 0) >= 2, true)
+  if (String(ts.text || '').indexOf('含税单') < 0) no('文案没提含税单里含的税')
+  else ok('文案提了含税单里含的税')
 
   // ── 9.5 不开票收 1000、开票收 1000 + 税点 100（用户的原话口径）
   //        货款照冲这张单，税点单独一笔，而且**不算收入**（代收的钱不是赚的钱）
@@ -248,6 +265,9 @@ const main = async () => {
     eq('已上缴增量 = 60', r2(Number(after.remit || 0) - Number(before.remit || 0)), remitAmt)
     eq('该交的净额没被上缴改掉', r2(Number(after.net || 0) - Number(before.net || 0)), 0)
     eq('还差多少 = 该交 − 已缴', r2(Number(after.due || 0) - Number(before.due || 0)), -remitAmt)
+    // 实际收付口径：交上去的钱会减少「手上压着的」，这才是老板盯的那个数
+    eq('手上压着的少了一笔上缴', r2(Number(after.hold || 0) - Number(before.hold || 0)), -remitAmt)
+    eq('实收实付不因为上缴而变', r2(Number(after.tax_in || 0) - Number(before.tax_in || 0)), 0)
     // 关键断言：上缴不能减利润（不然老板会以为做生意亏了）
     const kAfter = Number(((await call('GET', '/kpi?month=' + MONTH)).d || {}).profit || 0)
     eq('上缴税金不动利润', r2(kAfter - kBefore), 0)

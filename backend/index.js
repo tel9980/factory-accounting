@@ -13123,10 +13123,12 @@ app.get('/tax-summary', async (c) => {
   const [sin, sout, nin, nout] = await Promise.all([
     // 税额只算「有票」的行：没票的支出本来就不能抵，把它的税额算进「进项」会让人以为能少交税，
     // 下面的文案却又写着「没票的支出不能抵税」，两句话互相打脸。
-    one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COUNT(*) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='in' AND month=?"),
+    // 第 37 轮：n 改成「真有税的行数」。以前 COUNT(*) 把整月所有收入都数进去，
+    // 于是没记过一分税也会印出「另外收到的税 ¥0（122 笔）」，看着像有 122 笔税。
+    one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COALESCE(SUM(CASE WHEN COALESCE(tax,0)<>0 OR ref_type='tax_ar' THEN 1 ELSE 0 END),0) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='in' AND month=?"),
     // 第 36 轮：必须排除 ref_type='tax_remit'（上缴税金）。它的 direction 也是 out，
     // 不排掉的话「进项税 ¥0（付 2 笔）」这种话就是假的 —— 那两笔是自己交的税，不是采购。
-    one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COUNT(*) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=?"),
+    one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COALESCE(SUM(CASE WHEN COALESCE(tax,0)<>0 OR ref_type='tax_ap' THEN 1 ELSE 0 END),0) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=?"),
     one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='in' AND month=? AND inv_state='no'"),
     one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=? AND inv_state='no'")
   ])
@@ -13157,21 +13159,44 @@ app.get('/tax-summary', async (c) => {
   const remit = round2(num(remitRow.a))
   const remitCnt = num(remitRow.n)
   const due = round2(net - remit)
-  const parts = [`${m} 销项税 ¥${salesTax}（收 ${num(sin.n)} 笔）、进项税 ¥${buyTax}（付 ${num(sout.n)} 笔）`]
-  if (net > 0) parts.push(`按票面该交 ¥${net}`)
-  else if (net < 0) parts.push(`进项比销项多 ¥${round2(-net)}，留到下个月抵`)
-  if (remit > 0) parts.push(`已经上缴 ¥${remit}（${remitCnt} 笔）`)
-  if (due > 0.005 && remit > 0) parts.push(`还差 ¥${due} 没交`)
-  else if (due > 0.005 && !remit) parts.push(`一分还没交`)
-  else if (due < -0.005) parts.push(`交多了 ¥${round2(-due)}（多交的能抵下个月）`)
-  else if (remit > 0) parts.push('刚好交齐')
-  if (taxNoBuy > 0) parts.push(`另有 ¥${taxNoBuy} 是没票/没标票的税额，抵不了，没算进上面的进项`)
-  if (taxNoSales > 0) parts.push(`另有 ¥${taxNoSales} 的收入没票/没标票，也不算销项`)
-  if (num(nout.n)) parts.push(`⚠️ 没票的支出 ${num(nout.n)} 笔共 ¥${noOutAmt}（不能抵税）`)
-  if (num(nin.n)) parts.push(`没票的收入 ${num(nin.n)} 笔共 ¥${noInAmt}`)
+  // 第 37 轮（老板原话）：不用管申报，全部按实际收付入账。
+  // 所以真正要看的不是「按票面该交多少」，而是「实际收进来多少税、付出去多少税、
+  // 交上去多少，手上还压着多少」—— 这才是钱上的事实，跟申报口径无关。
+  // tax_in / tax_out 把「有票 + 没票」都算进来，一分不漏。
+  const taxInAll = round2(salesTax + taxNoSales)
+  const taxOutAll = round2(buyTax + taxNoBuy)
+  const hold = round2(taxInAll - taxOutAll - remit)
+  // 第 37 轮补：含税单的税是随货款一起收进来的，不走「另外收」这条线。
+  // 这块钱不在 hold 里（hold 只算另外收付的税），但要让人知道「有票的单里还藏着多少税」，
+  // 否则老板看到「手上压着 ¥0」会以为这个月一点税都不用交。
+  const embR = (await db.prepare(`SELECT COALESCE(SUM(CASE WHEN tax_kind='含税' THEN COALESCE(tax_amt,0) ELSE 0 END),0) AS a,
+      COALESCE(SUM(CASE WHEN tax_kind='含税' THEN 1 ELSE 0 END),0) AS n FROM orders WHERE month=?`).bind(m).first()) || {}
+  const taxEmbedded = round2(num(embR.a))
+  const taxEmbeddedCnt = num(embR.n)
+  // 主句按「实际收付」讲：收到多少、付出多少、上缴多少、还压着多少。
+  // 「有票/没票」只作为括号里的备查信息，不再是主角 —— 老板说了不管申报口径。
+  const inN = num(sin.n), outN = num(sout.n)
+  const zeroTip = (inN || outN || remit > 0) ? '' : '这个月既没记过收税点、也没记过付税点、也没记过上缴 —— 三样都是 0，不是算错。'
+  const parts = [inN || outN
+    ? `${m}：另外收到的税 ¥${taxInAll}（${inN} 笔）、另外付出去的税 ¥${taxOutAll}（${outN} 笔）`
+    : `${m}：这个月没记过税`]
+  if (zeroTip) parts.push(zeroTip)
+  if (remit > 0) parts.push(`上缴 ¥${remit}（${remitCnt} 笔）`)
+  if (hold > 0.005) parts.push(`手上还压着 ¥${hold} 的税钱没交`)
+  else if (hold < -0.005) parts.push(`交的比收的多 ¥${round2(-hold)}（自己垫的）`)
+  else if (remit > 0) parts.push('正好交清，手上没压税钱')
+  if (taxNoBuy > 0 || taxNoSales > 0) parts.push(`其中没标票的部分：收 ¥${taxNoSales}、付 ¥${taxNoBuy}（只是备查，不影响上面的钱数）`)
+  if (taxEmbedded > 0) parts.push(`另有 ${taxEmbeddedCnt} 张含税单，税 ¥${taxEmbedded} 是含在货款里一起收的，没走「另外收」这条线`)
+  // 第 37 轮：这两句以前写着「不能抵税」—— 那是申报口径的话，老板说了不管申报。
+  // 现在只当「账上少了个标记」的提醒：不影响钱，也不影响利润。
+  if (num(nout.n)) parts.push(`⚠️ 有 ${num(nout.n)} 笔支出共 ¥${noOutAmt} 没标「有票」（不影响收支和利润，只是少个标记）`)
+  if (num(nin.n)) parts.push(`有 ${num(nin.n)} 笔收入共 ¥${noInAmt} 没标「有票」`)
   return c.json({
     ok: true, month: m,
     sales_tax: salesTax, buy_tax: buyTax, net,
+    // 第 37 轮：实际收付口径（老板要看的就是这三个 + hold）
+    tax_in: taxInAll, tax_out: taxOutAll, hold,
+    tax_embedded: taxEmbedded, tax_embedded_count: taxEmbeddedCnt,
     remit, remit_count: remitCnt, due,
     tax_no_sales: taxNoSales, tax_no_buy: taxNoBuy,
     sales_amt: round2(num(sin.a)), buy_amt: round2(num(sout.a)),
@@ -13226,18 +13251,29 @@ app.post('/tax-remit', async (c) => {
   } catch (e) { await opRelease(db, cid, 'tax_remit'); throw e }
   await logAudit(db, '上缴税金', kindT, `${mm} 上缴${kindT} ¥${a}${note && note !== kindT + '上缴' ? '（' + note + '）' : ''}`, 'ledger:' + lid)
   // 顺带把这个月的账面情况回给前端，省一次往返
+  // 第 37 轮：老板说「不用管申报，全部按实际收付入账」。
+  // 所以这里回的话也讲钱：这个月另外收了多少钱的税、另外付了多少、这笔交完一共交了多少、
+  // 手上还压着多少。票面那个数只在一句话的括号里提一下，不当主角。
   const taxRow = (await db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN direction='in' THEN tax ELSE 0 END),0) AS ti,
+      COALESCE(SUM(CASE WHEN direction='out' AND ref_type<>'tax_remit' THEN tax ELSE 0 END),0) AS toall,
       COALESCE(SUM(CASE WHEN direction='in' AND COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS st,
-      COALESCE(SUM(CASE WHEN direction='out' AND COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS bt
+      COALESCE(SUM(CASE WHEN direction='out' AND COALESCE(inv_state,'')='yes' AND ref_type<>'tax_remit' THEN tax ELSE 0 END),0) AS bt
     FROM ledger WHERE month=?`).bind(mm).first()) || {}
   const rm = (await db.prepare(`SELECT COALESCE(${SUM_MONEY('amount')},0) AS a FROM ledger WHERE ref_type='tax_remit' AND direction='out' AND month=?`).bind(mm).first()) || {}
   const netNow = round2(num(taxRow.st) - num(taxRow.bt))
   const remitNow = round2(num(rm.a))
   const dueNow = round2(netNow - remitNow)
+  const tInNow = round2(num(taxRow.ti))
+  const tOutNow = round2(num(taxRow.toall))
+  const holdNow = round2(tInNow - tOutNow - remitNow)
   return c.json({
     ok: true, id: lid, month: mm, amount: a, kind: kindT,
-    line: `记上了：${mm.slice(5)}月 ${kindT}上缴 ¥${a}。这个月按票面该交 ¥${netNow}，已经交了 ¥${remitNow}，` +
-      (dueNow > 0.005 ? `还差 ¥${dueNow}。` : dueNow < -0.005 ? `交多了 ¥${round2(-dueNow)}。` : '刚好交齐。')
+    line: `记上了：${mm.slice(5)}月 ${kindT}上缴 ¥${a}。这个月另外收到税 ¥${tInNow}、另外付出 ¥${tOutNow}，` +
+      `一共上缴 ¥${remitNow}，` +
+      (holdNow > 0.005 ? `手上还压着 ¥${holdNow} 没交（票面参考：该交 ¥${netNow}）。`
+        : holdNow < -0.005 ? `交的比收的多 ¥${round2(-holdNow)}，是自己垫的。`
+          : '正好交清，手上没压税钱。')
   })
 })
 

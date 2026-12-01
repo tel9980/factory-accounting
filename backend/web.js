@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.4.3'
+const WEB_VER = '30.4.5'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -682,24 +682,37 @@ function load(){
   var host=document.getElementById('app');
   host.innerHTML='<div class="empty">算税金…</div>';
   W.api('/tax-summary?month='+encodeURIComponent(m)).then(function(d){
+    var tIn=W.num(d.tax_in), tOut=W.num(d.tax_out), hold=W.num(d.hold);
     var net=W.num(d.net), remit=W.num(d.remit), due=W.num(d.due);
     var h='';
-    h+='<div class="line '+(due>0.005?'warn':'')+'">'+W.esc(d.text||'')+'</div>';
+    h+='<div class="line '+(hold>0.005?'warn':'')+'">'+W.esc(d.text||'')+'</div>';
+    // 第 37 轮：老板原话「不用管申报，全部按实际收付入账」。
+    // 所以最上面三个数讲的是钱：收到多少税、付出去多少税、手上还压着多少。
     h+='<div class="grid">'+
-      kpi('这个月该交',W.money(net),'按票面：销项 − 进项',net>0?'warn':'')+
-      kpi('已经上缴',W.money(remit),(d.remit_count||0)+' 笔','ok')+
-      kpi('还差多少',W.money(due>0?due:0),due<-0.005?('交多了 '+W.money(-due)+'，能抵下个月'):(due>0.005?'还没交完':'交齐了'),due>0.005?'bad':'ok')+
+      kpi('另外收到的税',W.money(tIn),'客户随货款另给的，不算欠款','ok')+
+      kpi('另外付出去的税',W.money(tOut),'付给供应商的，不算成本','ok')+
+      kpi('手上还压着',W.money(hold),hold>0.005?'收进来还没交上去的':(hold<-0.005?'自己垫的 '+W.money(-hold):'收支相抵，没压钱'),hold>0.005?'warn':'ok')+
       '</div>';
-    // 代收 / 代付的税点：这些钱不是自己的收入，但确实是「另外收到的税」
-    h+='<div class="card"><h2>税点是另外收的、另外付的 <span class="sub">不算应收应付，也不算做生意的收入支出</span></h2>';
+    h+='<div class="grid">'+
+      kpi('已经上缴',W.money(remit),(d.remit_count||0)+' 笔','ok')+
+      kpi('按票面参考该交',W.money(net),'销项 − 进项，只当参考',net>0?'':'')+
+      kpi('票面参考差额',W.money(due),due<-0.005?('按票面看交多了 '+W.money(-due)):(due>0.005?'按票面看还没交完':'按票面看交齐了'),'')+
+      '</div>';
+    h+='<div class="card"><h2>这几个数的来历 <span class="sub">有票没票都算，一分不漏；申报口径那三个数只当备查</span></h2>';
     h+='<table class="t"><thead><tr><th>项目</th><th class="num">金额</th><th>说明</th></tr></thead><tbody>';
-    h+='<tr><td>另外收到的税点（销项）</td><td class="num">'+W.money(d.sales_tax)+'</td><td class="note">在单据上「收税点」记的，冲的是税金线，不冲客户的欠款</td></tr>';
-    h+='<tr><td>另外付出去的税点（进项）</td><td class="num">'+W.money(d.buy_tax)+'</td><td class="note">付给供应商的税点</td></tr>';
-    if(W.num(d.tax_no_buy)>0)h+='<tr><td>没票的进项（抵不了）</td><td class="num">'+W.money(d.tax_no_buy)+'</td><td class="note">没标票的税，不能抵</td></tr>';
-    if(W.num(d.tax_no_sales)>0)h+='<tr><td>没票的销项</td><td class="num">'+W.money(d.tax_no_sales)+'</td><td class="note">没票的收入也不算销项</td></tr>';
+    h+='<tr><td>另外收到的税（全部）</td><td class="num">'+W.money(tIn)+'</td><td class="note">收税点时记的，冲的是税金线，不冲客户欠款；有票没票都算</td></tr>';
+    h+='<tr><td>另外付出去的税（全部）</td><td class="num">'+W.money(tOut)+'</td><td class="note">付给供应商的税点，不算采购成本</td></tr>';
+    h+='<tr><td>已经上缴</td><td class="num">'+W.money(remit)+'</td><td class="note">交给税务局的钱，不算经营支出、不减利润</td></tr>';
+    h+='<tr><td><b>手上还压着</b></td><td class="num"><b>'+W.money(hold)+'</b></td><td class="note">= 收到的 − 付出去的 − 交上去的。这块钱不是你的，别当现金花掉</td></tr>';
+    h+='<tr><td class="note" colspan="3" style="padding-top:8px">下面三行是申报口径，按「有票才算」统计的，只给会计备查，不影响上面的钱数：</td></tr>';
+    h+='<tr><td>销项税（有票）</td><td class="num">'+W.money(d.sales_tax)+'</td><td class="note">票面</td></tr>';
+    h+='<tr><td>进项税（有票）</td><td class="num">'+W.money(d.buy_tax)+'</td><td class="note">票面</td></tr>';
+    if(W.num(d.tax_no_buy)>0)h+='<tr><td>没标票的进项</td><td class="num">'+W.money(d.tax_no_buy)+'</td><td class="note">只是账上少个标记，不影响钱</td></tr>';
+    if(W.num(d.tax_no_sales)>0)h+='<tr><td>没标票的销项</td><td class="num">'+W.money(d.tax_no_sales)+'</td><td class="note">同上，不影响钱</td></tr>';
+    if(W.num(d.tax_embedded)>0)h+='<tr><td>含税单里含的税</td><td class="num">'+W.money(d.tax_embedded)+'</td><td class="note">'+(d.tax_embedded_count||0)+' 张含税单，税含在货款里一起收，没走「另外收」这条线</td></tr>';
     h+='</tbody></table></div>';
     host.innerHTML=h;
-    document.getElementById('sum').textContent=m+'：该交 '+W.money(net)+'，已交 '+W.money(remit);
+    document.getElementById('sum').textContent=m+'：收 '+W.money(tIn)+' · 付 '+W.money(tOut)+' · 压着 '+W.money(hold);
     loadList(m);
   }).catch(function(e){
     host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';

@@ -1544,15 +1544,19 @@
       <view class="empty" wx:if="{{errs.tax}}">⚠️ 没拉出来（不是没有）· 点这里重试<text class="cfl" bindtap="loadTaxSummary">　重试</text></view>
       <view wx:if="{{tax}}">
         <view class="prev-h">税金　{{tax.month}}</view>
-        <view class="plrow"><text class="pll">销项税（收进来的税）</text><text class="plv">{{tax.sales_tax}}</text></view>
-        <view class="plrow"><text class="pll">进项税（付出去的税）</text><text class="plv">{{tax.buy_tax}}</text></view>
-        <view class="plrow"><text class="pll strong">这个月大概要交</text><text class="plv ok">¥{{tax.net}}</text></view>
-        <view class="plrow" wx:if="{{tax.tax_no_buy > 0}}"><text class="pll">没票/没标票的税额</text><text class="plv bad">¥{{tax.tax_no_buy}}（抵不了）</text></view>
-        <view class="plrow" wx:if="{{tax.tax_no_sales > 0}}"><text class="pll">没票的收入里的税额</text><text class="plv">¥{{tax.tax_no_sales}}（不算销项）</text></view>
+        <!-- 第 37 轮：老板原话「不用管申报，全部按实际收付入账」。
+             所以先说钱：另外收到多少、另付出去多少、交上去多少、手上还压着多少。
+             申报口径那三个（销项/进项/该交）挪到下面当备查，不删 —— 会计偶尔要看。 -->
+        <view class="plrow"><text class="pll">另外收到的税</text><text class="plv">¥{{tax.tax_in}}</text></view>
+        <view class="plrow"><text class="pll">另外付出去的税</text><text class="plv">¥{{tax.tax_out}}</text></view>
+        <view class="plrow"><text class="pll">已经上缴</text><text class="plv">{{tax.remit_count || 0}} 笔 ¥{{tax.remit}}</text></view>
+        <view class="plrow"><text class="pll strong">手上还压着</text><text class="plv {{tax.hold > 0.005 ? 'bad' : 'ok'}}">¥{{tax.hold}}</text></view>
         <view class="plrow"><text class="pll">没票的支出</text><text class="plv bad">{{tax.no_inv_out.count}} 笔 ¥{{tax.no_inv_out.amount}}</text></view>
         <view class="plrow"><text class="pll">没票的收入</text><text class="plv">{{tax.no_inv_in.count}} 笔 ¥{{tax.no_inv_in.amount}}</text></view>
         <view class="tip">{{tax.text}}</view>
-        <view class="tip" wx:if="{{tax.by_account.length}}">按账户：<text wx:for="{{tax.by_account}}" wx:key="account">{{item.account}}　收{{item.in_amt}} / 付{{item.out_amt}} / 税{{item.tax_in}}·{{item.tax_out}}；</text></view>
+        <view class="plrow" wx:if="{{tax.tax_embedded > 0}}"><text class="pll">含税单里含的税</text><text class="plv">{{tax.tax_embedded_count}} 张 ¥{{tax.tax_embedded}}</text></view>
+        <view class="tip">备查（有票才算）：销项 ¥{{tax.sales_tax}} / 进项 ¥{{tax.buy_tax}} / 票面参考差额 ¥{{tax.net}}<text wx:if="{{tax.tax_no_buy > 0}}">；没标票的进项 ¥{{tax.tax_no_buy}}</text><text wx:if="{{tax.tax_no_sales > 0}}">；没标票的收入税额 ¥{{tax.tax_no_sales}}</text>　这些都只是备查，不影响上面的钱数</view>
+        <view class="tip" wx:if="{{tax.by_account.length}}">按账户：<text wx:for="{{tax.by_account}}" wx:key="name">{{item.name}}　收{{item.in_amt}} / 付{{item.out_amt}} / 税{{item.tax_in}}·{{item.tax_out}}；</text></view>
       </view>
       <view wx:if="{{rv_busy && !rv}}" class="tip">正在算报表…</view>
       <view wx:if="{{rv_err && !rv}}" class="tip">报表没拉出来。<button class="btn ghost" size="mini" bindtap="loadReportView">再试一次</button></view>

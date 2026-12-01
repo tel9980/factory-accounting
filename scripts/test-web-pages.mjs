@@ -138,6 +138,19 @@ console.log('\n[2] 年度总账与封账单：0 印成 0、宽表在手机上能
 // ── 3. 工资单：手机上合计行和表头藏同样的列（以前合计整体错两格） ──
 console.log('\n[3] 工资单：表头与合计行藏同样的列、tip 里有电话')
 {
+  // 第 37 轮修：这一段以前假设「计件工资」模块是开着的。但 smoke-write.mjs 最后一步
+  // 会 POST /modules {reset:true} 把模块开关恢复成出厂默认，而出厂默认里计件工资是关的
+  // （MODULES 里 wage 的 def 是 0 —— 一人财务多数不按件算钱）。于是「先跑 smoke-write
+  // 再跑本脚本」时 /payroll-link 回 403 module_off，5 条断言集体假红。
+  // 这里自己先把 wage 打开，跑完恢复，不再依赖别人留下的开关状态。
+  const modBefore = await call('GET', '/modules')
+  const offBefore = (modBefore.d && modBefore.d.off) || []
+  const wageWasOff = offBefore.indexOf('wage') >= 0
+  if (wageWasOff) {
+    const set = await call('POST', '/modules', { off: offBefore.filter((k) => k !== 'wage') })
+    if (set.status !== 200) no('打不开计件工资模块', set.d)
+    else console.log('  ℹ 计件工资模块原来是关着的（出厂默认关），本段临时打开，跑完恢复')
+  }
   const l = await call('GET', '/payroll-link?month=' + MM)
   const p = await page(pathOf(l.d && l.d.url))
   eq('工资单能打开', p.status, 200)
@@ -150,6 +163,11 @@ console.log('\n[3] 工资单：表头与合计行藏同样的列、tip 里有电
   isTrue('签字栏有横线（能签字）', p.text.includes('____'))
   isTrue('tip 不会被打印规则藏掉（print 只藏 .wxtip）', /@media print\s*\{[\s\S]*?\.wxtip\s*\{\s*display\s*:\s*none/.test(p.text))
   isTrue('打印时 .tip 改成灰字而不是隐藏', /\.tip\s*\{\s*color\s*:\s*#555/.test(p.text))
+  if (wageWasOff) {
+    const back = await call('POST', '/modules', { off: offBefore })
+    if (back.status !== 200) no('跑完没能把计件工资关回去', back.d)
+    else console.log('  ℹ 计件工资已恢复成「关着」')
+  }
 }
 
 // ── 4. 批量打对账单：最后一张带 .last，不多印空白页 ──

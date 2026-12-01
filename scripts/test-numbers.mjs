@@ -52,7 +52,7 @@ const post = async (p, body) => {
 
 // 一张快照：把「同一个数字的几种说法」一次全取回来，摊平成纯数字
 const snap = async () => {
-  const [dash, arSum, arCat, apSum, apCat, aging, accounts, monthRep, repView, flows, taxSum, trial, monthly, yearly, arList] = await Promise.all([
+  const [dash, arSum, arCat, apSum, apCat, aging, accounts, monthRep, repView, flows, taxSum, trial, monthly, yearly] = await Promise.all([
     call('/dashboard'),
     call('/ar-summary'),
     call('/ar-by-category?month=' + MONTH),
@@ -66,8 +66,7 @@ const snap = async () => {
     call('/tax-summary?month=' + MONTH),
     call('/archive-json?kind=trial&from=' + MONTH + '-01&to=' + TODAY),
     call('/archive-json?kind=monthly&month=' + MONTH),
-    call('/archive-json?kind=yearly&year=' + YEAR),
-    call('/ar?status=open&size=2000')
+    call('/archive-json?kind=yearly&year=' + YEAR)
   ])
   const D = dash.d || {}
   const sheet = (r, name) => (((r.d && r.d.sheets) || []).find((x) => x.name === name) || {}).rows || []
@@ -83,7 +82,16 @@ const snap = async () => {
   const bs = (repView.d && repView.d.bs) || {}
   const bsFind = (list, label) => r2((((list || []).find((x) => String(x.label) === label) || {}).value))
   const cashRow = ((bs.assets || [])[0] || {})
-  const list = Array.isArray(arList.d) ? arList.d : ((arList.d && (arList.d.list || arList.d.results)) || [])
+  // 第 37 轮修：以前写 `/ar?status=open&size=2000` —— `size` 后端根本不认（参数名是 limit，
+  // 而且 pageArgs 把上限卡在 200），所以这条断言一直只拿前 60 行。全新库未结清单不到 60 笔
+  // 时碰巧相等，一旦超过就假红。现在按 offset/limit 翻页取全，才真的「逐笔相加」。
+  const list = []
+  for (let off = 0; off < 20000; off += 200) {
+    const pg = await call('/ar?status=open&limit=200&offset=' + off)
+    const part = Array.isArray(pg.d) ? pg.d : ((pg.d && (pg.d.list || pg.d.results)) || [])
+    for (const x of part) list.push(x)
+    if (part.length < 200) break
+  }
   const F = flows.d || {}
   const T = taxSum.d || {}
   const MR = monthRep.d || {}
