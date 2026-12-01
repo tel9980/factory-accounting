@@ -114,12 +114,13 @@ async function mainFlow() {
   const accId = (Array.isArray(accRows) && accRows[0] && accRows[0].id) || 1
 
   // 分类 + 预算
-  await step('建支出分类', 'POST', '/categories', { name: TAG + '分类', kind: 'expense' })
+  // 分类的字段是 type（不是 kind）：以前发 kind 被静默丢掉，建出来的分类没有收支方向
+  await step('建支出分类', 'POST', '/categories', { name: TAG + '分类', type: 'out' })
   await step('设分类预算', 'POST', '/budgets', { category: TAG + '分类', amount: 5000 })
 
   // 应收：开单 → 收款 → 核销
   await step('开一张应收单', 'POST', '/orders', {
-    customer: TAG + '客户', item_name: '测试件', price: 1000, qty: 1, date: TODAY
+    customer: TAG + '客户', item_name: '测试件', price: 1000, date: TODAY
   })
   const ar = await call('GET', '/ar?status=all&kw=' + encodeURIComponent(TAG + '客户') + '&limit=5')
   const arList = Array.isArray(ar.data) ? ar.data : (ar.data && ar.data.rows) || []
@@ -130,7 +131,9 @@ async function mainFlow() {
   if (orderId) {
     await step('改单（补成本）', 'PATCH', `/orders/${orderId}`, { cost: 600 })
     await step('记一笔收款', 'POST', `/orders/${orderId}/receive`, { amount: 400, account_id: accId, date: TODAY })
-    await step('更新生产进度', 'PATCH', `/orders/${orderId}/progress`, { step: '开料', qty: 1 })
+    // 进度接口只认 progress / operator（没有 step、qty）：以前发 step 被静默丢掉，
+    // 进度其实一个字都没写进去，测试却一直是绿的。
+    await step('更新生产进度', 'PATCH', `/orders/${orderId}/progress`, { progress: '开料', operator: '冒烟' })
     await step('改状态', 'POST', `/orders/${orderId}/status`, { status: 1 })
     await step('核销一部分', 'POST', `/orders/${orderId}/writeoff`, { amount: 100, reason: '冒烟核销' })
     await step('报价单转单前先建报价', 'POST', '/quotes', { party: TAG + '客户', item: '测试件', qty: 1, cost: 600, price: 1000 })
@@ -150,13 +153,14 @@ async function mainFlow() {
   const advs = await call('GET', '/advances?type=in')
   const advList = (advs.data && (advs.data.rows || advs.data)) || []
   const advId = advList[0] && advList[0].id
-  if (advId && orderId) await step('预收抵扣到订单', 'POST', `/orders/${orderId}/apply-advance`, { advance_id: advId, amount: 100 })
+  // 抵扣接口只认 amount（抵多少）；抵哪笔预收由后端按先进先出自己挑，前端也只发 amount
+  if (advId && orderId) await step('预收抵扣到订单', 'POST', `/orders/${orderId}/apply-advance`, { amount: 100 })
 
   // 实报实销（老板要的口径）：实际收付跟当初记的不一样，按实际记
   //   · 多收/多付 → 多出来的记预收/预付
   //   · 少收/少付 + settle → 差额记尾差核销，单子算结清（不进现金流）
   await step('开一张应收单（实收有出入）', 'POST', '/orders', {
-    customer: TAG + '实收客户', item_name: '实收件', price: 1000, qty: 1, date: TODAY
+    customer: TAG + '实收客户', item_name: '实收件', price: 1000, date: TODAY
   })
   const ar2 = await call('GET', '/ar?status=all&kw=' + encodeURIComponent(TAG + '实收客户') + '&limit=5')
   const ar2List = Array.isArray(ar2.data) ? ar2.data : (ar2.data && ar2.data.rows) || []
@@ -167,7 +171,7 @@ async function mainFlow() {
     if (r1 && Math.abs(num0(r1.over) - 200) < 0.01) ok('多收的 200 记成预收', 'over=200')
     else no('多收的 200 记成预收', r1 ? JSON.stringify(r1) : '接口失败')
     await step('开第二张应收单（要抹零）', 'POST', '/orders', {
-      customer: TAG + '抹零客户', item_name: '抹零件', price: 1000, qty: 1, date: TODAY
+      customer: TAG + '抹零客户', item_name: '抹零件', price: 1000, date: TODAY
     })
     const ar3 = await call('GET', '/ar?status=all&kw=' + encodeURIComponent(TAG + '抹零客户') + '&limit=5')
     const ar3List = Array.isArray(ar3.data) ? ar3.data : (ar3.data && ar3.data.rows) || []
@@ -185,7 +189,7 @@ async function mainFlow() {
 
   // 应付：进货 → 付款 → 核销
   await step('开一张应付单', 'POST', '/payables', {
-    supplier: TAG + '供应商', item_name: '原材料', amount: 800, date: TODAY
+    supplier: TAG + '供应商', remark: '原材料', amount: 800, date: TODAY
   })
   const ap = await call('GET', '/ap?status=all&kw=' + encodeURIComponent(TAG + '供应商') + '&limit=5')
   const apList = Array.isArray(ap.data) ? ap.data : (ap.data && ap.data.rows) || []
@@ -197,7 +201,7 @@ async function mainFlow() {
 
   // 应付也按实际：多付记预付、少付抹零结清
   await step('开一张应付单（实付有出入）', 'POST', '/payables', {
-    supplier: TAG + '实付供应商', item_name: '实付款', amount: 600, date: TODAY
+    supplier: TAG + '实付供应商', remark: '实付款', amount: 600, date: TODAY
   })
   const ap2 = await call('GET', '/ap?status=all&kw=' + encodeURIComponent(TAG + '实付供应商') + '&limit=5')
   const ap2List = Array.isArray(ap2.data) ? ap2.data : (ap2.data && ap2.data.rows) || []
@@ -208,7 +212,7 @@ async function mainFlow() {
     else no('多付的 100 记成预付', p1 ? JSON.stringify(p1) : '接口失败')
   } else no('实付供应商能查回来', '/ap 里找不到刚开的单')
   await step('开第二张应付单（要抹零）', 'POST', '/payables', {
-    supplier: TAG + '抹零供应商', item_name: '抹零款', amount: 600, date: TODAY
+    supplier: TAG + '抹零供应商', remark: '抹零款', amount: 600, date: TODAY
   })
   const ap3 = await call('GET', '/ap?status=all&kw=' + encodeURIComponent(TAG + '抹零供应商') + '&limit=5')
   const ap3List = Array.isArray(ap3.data) ? ap3.data : (ap3.data && ap3.data.rows) || []
@@ -269,7 +273,7 @@ async function mainFlow() {
   await step('对账结论确认', 'POST', '/recon-confirm', { party: TAG + '客户', type: 'ar', month: TODAY.slice(0, 7) }, { allow: [400] })
   await step('一句话记账', 'POST', '/quick', { text: '收' + TAG + '客户加工费800' })
   await step('粘贴预览', 'POST', '/parse-import', { type: 'ar', text: TAG + '客户,500,' + TODAY }, { allow: [400] })
-  await step('粘贴导入', 'POST', '/import-rows', { type: 'ar', text: TAG + '客户,500,' + TODAY, date: TODAY }, { allow: [400] })
+  await step('粘贴导入', 'POST', '/import-rows', { type: 'ar', text: TAG + '客户,500,' + TODAY }, { allow: [400] })
   await step('生成月报包', 'POST', '/month-pack-run', { month: TODAY.slice(0, 7) }, { allow: [400, 409] })
   await step('净值快照', 'POST', '/networth-snapshot', {}, { allow: [409] })
   await step('预提/摊销/折旧', 'POST', '/run-accrual', { month: TODAY.slice(0, 7) }, { allow: [400, 409] })

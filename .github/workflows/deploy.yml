@@ -90,6 +90,15 @@ jobs:
         run: node scripts/gen-guide.mjs --check
       - name: 镜像版本号（compose / README / DEPLOYMENT）一致
         run: node scripts/check-version.mjs
+      # 写接口字段契约：后端每条 POST/PATCH 解构了哪些字段，是静态从 index.js 扫出来的。
+      # 加了字段忘了重新生成 → 这里红（否则契约表会悄悄过期，守卫就形同虚设）。
+      - name: 写接口字段契约是不是最新的
+        run: node scripts/gen-field-contract.mjs --check
+      # 调用点（网页端 / 小程序 / 测试脚本）发的字段，后端到底认不认。
+      # 这一类错是静默的：发 created_at 其实叫 date、发 balance 其实叫 opening、
+      # 发 qty 后端根本没有这个字段 —— 接口回 200，字段被丢掉，只有账不对的时候才发现。
+      - name: 调用点发的字段后端认不认
+        run: node scripts/check-fields.mjs
       - name: 合批回归（首屏 18 个请求不许退回逐个发）
         run: node scripts/test-batch.mjs
       - name: 口令排队回归（401 的请求要排队重放，不许悄悄丢掉）
@@ -173,7 +182,10 @@ jobs:
         # 偶尔就把「还没起来」当成「接口坏了」，红一次要重跑整个 job。
         # 现在每 1 秒问一次 /version，最多等 90 秒；等不到就把日志打出来再失败。
         run: |
-          nohup npx wrangler dev --local --port 8791 --ip 127.0.0.1 > /tmp/wd.log 2>&1 &
+          # STRICT_FIELDS=1：写接口收到「自己不认识的字段」直接 400（线上永远不设这个值 ——
+          # 老版本小程序装在用户手机上强更不了，一 400 用户只会觉得「点了没反应」）。
+          # 只有在 CI 里才把这条静默错误变成硬错误，测试脚本发错字段当场红。
+          nohup npx wrangler dev --local --port 8791 --ip 127.0.0.1 --var STRICT_FIELDS:1 > /tmp/wd.log 2>&1 &
           for i in $(seq 1 90); do
             if curl -sf http://127.0.0.1:8791/version > /dev/null 2>&1; then echo "服务起来了（等了 ${i}s）"; exit 0; fi
             sleep 1
@@ -373,6 +385,10 @@ jobs:
       # 合计行有没有和表头藏同样的列、改账期会不会失效、客户名里的 HTML 有没有被转义。
       - name: 网页端回归（打印页 / 客户对账页 / 电脑看账台）
         run: node scripts/test-web-pages.mjs --base http://127.0.0.1:8791 --key 8888
+      # 字段守卫：这条服务是用 --var STRICT_FIELDS:1 起的，所以「发了这条接口不认识的字段」
+      # 会直接 400。这个脚本既验严格模式（400 + 说清认什么），也验影子模式（照常放行 + 记一笔）。
+      - name: 写接口字段守卫（发错字段当场红，不再静默丢掉）
+        run: node scripts/test-fields.mjs --base http://127.0.0.1:8791 --key 8888
       # 账套口径核验：同一个「净利」在七个页面上必须一样，桥接行要能解释每一类流水。
       # 这几条以前没有任何自动化断言，只能靠人拿纸算 —— 第 21 轮就是这么查出四个错的。
       - name: 账套口径核验（净利七处对齐 / 桥接行覆盖 / 打印页不缺格）

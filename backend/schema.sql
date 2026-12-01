@@ -822,3 +822,17 @@ CREATE TABLE IF NOT EXISTS auth_fails (
   first_at INTEGER DEFAULT 0,
   locked_until INTEGER DEFAULT 0
 );
+
+-- 字段守卫的影子统计：谁在发这条接口不认识的字段。
+-- 存在的意义：接口解构里没写的字段会被静默丢掉，用户那边只表现为「账不对」。
+-- 生产不拦（老版本小程序强更不了），只在这里留一行；CI 里 STRICT_FIELDS=1 直接 400。
+-- 同一「路由 + 字段组合」只记一次（isolate 内去重），n 是见过几次。
+CREATE TABLE IF NOT EXISTS field_drift (
+  route TEXT NOT NULL,
+  fields TEXT NOT NULL,
+  path TEXT DEFAULT '',
+  n INTEGER DEFAULT 0,
+  first_at TEXT,
+  last_at TEXT,
+  PRIMARY KEY (route, fields)
+);

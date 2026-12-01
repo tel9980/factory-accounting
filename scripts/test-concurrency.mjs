@@ -368,7 +368,7 @@ const main = async () => {
   // ── 十八、同一笔借款，两个人同时还本金 ─────────────────────────
   console.log('\n[18] 同一笔借款，两个人同时点「还本金」')
   {
-    const cr = await post('/debts', { lender: TAG + '银行', principal: 1000, kind: 'bank', pay_kind: 'interest', date: TODAY })
+    const cr = await post('/debts', { lender: TAG + '银行', principal: 1000, kind: 'bank', pay_kind: 'interest', start_date: TODAY })
     const did = num0(cr.d && cr.d.id)
     const rs = await par([
       () => post(`/debts/${did}/repay`, { amount: 1000, kind: 'principal', date: TODAY }),

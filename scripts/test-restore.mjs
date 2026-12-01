@@ -106,7 +106,8 @@ async function main() {
   // 票据状态字段叫 inv（'yes'/'no'），不是 inv_state
   const rc = await post(`/orders/${oid}/receive`, { amount: 800, account_id: accCash, date: TODAY, inv: 'yes', inv_no: TAG + 'FP1', tax: 72 })
   eq('收款（带票号 / 税额）', rc.s, 200)
-  const wo = await post(`/orders/${oid}/writeoff`, { amount: 50, reason: '抹零', date: TODAY })
+  // 核销只认 amount / reason（日期就是当天，界面上也没有这一天可选）
+  const wo = await post(`/orders/${oid}/writeoff`, { amount: 50, reason: '抹零' })
   eq('核销一部分（写 written_off / rev）', wo.s, 200)
 
   const p1 = await post('/payables', { supplier: TAG + '供', amount: 1500, category: '硫酸', remark: TAG + '备注', due_date: TODAY, tax_kind: '含税', tax_rate: 13 })
@@ -137,7 +138,8 @@ async function main() {
   await post('/party-terms', { party: TAG + '甲', term_days: 45, recon_cycle: 30, recon_day: 5, note: TAG + '账期' })
   await post('/profiles', { party: TAG + '甲', phone: '13800001111', contact: TAG + '联系人', addr: TAG + '地址' })
   await post('/credit-limits', { party: TAG + '甲', limit_amount: 5000 })
-  await post('/fixed-expenses', { name: TAG + '房租', amount: 6000, category: '房租', day: 5 })
+  // 路由叫 /fixed（不是 /fixed-expenses），而且没有 name 字段，说明写进 remark
+  await post('/fixed', { amount: 6000, category: '房租', day: 5, remark: TAG + '房租' })
 
   // ── 2. 备份 ─────────────────────────────────────────────────
   const bak = await post('/cloud-backup', { note: TAG })

@@ -44,7 +44,7 @@ npx wrangler d1 execute factory-db2 --remote --file=schema.sql   # 建了 DB2 �
 npx wrangler d1 execute factory-db3 --remote --file=schema.sql   # 建了 DB3 才要
 ```
 
-**一个 `schema.sql` 就够**：它会建出全部 60 张表、索引和 `month` 列的触发器，
+**一个 `schema.sql` 就够**：它会建出全部 61 张表、索引和 `month` 列的触发器，
 不用再手工 ALTER、也不用单独跑别的脚本。重复执行是安全的（都是 `IF NOT EXISTS`）。
 
 > 历史坑：2026-11 之前 `schema.sql` 是「线上库更新、文件没跟上」的状态，
@@ -354,7 +354,7 @@ node scripts/build-exe.mjs --out dist
 > `Cannot find module`。以前这两处文档都是那样写的（第 16 轮 C4 修）。
 
 脚本会 esbuild 打包 → 生成 SEA blob（`schema.sql` 作为资源塞进去）→ postject 注入 →
-**自己跑一遍自测**（`/version` 版本号、落地页、建库 60 张表），不通就报错退出。
+**自己跑一遍自测**（`/version` 版本号、落地页、建库 61 张表），不通就报错退出。
 macOS 上会自己处理代码签名（先去掉签名，注入完再 ad-hoc 签）。
 
 ### 4.4 本机版的注意事项

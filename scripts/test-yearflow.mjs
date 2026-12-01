@@ -82,11 +82,15 @@ const run = async () => {
     if (!row) { console.log('  找不到 ' + mm + ' 的单（/ar 没带出来）'); bad++ }
     else {
       const amt = r2(row.price * 0.6)
-      const rr = await post('/orders/' + row.id + '/receive', { amount: amt, account: accId, date: d })
+      // 字段是 account_id（不是 account）：以前发 account 被静默丢掉 → 收款不落账户，
+      // 现金余额和「本月到手」全对不上，但接口回 200，一点错都看不出来。
+      const rr = await post('/orders/' + row.id + '/receive', { amount: amt, account_id: accId, date: d })
       if (rr.status !== 200) { console.log('  收款失败 ' + mm + ' ' + rr.status + ' ' + JSON.stringify(rr.d).slice(0, 80)); bad++ }
       expectArInc = r2(expectArInc - amt); expectCashInc = r2(expectCashInc + amt)
     }
-    const re = await post('/expenses', { category: '其他', amount: 3000, note: TAG + '月度开销' + m, date: d, account_id: accId, confirm_dup: true })
+    // 备注字段在 /expenses 上叫 remark（不是 note）——第一版发 note 被静默丢掉，
+    // 这正是这轮要消灭的那类错，顺手改掉。
+    const re = await post('/expenses', { category: '其他', amount: 3000, remark: TAG + '月度开销' + m, date: d, account_id: accId, confirm_dup: true })
     if (re.status !== 200) { console.log('  记支出失败 ' + mm + ' ' + re.status + ' ' + JSON.stringify(re.d).slice(0, 80)); bad++ }
     expectCashInc = r2(expectCashInc - 3000)
   }

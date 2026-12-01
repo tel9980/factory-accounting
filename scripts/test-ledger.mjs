@@ -138,7 +138,8 @@ const main = async () => {
         // 建单本身会让毛利 +3000，所以核销前先重新取一次基线，只看核销这一步
         const aOrder = await snap()
         near('P2 建单 5000/成本 2000 → 净利 +3000', aOrder.kpiProfit - a.kpiProfit, 3000, 0.02)
-        const wo = await post('/orders/' + oid + '/writeoff', { amount: 800, reason: '口径测试核销', date: TODAY })
+        // 核销只认 amount / reason（没有日期字段，核销就记在当天）
+        const wo = await post('/orders/' + oid + '/writeoff', { amount: 800, reason: '口径测试核销' })
         if (wo.status !== 200 || (wo.d && wo.d.ok === false)) no('核销 800', wo.status + ' ' + wo.txt.slice(0, 150))
         else {
           const b = await snap()
@@ -152,13 +153,15 @@ const main = async () => {
     }
     // 豁免应付 = 收益（要加回来，别当损失扣）
     const a2 = await snap()
-    const np = await post('/payables', { supplier: SUP, item: '口径料', amount: 3000, date: TODAY, client_id: 'p-' + tag })
+    // 应付没有「品名」这一列（payables 表就没有 item），以前这里发 item 被静默丢掉，
+    // 现在挪进 remark，字段契约检查就不会再报。
+    const np = await post('/payables', { supplier: SUP, remark: '口径料', amount: 3000, date: TODAY, client_id: 'p-' + tag })
     if (np.status !== 200 || (np.d && np.d.ok === false)) no('建应付 3000', np.status + ' ' + np.txt.slice(0, 150))
     else {
       const pid = await pickLast('/ap?status=all&limit=200', 'supplier', SUP)
       if (!pid) no('/ap 里能找回刚建的应付（supplier=' + SUP + '）')
       else {
-        const wg = await post('/payables/' + pid + '/writeoff', { amount: 300, reason: '口径测试豁免', date: TODAY })
+        const wg = await post('/payables/' + pid + '/writeoff', { amount: 300, reason: '口径测试豁免' })
         if (wg.status !== 200 || (wg.d && wg.d.ok === false)) no('豁免应付 300', wg.status + ' ' + wg.txt.slice(0, 150))
         else {
           const b2 = await snap()

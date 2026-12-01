@@ -68,7 +68,9 @@ console.log('\n[1] 员工口令不能清库、不能导全量、不能覆盖恢�
 {
   await call('POST', '/modules', { off: [] })
   // 明文口令只在「新建」的响应里出现一次（库里存的是哈希）
-  const made = await call('POST', '/staff-users', { name: TAG + '员工', modules: ['ar', 'ap', 'expense', 'import'] })
+  // 字段叫 mods（不是 modules）：以前发 modules 被静默丢掉，建出来的员工没有任何模块权限，
+  // 而这条测试还以为自己验了「带权限建员工」。
+  const made = await call('POST', '/staff-users', { name: TAG + '员工', mods: ['ar', 'ap', 'expense', 'import'] })
   const pin = made.d && made.d.pin && String(made.d.pin).length >= 4 ? String(made.d.pin) : null
   if (!pin) {
     no('新建员工时后端没回明文口令，后面几条没法验', '响应里没有 pin：' + JSON.stringify(made.d))

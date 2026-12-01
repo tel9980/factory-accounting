@@ -2,7 +2,7 @@
 
 面向**以收取加工费为主要收入**的小型工厂：记录应收（客户欠我）、应付（我欠供应商）、日常支出、批量导入、对账、报表与备份。**零服务器成本**，小白也能自己部署使用。
 
-> 本文带日期的迭代记录是历史快照，数字以当前版本为准（当前：434 个接口 / 60 张表 / 265 个前端调用）。
+> 本文带日期的迭代记录是历史快照，数字以当前版本为准（当前：434 个接口 / 61 张表 / 265 个前端调用）。
 
 ## 技术架构
 
@@ -96,7 +96,7 @@ docs/               文档
 
 ## 快速开始
 
-1. **后端**：`cd backend && npm install`，把 `wrangler.toml` 里的 `database_id` 换成你的 D1 库，然后把 `schema.sql` 灌进库（**新装只用这一个文件就能建全 60 张表**）：`npx wrangler d1 execute factory-db --remote --file=schema.sql`，再 `npx wrangler deploy`。
+1. **后端**：`cd backend && npm install`，把 `wrangler.toml` 里的 `database_id` 换成你的 D1 库，然后把 `schema.sql` 灌进库（**新装只用这一个文件就能建全 61 张表**）：`npx wrangler d1 execute factory-db --remote --file=schema.sql`，再 `npx wrangler deploy`。
    - 灌之前先跑一次自检：`node scripts/check.mjs`（不需要联网、不碰数据）。它会检查路由有没有重名、`schema.sql` 能不能一次建出新库、代码里写死的 677 条 SQL 在这种新库上跑不跑得通、前端的 265 个接口调用后台有没有、页面 wxml 绑的方法在 js 里存不存在。CI 里部署前也会先跑这一遍。
 2. **前端**：微信开发者工具导入 `frontend` 目录，把 `frontend/pages/index/index.js` 顶部 `API_BASE` 改成你的 Worker 地址。
 3. **上线**：微信公众平台把该域名加进 `request` 合法域名；本地调试勾选「不校验合法域名」。
@@ -187,7 +187,7 @@ node scripts/build-exe.mjs --out dist
 > ⚠️ `scripts/` 在**仓库根**，不在 `backend/` 里。以前这里写成 `cd backend` 之后直接跑
 > `node scripts/build-exe.mjs`，照抄一定 `Cannot find module`（第 16 轮 C4 修）。
 
-打完脚本会**自己跑一遍**：起服务、打 `/version`（版本号对不对）、打开落地页、确认建库 60 张表——
+打完脚本会**自己跑一遍**：起服务、打 `/version`（版本号对不对）、打开落地页、确认建库 61 张表——
 不通就直接红，不会把坏文件发出去。CI 里三个平台各跑一次。
 
 ### 本机版和线上版的差别
@@ -401,7 +401,7 @@ node scripts/build-exe.mjs --out dist
 140. ✅ **月度对账小结**（这个月和谁对过、差多少、补了几笔、还有谁没对，一页说清，可直接发微信）：`GET /recon-month?month=&type=ar|ap` 返回 reconciled/match/diff/fixed_count/fixed_amount/open_diff/never_count/never_left/statements/disputes + `text`（厂名抬头、对过几家、补记几笔合计、有差异不补的名单、还没处理完几家、没对过的几家及欠款、发出对账单几份/异议几份、对账的日子、一句建议）；前端报表页「📋 出本月对账小结」，可复制文字或存成图片。补记金额从台账备注「补记 X 元」里读回，无需另存字段。
 141. ✅ **导入批次能追回单据**（以前导入只记「某天导了几条」，出了错不知道是哪一笔、也反查不到）：`orders/payables/ledger/loans` 新增 `import_batch` 列，导入时每笔打上批次号（形如 `IM2026111611351591`）；`import_log` 同步存 `batch`。新增 `GET /import-log/:id` 返回这一批**到底导了哪几笔、现在什么状态**（单位/金额/已收已付/核销/还欠/是否已结清/已被删几笔），导入记录里点「看这几笔」直接展开；单据「明细」里多一行「导入来源：11-16 11:35 · 粘贴导入 · 这批共 2 笔 5000 元」，手工录的单不显示。这样一批导错时，能先看清这批含哪些单，再决定撤回还是逐笔改。
 142. ✅ **本月财务流程清单**（小白最容易漏步骤，首页直接给出 5 步走到哪了）：`GET /pipeline?month=` 返回五步状态 —— ①把单子录进来（应收/应付/支出笔数）②和客户供应商对账（对过几家、一致几家、有差异几家）③把差异处理掉（还有几家没处理完；一致但对过的不算未处理）④出一页月度小结 ⑤结账归档；每步带 done、detail、tip 和该跳的页面，另有 done_count/percent/next_key/advice。前端首页「本月财务流程 X/5」卡片：进度条 + 五步逐条（✓/序号，当前该做的标黄）＋「去办 ›」直达对应页；出月度对账小结时自动打第 4 步的勾（`POST /pipeline-summary {month}`，存 settings.pipeline_summary）。
-143. ✅ **整库备份 / 搬家**（防误删、防停机、想换账户或换环境重建）：`GET /export-all` 把数据库里**每一张表**原样导出成一个 JSON 包（自动枚举 `sqlite_master`，60 张表、带 `kind:'factory-accounting-full'` 标记、`at` 时间、`counts` 行数、`book` 厂名），**访问口令与员工口令不进包**（包常被转发到微信/网盘）；`POST /import-all {pkg, mode:'replace'|'merge', confirm:'覆盖'}` 整包灌回：replace 先清表再按原 id 灌（必须 `confirm:'覆盖'`，动手前自动留一份本地快照，灌完把当前口令放回去，口令不会被包覆盖），merge 只补缺的行；逐表返回 done/skipped，缺表或灌失败会写明原因。内部表 `_cf_KV` 这类下划线表自动跳过（否则 SELECT 会 500）。前端报表页备份区「📦 整库备份」（可复制 JSON 或存成 .json 文件转发）与「📦 从整库包恢复」（弹窗要手输「覆盖」才执行）。**换手机其实不用备份**：新手机装好、输同一个访问口令，数据就在云端——这点已写进界面提示。
+143. ✅ **整库备份 / 搬家**（防误删、防停机、想换账户或换环境重建）：`GET /export-all` 把数据库里**每一张表**原样导出成一个 JSON 包（自动枚举 `sqlite_master`，61 张表、带 `kind:'factory-accounting-full'` 标记、`at` 时间、`counts` 行数、`book` 厂名），**访问口令与员工口令不进包**（包常被转发到微信/网盘）；`POST /import-all {pkg, mode:'replace'|'merge', confirm:'覆盖'}` 整包灌回：replace 先清表再按原 id 灌（必须 `confirm:'覆盖'`，动手前自动留一份本地快照，灌完把当前口令放回去，口令不会被包覆盖），merge 只补缺的行；逐表返回 done/skipped，缺表或灌失败会写明原因。内部表 `_cf_KV` 这类下划线表自动跳过（否则 SELECT 会 500）。前端报表页备份区「📦 整库备份」（可复制 JSON 或存成 .json 文件转发）与「📦 从整库包恢复」（弹窗要手输「覆盖」才执行）。**换手机其实不用备份**：新手机装好、输同一个访问口令，数据就在云端——这点已写进界面提示。
 144. ✅ **默认账期（新用户最容易漏的一步）**：以前账期要一家一家设，漏了就等于「录入的欠款没有到期日」，到期提醒、逾期榜、账龄全都不准。现在设置 → 单位 里可以填一个**默认账期天数**（如 30 天）：`GET/POST /term-default {days, fill}`，`termDue()` 在单位没单独设账期时回落用它，新单自动「单据日期 + N 天」算到期日；保存时可选「顺手把现在还没到期日的未结单都补上」（`fill:true`，按各自单据日期补）。开账引导也加了第 4 步「设个默认账期」（判定=有默认账期或有任一家单独账期），引导变成 4 步。`/reminders` 新增黄条「N 张单还没到期日（设个默认账期就会自动算）」，只在没设默认账期时出现。
 145. ✅ **新手提示 + 数据维护**：① 应收/应付录单页在「约定收/付款日」下加了动态提示——设了默认账期显示「留空：按账期自动算（默认 N 天）」，没设则提示「留空就不会提醒你收/付钱，去设置里设个默认账期更省事」；`term_default` 改为首页加载时就取（原来只在单位页取）。② 设置页新增「数据维护」：`GET /db-stats` 列出 12 张主要表的行数（单据/流水/日志/快照/回收站/归档等）与合计，`POST /db-clean {days}` 只清**日志类**（audit_log/error_log/import_log 超期部分；回收站按 `deleted_at` 留 30 天；本地快照留 30 份），业务数据一行不动，清理结果逐表回报。顺带修掉一个真 bug：`/db-clean` 里误用 `created_at` 读回收站（该表实际字段是 `deleted_at`），会让清理静默失败。③ 修 UI 结构错误：上一轮加整库备份按钮时多插了一个 `</view>`，导致备份表单提前闭合、后面半页被塞进 flex 行容器里；已改正并做了全文件标签配平检查（栈为空、无错配）。
 146. ✅ **结账前自检（防「点错了就改不了」）**：`GET /close-precheck?month=` 在结账前把该做的六件事列出来——①本月对账差异是否处理完（有未处理即 ✗ 阻断）②本月有没有跟人核过账 ③有没有出本月小结（没出即 ✗ 阻断）④最近 7 天有没有备份 ⑤本月还有几张单没结清（只提示，不影响结账）⑥上个月有没有结账（跳着结会打乱对账）；返回 items（每条 k/label/count/tone/tip）、blockers、warns、can_close、text。`POST /month-close` 增加 `confirm` 门：不传 confirm 且存在阻断项时返回 **409 `{code:'need_confirm', blockers, items, text}`**，传 `confirm:true` 才真正结转（快照 + 锁定该月）。前端「结转归档」按钮改为先查自检 → 弹窗逐条列出「✓ 已做 / ✗ 没做 / ！建议」→「照样结账」才提交；若后端仍报 409，再确认一次（预防并发）。删除单据的确认文案同步改成「删掉后 30 天内在「设置 → 回收站」还能找回」，让用户知道删了不是没了。
@@ -546,7 +546,7 @@ node scripts/build-exe.mjs --out dist
 ## 说明
 
 - **「赚了多少」只有一个算法（权责口径）**：净利 = 本月接单额 − 单子上的材料·外协成本 − 现金费用（支出 + 固定支出）− 摊销 − 折旧 − 预提利息。赊购只算欠款、不重复算成本。想看「按收付现金算赚多少」，用报表页「两口径」（现金口径 = 实收 − 实付）。
-- **新账套怎么开始**：**不用初始化**。第一次打开时自动建好 60 张表、9 个支出分类、3 个收入分类、4 个账户（现金/银行卡/微信/支付宝），你只需要做一件事——**设个口令**（新账本第一次进去会提示，同时给一串恢复码，只显示这一次，记得截图）。然后把底数填上：首页开账引导里点「⚡ 一屏填完」，一屏填完账户余额、默认账期、期初应收、期初应付（一家一行：`张老板 12000`），点保存就开始记账了。账套二、账套三各自独立，**口令也是各自独立的**。
+- **新账套怎么开始**：**不用初始化**。第一次打开时自动建好 61 张表、9 个支出分类、3 个收入分类、4 个账户（现金/银行卡/微信/支付宝），你只需要做一件事——**设个口令**（新账本第一次进去会提示，同时给一串恢复码，只显示这一次，记得截图）。然后把底数填上：首页开账引导里点「⚡ 一屏填完」，一屏填完账户余额、默认账期、期初应收、期初应付（一家一行：`张老板 12000`），点保存就开始记账了。账套二、账套三各自独立，**口令也是各自独立的**。
 - **工资怎么记**：默认就按**实发数**记一笔支出（支出页「发工资（按实发数）」一键预设，分类=工资）。要按件算钱（单价表、记工、月底算、扣宿舍水电、打工资单）再去 设置 → 功能模块 把「计件工资」打开；关着的时候那块界面和接口都不出现，数据一条不删。
 - **含税 / 不含税怎么记**：**不拆税**。金额就是你实际收到/付出去的钱——含税就记含税的数，不含税就记不含税的数，税多税少系统不替你算。`invoices` 里的 `tax` 只是登记备注，不进利润也不进现金流。
 - **实际收付跟当初记的不一样**：按实际的记。多收/多付的部分自动记成这家的预收/预付（下次开单可以直接抵）；剩下的尾差不想要了，收款弹窗里填「结清」或点「差额抹零」，系统记一条核销把单子结清——**抹零不进现金流**（钱确实没收到），但「被欠多少」不再挂着它。
@@ -1431,7 +1431,7 @@ node scripts/build-exe.mjs --out dist
 295. ✅ **能在 GitHub 上生成免安装 exe 和 Docker 镜像了**：用户说「最后本项目可以在github生成免安装exe和镜像」。
    - **为什么不是另写一份**：整个后端是照 Cloudflare Workers 写的（`env.DB` 走 D1、`scheduled` 走 cron），要让它在厂长自己电脑上跑，只有两条路——重写一套，或者把 D1 的接口面在本机实现一遍。选了后者：新增 `server/d1.mjs`，用 Node 24 内置的 `node:sqlite` 把 `prepare / bind / first / all / run / batch / exec` 补齐，业务代码一行不改。
    - **两个必须对上的细节**：①`batch()` 必须真包 `BEGIN`/`COMMIT`（D1 的 batch 是事务语义，「整户收款一次改多张单」靠的就是它）；②`run()` 要返回 `{ success, meta: { changes, last_row_id } }`，不是 `{ changes }`——README 迭代 285 记过那个坑（按 `{ changes }` 写会让「库存已扣却回 409」）。
-   - **`server/main.mjs`**：把 Node 的 `http` 请求转成 Web `Request` 交给 `worker.fetch`，准备好 `env`（三个本地库 + 版本号 + 可选笔记绑定），首次启动把 `backend/schema.sql` 整段跑一遍（全是 `IF NOT EXISTS`，重复执行安全，60 张表），再提供一个落地页。CORS、ETag、打印页白名单这些都在中间件里，等于免费继承。
+   - **`server/main.mjs`**：把 Node 的 `http` 请求转成 Web `Request` 交给 `worker.fetch`，准备好 `env`（三个本地库 + 版本号 + 可选笔记绑定），首次启动把 `backend/schema.sql` 整段跑一遍（全是 `IF NOT EXISTS`，重复执行安全，61 张表），再提供一个落地页。CORS、ETag、打印页白名单这些都在中间件里，等于免费继承。
    - **落地页**（`/`）：看状态（数据文件、大小、单数、客户数、流水数）、**首次设口令**（直接调 `/auth/setup`，把恢复码显示出来让用户抄）、**下载完整备份**（调 `/backup` 存成 `factory-backup-日期.json`）、以及「手机小程序该填哪个地址」（自动列出局域网 IP）。`/__local/status` 只允许本机/局域网访问。
    - **每日维护**：Cloudflare 那边是 4 条 cron，本机版简化成「每天 01:00–06:00 之间跑一次」`worker.scheduled()`（这些任务本身幂等：固定支出/摊销/预提/折旧都先查有没有记过）。`--no-cron` 可关。
    - **打包**（`scripts/build-exe.mjs`）：esbuild 把 `main.mjs` + `index.js` + hono 打成单个 CJS → `node --experimental-sea-config` 生成 blob（`schema.sql` 当资源塞进去）→ `postject` 注入到 node 二进制副本。macOS 要先 `codesign --remove-signature`、注入完再 `codesign --sign -`，且注入时必须带 `--macho-segment-name NODE_SEA`——少了这个参数 postject 照样说「Injection done」，但打出来的二进制一启动就被系统 SIGKILL、连一行输出都没有（第一次跑 CI 就是这么红的）。打完**自动自测**：起服务、`/version` 版本号对得上、落地页正常、建出 9 个库且主库有内容（WAL 下主库文件可能还是 4 KB，得把 `book1.db*` 一起算）。
@@ -1913,7 +1913,7 @@ node scripts/build-exe.mjs --out dist
    - **合批里单条失败被当成功**：`/batch` 回来的某项是 `ok:false`（这个接口这次没算出来）时，`_batchSend` 一律交给 `success` → 界面显示「什么都没有」而不是「没拉出来」。现在按失败走 `fail`，各 loader 的 `_err` 会亮「没拉出来 + 重试」。另外补了 14 个面板 loader 的错误态（报价/对账/体检/对账单记录/客户确认/月简报/下一步/我的今天/净值/KPI/账龄…），失败时不再静默停在旧数据上。
    - **`onShow` 20 秒内只刷第一屏**这件事加了个前提：**还是同一本账、同一个口令**。现在按「账套 + 口令」指纹判断，指纹变了就整轮重拉（换账套/重新登录回来不会再留着上一本的数字）。
    - **改口令的输入格式是个雷**：原来是「旧口令,新口令」按逗号拆 —— 口令里本身带逗号就被劈成两半、改完自己都登不进去。现在两次弹窗分别输（新口令下限 8 位与恢复码对齐），并且改完如果后端换了恢复码也一并弹出来。
-   - **迁移与 CI**：`scripts/d1-seed-schema.mjs` 以前「输出里出现过 already exists」就整条当成功（一条无关重名会盖住「别的表没建」），现在逐行判错 + 180 秒超时；`docs/RUNBOOK.md` 里那条「`cd backend && node scripts/d1-migrate.mjs`」照抄必失败（脚本在仓库根），已改成根目录 `d1-seed-schema` + `d1-migrate`；`check.mjs` [4.9] 的表数句式加上「要建/创建」（Dockerfile 那句「首次启动要建 60 张表」以前检不到），[4.12] 的干跑现在会把迁移里所有 `ALTER TABLE … ADD COLUMN` 都真的「假装老库没这列」跑一遍（`writeoffs.month` 以前只是因为「重复列被跳过」才绿）；`deploy.yml` 的 PR 触发补上 Dockerfile/docker-compose/docs（改文档走 PR 以前压根不跑 CI），回滚 step 明确写出「**库结构不会跟着回滚**」并列出本次迁移文件与 `migrations` 表查询命令。
+   - **迁移与 CI**：`scripts/d1-seed-schema.mjs` 以前「输出里出现过 already exists」就整条当成功（一条无关重名会盖住「别的表没建」），现在逐行判错 + 180 秒超时；`docs/RUNBOOK.md` 里那条「`cd backend && node scripts/d1-migrate.mjs`」照抄必失败（脚本在仓库根），已改成根目录 `d1-seed-schema` + `d1-migrate`；`check.mjs` [4.9] 的表数句式加上「要建/创建」（Dockerfile 那句「首次启动要建 61 张表」以前检不到），[4.12] 的干跑现在会把迁移里所有 `ALTER TABLE … ADD COLUMN` 都真的「假装老库没这列」跑一遍（`writeoffs.month` 以前只是因为「重复列被跳过」才绿）；`deploy.yml` 的 PR 触发补上 Dockerfile/docker-compose/docs（改文档走 PR 以前压根不跑 CI），回滚 step 明确写出「**库结构不会跟着回滚**」并列出本次迁移文件与 `migrations` 表查询命令。
    - **本机版的静默失败也留痕**：`server/main.mjs` 里「老库补列失败」和「定时任务出错」以前只 `console.log`（双击 exe 跑的人窗口一关什么都看不到），现在同时写一条 `error_log`，界面「设置 → 数据体检 → 运行日志」能查到。
    - **验证**：`run-all.mjs` 42 件全绿（96s）、`test-cron` 70 项、`check.mjs` 全绿（434 路由 / 60 表 / 688 SQL / 265 调用 / 799 绑定 + [4.8][4.9][4.10][4.11][4.12][4.13][5.7][5.8]）、`check-manifest` 三处一致（离线 8 + 联网 34）。新增常量/入口：`ADJ_EXP_WHERE`、`claimTrack/claimDone`、`amtOf`、`numField` 式的金额校验统一。
    - ⚠️ 动了前端（登录卡安装令牌栏、改口令两次弹窗、恢复码新码提示、离线队列账套提示）→ 小程序要重新上传发布。
@@ -2264,7 +2264,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 
 ## 附录：接口清单（由 `scripts/gen-api-list.mjs` 自动生成，请勿手改）
 
-共 461 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
+共 463 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
 
 **accounts**（4）
 
@@ -2672,7 +2672,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /wx-config`
 - `POST /wx-config`
 
-**其它（单个接口）**（250）
+**其它（单个接口）**（252）
 
 - `GET /`
 - `GET /access-guide`
@@ -2753,6 +2753,8 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /export`
 - `GET /export-all`
 - `GET /export-xlsx`
+- `GET /field-drift`
+- `GET /field-guard`
 - `GET /flows`
 - `GET /forecast`
 - `GET /frame-check`

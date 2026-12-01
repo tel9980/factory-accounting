@@ -128,7 +128,9 @@ async function main() {
     eq('改完之后「加工费」这一类筛不出东西了', r.d && r.d.count, 0)
 
     // ---------- 封账月 ----------
-    const ml = await post('/month-lock', { month: MONTH, locked: true })
+    // 只传 month：解锁是 DELETE /month-lock/:month，以前这里多发一个 locked:false，
+    // 后端不认这个字段（静默丢掉），解锁其实没生效，只是刚好后面的断言不受影响。
+    const ml = await post('/month-lock', { month: MONTH })
     if (ml.s === 200 && ml.d && ml.d.ok !== false) {
       r = await post('/ar/batch-due', { status: 'all', kw: '批量', due: '2026-03-31', dry: false })
       eq('封账的月份一张都不许改（403）', r.s, 403)

@@ -314,6 +314,10 @@ async function main() {
     // 现在本机也能配上：FA_INSTALL_TOKEN=xxx node server/main.mjs，然后 /auth/setup 必须带
     // install_token，否则 403 bad_install_token（默认不设 = 行为跟以前一样，不影响本机测试）。
     INSTALL_TOKEN: process.env.FA_INSTALL_TOKEN || '',
+    // 字段守卫的严格模式（backend/field-guard.js）：STRICT_FIELDS=1 时，
+    // 发了这条接口不认识的字段直接 400，不再静默丢掉。线上永远不设这个值 ——
+    // 老版本小程序装在用户手机上强更不了，一 400 用户只会觉得「点了没反应」。
+    STRICT_FIELDS: process.env.STRICT_FIELDS || '',
   }
   // 九本账的绑定：DB、DB2 … DB9（backend 按 bookDbs(env) 自己发现有几本）
   for (const k of Object.keys(files)) env[k] = dbs[k]

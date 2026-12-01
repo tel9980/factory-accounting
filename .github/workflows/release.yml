@@ -143,7 +143,7 @@ jobs:
       - name: 安装构建依赖
         run: npm ci
         working-directory: backend
-      # 这一步里自带自测：打完会真的跑一遍（/version、落地页、建库 60 张表），
+      # 这一步里自带自测：打完会真的跑一遍（/version、落地页、建库 61 张表），
       # 不通就让整个 job 红掉，不会把坏文件发出去。
       - name: 打包（并自测）
         run: node scripts/build-exe.mjs --out dist
@@ -228,7 +228,7 @@ jobs:
             echo '```'
             echo ''
             echo '免安装版跑的是和线上同一份后端，只是数据库换成本机 SQLite；账目、备份、导出、'
-            echo '打印页全都在。第一次启动会自动建好 60 张表，不用手工初始化。'
+            echo '打印页全都在。第一次启动会自动建好 61 张表，不用手工初始化。'
             echo ''
             echo '## 这次改了什么'
             echo ''

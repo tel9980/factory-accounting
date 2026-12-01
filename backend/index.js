@@ -1,5 +1,10 @@
 import { Hono } from 'hono'
 import { STAFF_WRITE_OK } from './perm-rules.mjs'
+// 写接口字段守卫：接口解构里没写的字段会被静默丢掉（发 created_at 其实叫 date、发 balance 其实叫 opening），
+// 这类错以前只能等用户发现账不对。守卫按 backend/field-contract.js 判断「你发的字段我认不认」：
+// 生产只记不拦（老版本小程序装在用户手机上强更不了），CI 里 STRICT_FIELDS=1 直接 400。
+import { installFieldGuard } from './field-guard.js'
+import { FIELD_CONTRACT } from './field-contract.js'
 // 第 30 轮：网页端补页面（老板屏/月度体检/结账前/客户确认/客户×月）+ 404 + PWA + 静态资源分片。
 // 单独放 web.js：index.js 已经 2.7 万行，塞进来只会让每次改动的回归成本更高。
 import { registerWeb, browserPathIsUnknown, WEB_VER } from './web.js'
@@ -10,6 +15,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 // 都 eager parse 这 50KB。改成 /guide 命中时才动态 import（懒加载），首屏路由不背这个包。
 
 const app = new Hono()
+// 必须在注册任何路由之前装：它包的是 app.post/patch/put 本身
+installFieldGuard(app, FIELD_CONTRACT)
 
 app.use('*', async (c, next) => {
   c.header('Access-Control-Allow-Origin', '*')
@@ -479,6 +486,8 @@ async function ensureBaseTables(db) {
     'CREATE TABLE IF NOT EXISTS targets (month TEXT PRIMARY KEY, receive REAL DEFAULT 0, order_add REAL DEFAULT 0, created_at TEXT)',
     'CREATE TABLE IF NOT EXISTS credit_limits (id INTEGER PRIMARY KEY AUTOINCREMENT, party TEXT UNIQUE, limit_amount REAL DEFAULT 0, note TEXT DEFAULT \'\', created_at TEXT)',
     'CREATE TABLE IF NOT EXISTS auth_fails (ip TEXT PRIMARY KEY, n INTEGER DEFAULT 0, first_at INTEGER DEFAULT 0, locked_until INTEGER DEFAULT 0)',
+    // 字段守卫的影子统计：谁在发这条接口不认识的字段。route 是「方法 + 路由模式」，fields 是发错的字段。
+    'CREATE TABLE IF NOT EXISTS field_drift (route TEXT NOT NULL, fields TEXT NOT NULL, path TEXT DEFAULT \'\', n INTEGER DEFAULT 0, first_at TEXT, last_at TEXT, PRIMARY KEY (route, fields))',
     'CREATE INDEX IF NOT EXISTS idx_debts_status ON debts(status)',
     'CREATE INDEX IF NOT EXISTS idx_debt_repays_debt ON debt_repays(debt_id)',
     'CREATE INDEX IF NOT EXISTS idx_invoices_date ON invoices(date)',
@@ -19302,6 +19311,39 @@ const ANOM_NOCOST_MIN = 1000    // 没填成本的单合计过 1000 才提醒
 // 第 48 轮：日期填到未来的单据（手抖打成 2091、Excel 年份列错位）单独列出来，
 // 让用户能一条条改回去。它们不属于任何一年 —— 月报、年度结转、月度结账全看不到，
 // 但客户卡上照样算欠款，是「数对不上又找不到原因」的经典来源。
+// 字段守卫的两个只读口子：
+//   /field-guard —— 现在是什么模式（CI 里应该是 strict:true；线上应该是 false）
+//   /field-drift —— 影子统计：谁在发这条接口不认识的字段
+// 为什么要有：接口把不认识的字段静默丢掉，用户那边只表现为「账不对」，
+// 而错误在服务器日志里一个字都没有。有了这张表，线上真发错也能事后查到。
+app.get('/field-guard', async (c) => {
+  const routes = (FIELD_CONTRACT && FIELD_CONTRACT.routes) || {}
+  const keys = Object.keys(routes)
+  const wild = keys.filter((k) => (routes[k].fields || [])[0] === '*')
+  return c.json({
+    ok: true,
+    strict: String((c.env && c.env.STRICT_FIELDS) || '') === '1',
+    routes: keys.length,
+    wildcard: wild.length,
+    wildcard_list: wild,
+    note: 'strict 只在 CI / 本地测试开；线上只记不拦（老版本小程序强更不了，一 400 用户只会觉得点了没反应）'
+  })
+})
+
+app.get('/field-drift', async (c) => {
+  const db = c.env.DB
+  let rows = []
+  try {
+    const r = await db.prepare('SELECT route, fields, path, n, first_at, last_at FROM field_drift ORDER BY last_at DESC LIMIT 200').all()
+    rows = r.results || []
+  } catch (e) { noteFail(e, '字段漂移清单') }
+  const list = rows.map((x) => ({ route: String(x.route || ''), fields: String(x.fields || ''), path: String(x.path || ''), n: num(x.n), first_at: String(x.first_at || ''), last_at: String(x.last_at || '') }))
+  const text = list.length
+    ? list.map((x) => `${x.route} ← 发了 ${x.fields}（见过 ${x.n} 次，最近 ${x.last_at}）`).join('\n')
+    : '没有发现「发了接口不认识的字段」的情况。'
+  return c.json({ ok: true, count: list.length, rows: list, text })
+})
+
 app.get('/bad-dates', async (c) => {
   const db = c.env.DB
   const futYr = String(num(now().slice(0, 4)) + 1)
@@ -21493,15 +21535,20 @@ app.get('/error-log', async (c) => {
   else if (only === 'quiet') where.push("method = 'QUIET'")
   else if (only === '4xx') where.push('status >= 400 AND status < 500')
   // 多本账一起查：每本各查一遍再合并（每本的 error_log 是独立的表）
+  // 分页必须在**合并之后**做：以前把 limit/offset 发给每一本账，9 本账就会各回 5 行 →
+  // 「limit=5」实际给了 45 行，offset 也是每本各跳过 5 行，翻页会跳着丢。
+  // 现在每本先取到「offset+limit」这么多，合并排序后再统一切片。
+  const need = Math.min(3000, offset + limit)
   let rows = [], totalN = 0
   for (const [bid, bdb] of dbs) {
     if (!bdb) continue
-    const rs = (await bdb.prepare(`SELECT * FROM error_log WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...bind, limit, offset).all().catch(() => ({ results: [] }))).results || []
+    const rs = (await bdb.prepare(`SELECT * FROM error_log WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).bind(...bind, need).all().catch(() => ({ results: [] }))).results || []
     for (const r of rs) { if (!r.book) r.book = bid; rows.push(r) }
     const tc = await bdb.prepare(`SELECT COUNT(*) n FROM error_log WHERE ${where.join(' AND ')}`).bind(...bind).first().catch(() => null)
     totalN += num(tc && tc.n)
   }
-  rows.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+  rows.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || (num(b.id) - num(a.id)))
+  rows = rows.slice(offset, offset + limit)
   const byPath = {}
   for (const r of rows) { const k = (r.method || 'GET') + ' ' + (r.path || ''); byPath[k] = (byPath[k] || 0) + 1 }
   return c.json({

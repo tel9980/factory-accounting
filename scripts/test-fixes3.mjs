@@ -70,8 +70,12 @@ const main = async () => {
   const dep2 = await post('/assets/run-depreciation', {})
   eq('[1] 同一个月再跑一次不会重复提', num0((dep2.d || {}).added), 0)
 
-  const mt = await post('/assets/' + aid + '/maint', { date: day(1), note: '换皮带', amount: 300 + off })
+  // 这条接口是「设保养周期」（months / date），没有 note / amount 这两个字段 ——
+  // 以前发它们被静默丢掉，接口照样回 200，等于这条断言什么都没验。
+  const mt = await post('/assets/' + aid + '/maint', { date: day(1), months: 6 })
   eq('[1] 记一次维修', mt.status, 200)
+  // 顺手验一下「真写进去了」：以前只看状态码，字段发错了也是 200
+  eq('[1] 保养周期真存成 6 个月', num0((mt.d || {}).months), 6)
 
   const dis = await post('/assets/' + aid + '/dispose', { amount: 5000 + off, date: day(0) })
   eq('[1] 处置这台设备', dis.status, 200)

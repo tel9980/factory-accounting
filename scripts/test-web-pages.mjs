@@ -88,7 +88,8 @@ await call('POST', '/report-head', { title: FACTORY, note: '网页端测试', ph
 // 造一点数据：本月两张单、一张有到期日
 const CUST = TAG + '客户'
 const mkOrder = async (item, price, date, due) => {
-  const b = { customer: CUST, item_name: item, qty: 1, price, date }
+  // 订单没有「数量」这个字段（只有报价/工序有 qty），以前发 qty 被静默丢掉
+  const b = { customer: CUST, item_name: item, price, date }
   if (due) b.due_date = due
   const r = await call('POST', '/orders', b)
   if (r.status !== 200) throw new Error('建单失败 ' + r.status + ' ' + JSON.stringify(r.d))
@@ -174,7 +175,7 @@ console.log('\n[3] 工资单：表头与合计行藏同样的列、tip 里有电
 console.log('\n[4] 批量打对账单：最后一张带 .last')
 {
   const C2 = TAG + '客户二'
-  await call('POST', '/orders', { customer: C2, item_name: '批量测试', qty: 1, price: 500, date: MM + '-06' })
+  await call('POST', '/orders', { customer: C2, item_name: '批量测试', price: 500, date: MM + '-06' })
   const l = await call('GET', '/statements-print-link?month=' + MM + '&parties=' + encodeURIComponent(CUST + ',' + C2))
   if (l.status === 200 && l.d && l.d.url) {
     const p = await page(pathOf(l.d.url))
@@ -255,7 +256,7 @@ console.log('\n[5b] 改开单日期：坏日期挡住、未来日期挡住、改
   const N = (v) => { const x = Number(v); return isNaN(x) ? 0 : x }
   // 客户名带随机尾巴：同一个库上反复跑这条断言，同名同额会被防连点拦下来（这是设计如此）。
   const uniq = '日期修正' + String(Date.now()).slice(-6)
-  const mk = await call('POST', '/orders', { customer: uniq, item_name: '改期测试', price: 777 + (Date.now() % 100), desc: '改期测试', confirm_dup: true })
+  const mk = await call('POST', '/orders', { customer: uniq, item_name: '改期测试', price: 777 + (Date.now() % 100), confirm_dup: true })
   const lst0 = await call('GET', '/ar?kw=' + encodeURIComponent(uniq) + '&limit=5')
   const oid = N(((Array.isArray(lst0.d) && lst0.d) || []).map((x) => x.id)[0] || 0)
   if (!oid) { no('造单失败，跳过改日期断言', { post: mk.d, list: lst0.d }) } else {
@@ -283,7 +284,7 @@ console.log('\n[6] 客户进度页：45 单的汇总不能只算 40 单')
   // 防连点拦截（409 dup_soon），而其中几张贴的是「今天」，月初跑就会被拦住，
   // 于是后面 5 条断言连环红（以前只在月中之后跑，碰不到）。这里显式确认「是又记一笔」。
   for (let i = 1; i <= 45; i++) {
-    await call('POST', '/orders', { customer: BIG, item_name: '单' + i, qty: 1, price: 1000, date: MM + '-0' + ((i % 9) + 1), confirm_dup: true })
+    await call('POST', '/orders', { customer: BIG, item_name: '单' + i, price: 1000, date: MM + '-0' + ((i % 9) + 1), confirm_dup: true })
   }
   const l = await call('GET', '/track-link?party=' + encodeURIComponent(BIG))
   const p = await page(pathOf(l.d && l.d.url))
@@ -326,7 +327,7 @@ console.log('\n[7] 客户确认页：说错了能改口，重复点不重复记'
 console.log('\n[8] 电脑看账台：客户名不能当 HTML 跑')
 {
   const EVIL = '<img src=x onerror=alert(1)>'
-  await call('POST', '/orders', { customer: EVIL, item_name: '注入测试', qty: 1, price: 99999, date: MM + '-07' })
+  await call('POST', '/orders', { customer: EVIL, item_name: '注入测试', price: 99999, date: MM + '-07' })
   const p = await page('/desk')
   eq('/desk 能打开', p.status, 200)
   // /desk 是个壳，数据由页面里的 fetch 拉回来再塞 innerHTML —— 所以「有没有转义」
@@ -532,7 +533,7 @@ console.log('\n[12] 内联脚本能编译、假成功堵上')
 
   // A2：连点保护 —— 同一内容 3 秒内发两次必须只记一笔
   const DUP_CUST = TAG + '连点'
-  const ord = await call('POST', '/orders', { customer: DUP_CUST, item_name: '连点测试', qty: 1, price: 1000, date: MM + '-05' })
+  const ord = await call('POST', '/orders', { customer: DUP_CUST, item_name: '连点测试', price: 1000, date: MM + '-05' })
   // POST /orders 只回 {ok:true}，没有 id —— 从应收列表里按客户名找回来
   const arList = await call('GET', '/ar?kw=' + encodeURIComponent(DUP_CUST))
   const mine = (Array.isArray(arList.d) ? arList.d : (arList.d && arList.d.rows) || []).filter((x) => x.customer === DUP_CUST)

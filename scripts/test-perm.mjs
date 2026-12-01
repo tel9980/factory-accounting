@@ -66,7 +66,15 @@ const run = async () => {
   eq('员工记支出', (await req('POST', '/expenses', PIN, { amount: 100 + (Date.now() % 90000), category: '水电', remark: TAG + '支出', date: TODAY })).s, 200)
   eq('员工记借支', (await req('POST', '/loans', PIN, { staff: TAG + '张', amount: 300, date: TODAY, account_id: 1 })).s, 200)
   eq('员工提改单申请', (await req('POST', '/edit-request', PIN, { kind: 'ar', id: oid, changes: { price: 1300 }, reason: TAG })).s, 200)
-  eq('员工能批量取数（/batch）', (await req('POST', '/batch', PIN, { get: ['/dashboard'] })).s, 200)
+  // 字段名是 qs（不是 get）：以前这里发 get，后端读的是 body.qs，静默丢掉 →
+  // all 为空 → 回 200 {ok:false,'没说要取什么'}，断言只看状态码，所以一直「绿着」却没取到任何东西。
+  // 现在连结果一起断言，发错字段就再也绿不了。
+  {
+    const bt = await req('POST', '/batch', PIN, { qs: ['/dashboard'] })
+    eq('员工能批量取数（/batch）', bt.s, 200)
+    const rs = (bt.d && Array.isArray(bt.d.results)) ? bt.d.results : []
+    ok('员工批量取数真取回了 1 份数据（不是空着回 200）', rs.length === 1, bt.d)
+  }
 
   console.log('\n【二】白名单以外的写接口：一律 403')
   const wrong = []
@@ -111,8 +119,19 @@ const run = async () => {
     yes0('员工读 ' + p + ' 照常可用', r.s === 200, { s: r.s })
   }
   // /auth/* 是口令入口（免口令放行），但员工 PIN 不该能借它改老板口令：要么 400/403，绝不能 200
-  for (const p of ['/auth/change', '/auth/staff', '/auth/demo', '/auth/super', '/auth/demo-builtin', '/auth/staff-off']) {
-    const r = await req('POST', p, PIN, { old_key: PIN, key: PIN, password: 'x' })
+  // 每个口令入口认的字段不一样（改口令是 old_key/new_key，建口令是 key/password，
+  // 停用是 key/note）。以前六个接口统一发 {old_key,key,password}，多出来的字段被静默丢掉，
+  // 断言只看状态码，所以「字段发错了」这件事一直看不出来。
+  const AUTH_BODY = {
+    '/auth/change': () => ({ old_key: PIN, new_key: 'x' }),
+    '/auth/staff': () => ({ key: PIN, password: 'x' }),
+    '/auth/demo': () => ({ key: PIN, password: 'x' }),
+    '/auth/super': () => ({ key: PIN, password: 'x' }),
+    '/auth/demo-builtin': () => ({ key: PIN }),
+    '/auth/staff-off': () => ({ key: PIN, note: 'x' })
+  }
+  for (const p of Object.keys(AUTH_BODY)) {
+    const r = await req('POST', p, PIN, AUTH_BODY[p]())
     yes0('员工拿自己的 PIN 改口令 ' + p + ' 进不去', r.s >= 400, { s: r.s, code: r.d && r.d.code })
   }
 
