@@ -21,6 +21,12 @@ const alive = (label, res, expected = 200) => yes(`${label}（HTTP ${res.status}
 const run = async () => {
   if (!(await wait())) { no('连不上服务 ' + BASE); finish('写接口方法覆盖'); return }
 
+  // 计件工资在新账本里是「默认关着、要用户主动点开」的（MODULES 里 def:0）。
+  // 这个脚本要覆盖 /wage-rates、/wage-records、/wage-deducts、/payroll/pay，
+  // 不先打开会全部 403 module_off —— 那不是接口坏了，是环境没开。CI 前面有别的
+  // 步骤顺手开过，所以以前是绿的；换一台干净的库跑就红。这里自己保证环境。
+  await post('/modules', { off: [] })
+
   const cust = TAG + '客'
   const sup = TAG + '供'
   const stf = TAG + '工'

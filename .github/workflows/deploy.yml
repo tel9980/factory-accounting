@@ -401,6 +401,9 @@ jobs:
       # 以前 39 件回归一件都没碰过 cron —— 而线上每天的自动记账、备份、推送全靠它。
       - name: 定时任务回归（4 条 cron 各跑一遍）
         run: node scripts/test-cron.mjs
+
+      - name: 全年流程回归（12 个月记账 → 结账 → 年度结转，放最后因为它会造一整年数据）
+        run: node scripts/test-yearflow.mjs --base http://127.0.0.1:8791 --key 8888
       - name: 挂了就打印 server 日志
         if: failure()
         run: tail -80 /tmp/wd.log; echo ---; tail -40 /tmp/fa-local.log || true

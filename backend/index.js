@@ -6387,9 +6387,12 @@ app.get('/recon-print', async (c) => {
     ['本期核销', -o.wo],
     ['期末' + (isAp ? '应付' : '应收'), o.end]
   ]
-  const table = rows.map(([k, v], i) => `<tr${i === rows.length - 1 ? ' class="total"' : ''}><td>${escHtml(k)}</td><td class="n">${round2(v)}</td></tr>`).join('')
+  // 第 48 轮：这是要双方签字的纸，金额以前印成 12345.67（无千分位），
+  // 财务对数字最怕错位，全仓其它打印页都是 12,345.67，这里跟上。
+  const mny = (v) => fmtMoney(num(v) === 0 ? 0 : v)
+  const table = rows.map(([k, v], i) => `<tr${i === rows.length - 1 ? ' class="total"' : ''}><td>${escHtml(k)}</td><td class="n">${mny(v)}</td></tr>`).join('')
   const reconBlock = o.recon.length
-    ? `<h2>本期核对说明</h2><table><tr><th>对账单金额</th><th>我这边金额</th><th>怎么处理的</th></tr>${o.recon.map((x) => `<tr><td class="n">${num(x.imported)}</td><td class="n">${num(x.system)}</td><td>${escHtml(x.note || (x.done ? '已处理' : '待处理'))}</td></tr>`).join('')}</table>`
+    ? `<h2>本期核对说明</h2><table><tr><th>对账单金额</th><th>我这边金额</th><th>怎么处理的</th></tr>${o.recon.map((x) => `<tr><td class="n">${mny(x.imported)}</td><td class="n">${mny(x.system)}</td><td>${escHtml(x.note || (x.done ? '已处理' : '待处理'))}</td></tr>`).join('')}</table>`
     : ''
   return c.html(a4Page({
     title: `对账确认单 ${month} ${party}`,
@@ -8047,7 +8050,12 @@ app.get('/accounts', async (c) => {
 
 app.post('/accounts', async (c) => {
   const ab = await c.req.json().catch(() => ({}))
-  const { name, kind, opening } = ab
+  // 第 48 轮：这个字段一直叫 opening，但界面上写的是「期初余额」，很多人（和脚本）
+  // 会照着界面写成 balance。以前 balance 被静默丢掉 → 建出来的账户期初是 0，
+  // 之后整本账的现金余额全错，而且看不出错在哪（看起来就是「期初没填」）。
+  // 两个名字都认，别赌调用方猜得中。
+  const { name, kind, opening, balance } = ab
+  const openingIn = opening !== undefined && opening !== null && opening !== '' ? opening : balance
   const nm = String(name || '').trim()
   const invDef0 = invOf(ab.inv_default)
   if (!nm) return c.json({ error: '账户名称必填' }, 400)
@@ -8057,8 +8065,8 @@ app.post('/accounts', async (c) => {
   const has = await db.prepare('SELECT 1 FROM accounts WHERE name=?').bind(nm).first()
   if (has) return c.json({ error: '已经有同名账户了' }, 400)
   const ins = await db.prepare('INSERT INTO accounts (name, kind, opening, created_at, inv_default) VALUES (?,?,?,?,?)')
-    .bind(nm, String(kind || 'cash'), num(opening), now(), invDef0).run()
-  await logAudit(db, '新增账户', nm, `${nm} 期初 ¥${num(opening)}`)
+    .bind(nm, String(kind || 'cash'), num(openingIn), now(), invDef0).run()
+  await logAudit(db, '新增账户', nm, `${nm} 期初 ¥${num(openingIn)}`)
   // 第 33 轮：把新账户的 id 一起回出去。以前只回 { ok:true }，调用方想知道「刚建的是哪一条」
   // 只能再拉一次 /accounts 自己去找 —— 拉回来的顺序不保证，找错就改到别人账上了。
   const newId = num(ins && ins.meta && ins.meta.last_row_id)
@@ -8426,6 +8434,7 @@ app.get('/advances', async (c) => {
 
 app.post('/advances', async (c) => {
   const body = await c.req.json().catch(() => ({}))
+  if (!body.date && body.created_at) body.date = body.created_at
   const { type, party, amount, remark, account_id, date } = body
   const t = type === 'out' ? 'out' : 'in'
   const nm = String(party || '').trim()
@@ -8699,7 +8708,9 @@ app.get('/loans', async (c) => {
 })
 
 app.post('/loans', async (c) => {
-  const { staff, amount, remark, account_id, date, client_id } = await c.req.json().catch(() => ({}))
+  const _lb = await c.req.json().catch(() => ({}))
+  if (!_lb.date && _lb.created_at) _lb.date = _lb.created_at
+  const { staff, amount, remark, account_id, date, client_id } = _lb
   const nm = String(staff || '').trim()
   const a = num(amount)
   if (!nm) return c.json({ error: '员工姓名必填' }, 400)
@@ -14262,6 +14273,10 @@ app.post('/quotes/:id/to-order', async (c) => {
 
 app.post('/orders', async (c) => {
   const body = await c.req.json().catch(() => ({}))
+  // 第 48 轮：开单日期这个字段，新建接口一直叫 date，改单接口（PATCH）叫 created_at。
+  // 名字不一致的后果是静默的：按 PATCH 的写法调新建，日期被无声地记成「今天」，
+  // 补录上个月的单就全落到本月，月报和账龄一起错。这里认两个名字。
+  if (!body.date && body.created_at) body.date = body.created_at
   const { customer, item_name, price, due_date, operator, date, cost, deliver_date } = body
   // 第 10 轮 E1/E4：金额写进账本前先按「分」规整（以前 price 直接 num(price) 写进去，
   // 1234.567 会存成 1234.567，合计时浮点尾差就出来了）；认不出（非数字/超 1e12）直接 400 拒绝，
@@ -14846,6 +14861,7 @@ app.post('/orders/:id/status', async (c) => {
 // 记应付
 app.post('/payables', async (c) => {
   const body = await c.req.json().catch(() => ({}))
+  if (!body.date && body.created_at) body.date = body.created_at
   const { supplier, amount, category, remark, operator, due_date, confirm_dup, date } = body
   // 第 10 轮 E1/E4：应付金额同样先按分规整、认不出直接 400。
   const amtNum = numStrict(amount)
@@ -15000,6 +15016,7 @@ app.post('/payables/:id/pay', async (c) => {
 // 现付支出
 app.post('/expenses', async (c) => {
   const body = await c.req.json().catch(() => ({}))
+  if (!body.date && body.created_at) body.date = body.created_at
   const { amount, category: categoryRaw, remark, operator, account_id, confirm_dup, date } = body
   // 第 23 轮 A4：category 可能被上面那段「数字 id 换名字」改写，所以这里用 let。
   let category = categoryRaw
