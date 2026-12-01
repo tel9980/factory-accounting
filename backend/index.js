@@ -379,14 +379,14 @@ function chunkIds(ids, n = 90) {
 // 现金支出（真的从账户里出去了）
 // 第 10 轮 C8：现金口径排除的 ref_type 集合以前在 6 处手写同一串字面量，
 // 改一处忘一处就会出现「本月赚的」在不同页面口径不同。现在抽成常量，全部从它派生。
-// 第 37 轮（老板口径）：税钱也是钱 —— 另外收到的税是**收到的钱**、另外付出去的税和上缴的税是
-// **付出去的钱**，只是跟「应收应付那条线」分开。所以「现金收 / 现金付」这两个总额里必须含税，
-// 只有「账套之间互转」不算（那是自己的钱从这张卡挪到那张卡）。
-// 但「赚了多少」不能含税：收来的税是替税局代收的，上缴是把代收的交回去，都不是生意赚的。
-// 于是分成两个集合：CASH_EXCLUDE = 全部真实现金进出；CASH_OP_EXCLUDE = 经营口径（去掉三笔税）。
-// 第 36 轮以前把三笔税整个排除在现金流外，导致「收了 130 税、交了 130 税」在首页一分钱都看不见。
+// 第 37 轮（老板口径，连改两次）：**不管税局，只管收支**。另外收到的税、另外付出去的税、
+// 上缴的税，三笔都是这家厂真金白银的收和付，所以：收款里有它、付款里有它、**利润里也有它**。
+// 只排除「账套之间互转」—— 那是自己的钱从这张卡挪到那张卡，不算收也不算付。
+// 第 36 轮曾经把三笔税整个排除在现金流外（收 130 税、交 130 税首页一分看不见）；
+// 第 37 轮上半场又只把它们算进收付、不算进利润 —— 老板第二次纠正：只管收支，别管税局。
+// CASH_OP_EXCLUDE 保留为同义名（历史字段 cash_in_op / cash_out_op 还引用它），值必须与 CASH_EXCLUDE 一致。
 const CASH_EXCLUDE = "ref_type NOT IN ('transfer')"
-const CASH_OP_EXCLUDE = "ref_type NOT IN ('transfer','tax_ar','tax_ap','tax_remit')"
+const CASH_OP_EXCLUDE = CASH_EXCLUDE
 const COST_EXP_REF = "('expense','fixed')"
 const CASH_EXP_WHERE = "direction='out' AND cash=1 AND ref_type IN ('expense','fixed')"
 // 成本口径：除了现金支出，还要算「报销冲借支」——员工先借钱买东西，报销时不再动现金、
@@ -603,9 +603,10 @@ const plOf = async (db, mm, opts) => {
     -- 免得同一个「本月赚了多少」在首页和报表页差一倍（原来差 92%）。
     (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND ${cond}) AS cash_in,
     (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND ${cond}) AS cash_out,
-    -- 经营口径：把「另外收的税 / 另外付的税 / 上缴的税」剔掉，才是生意本身挣的钱
-    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_OP_EXCLUDE} AND ${cond}) AS cash_in_op,
-    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_OP_EXCLUDE} AND ${cond}) AS cash_out_op`
+    -- 第 37 轮终版：税钱也算收付、也算利润。这里单独把税钱捞出来，只为了能跟老板说
+    -- 「这个数里含另外收的税 ¥T、另外付的税和上缴 ¥R」，不参与任何计算。
+    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND cash=1 AND ref_type='tax_ar' AND ${cond}) AS tax_in,
+    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=1 AND ref_type IN ('tax_ap','tax_remit') AND ${cond}) AS tax_out`
   const args = []
   args.push(...A) // income
   args.push(...A) // mat
@@ -620,8 +621,8 @@ const plOf = async (db, mm, opts) => {
   args.push(...A) // mat_buy
   args.push(...A) // cash_in
   args.push(...A) // cash_out
-  args.push(...A) // cash_in_op
-  args.push(...A) // cash_out_op
+  args.push(...A) // tax_in
+  args.push(...A) // tax_out
   const r = ((await db.prepare(sql).bind(...args).first()) || {})
   const income = round2(num(r.income)), mat = round2(num(r.mat)), cashExp = round2(num(r.cash_exp))
   const amort = round2(num(r.amort)), dep = round2(num(r.dep)), accrue = round2(num(r.accrue))
@@ -634,12 +635,14 @@ const plOf = async (db, mm, opts) => {
   const wo = round2(woAr - woAp)
   const matBuy = round2(num(r.mat_buy))
   const cashIn = round2(num(r.cash_in)), cashOut = round2(num(r.cash_out))
-  const cashInOp = round2(num(r.cash_in_op)), cashOutOp = round2(num(r.cash_out_op))
-  const taxIn = round2(cashIn - cashInOp), taxOut = round2(cashOut - cashOutOp)
+  // cash_in_op / cash_out_op 是历史字段：现在与总额同值（口径已经合并），留着是为了
+  // 老前端和小程序不炸；新代码请直接用 cash_in / cash_out。
+  const cashInOp = cashIn, cashOutOp = cashOut
+  const taxIn = round2(num(r.tax_in)), taxOut = round2(num(r.tax_out))
   const costAccrual = round2(mat + cashExp + adj + (includeWriteoff ? wo : 0))
   const profitAccrual = round2(income - costAccrual)
-  // 现金净利只看经营口径：税钱进出了多少都单列（tax_in / tax_out），不算赚的
-  const profitCash = round2(cashInOp - cashOutOp)
+  // 现金净利 = 真收到的 − 真付出去的（含三笔税钱）。老板口径：不管税局，只管收支。
+  const profitCash = round2(cashIn - cashOut)
   const profit = includeAccrual ? profitAccrual : profitCash
   const basis = !includeAccrual ? 'cash' : (includeWriteoff ? 'accrual' : 'partial')
   const out = {
@@ -7245,14 +7248,15 @@ app.get('/boss-board', async (c) => {
     const tgtR = round2(num(tgt && tgt.receive))
     const alerts = await bossAlerts(db, month, pl, plPre)
     const lines = []
-    // 第 37 轮：收 / 付 这里只放**经营口径**（货款之类），否则「收 − 付」算出来不等于「到手」。
-    // 另外收的税 / 另外付的税 / 上缴的税都是真钱，但都不是赚的，紧跟一句单独报，不让它凭空消失。
+    // 第 37 轮终版：只有一套口径 —— 收进来的钱减付出去的钱，就是到手。税钱按老板说的照样算。
+    // 税那几笔还是单独点一下，只为让老板一眼看到「这个数里有多少是替税局过的账」，
+    // 不参与任何计算（收/付/到手三个数本身就含它）。
     const taxNote = (Math.abs(num(pl.tax_in)) >= 0.005 || Math.abs(num(pl.tax_out)) >= 0.005)
-      ? `另外还收了 ¥${bossFm(pl.tax_in)} 的税、付出去 ¥${bossFm(pl.tax_out)} 的税（上缴也在里面），这些是替税局周转的钱，不算赚的。`
+      ? `上面收付里含另外收的税 ¥${bossFm(pl.tax_in)}、另外付的税和上缴 ¥${bossFm(pl.tax_out)}，都按收支算进去了。`
       : ''
     lines.push((pl.profit_cash >= 0
-      ? `${month} 这个月到手 ¥${bossFm(pl.profit_cash)}（收 ¥${bossFm(pl.cash_in_op)} − 付 ¥${bossFm(pl.cash_out_op)}），比上月${deltaProfit >= 0 ? '多' : '少'} ¥${bossFm(Math.abs(deltaProfit))}。`
-      : `${month} 这个月倒贴 ¥${bossFm(-pl.profit_cash)}（收 ¥${bossFm(pl.cash_in_op)} − 付 ¥${bossFm(pl.cash_out_op)}），比上月${deltaProfit >= 0 ? '多' : '少'} ¥${bossFm(Math.abs(deltaProfit))}。`) + taxNote)
+      ? `${month} 这个月到手 ¥${bossFm(pl.profit_cash)}（收 ¥${bossFm(pl.cash_in)} − 付 ¥${bossFm(pl.cash_out)}），比上月${deltaProfit >= 0 ? '多' : '少'} ¥${bossFm(Math.abs(deltaProfit))}。`
+      : `${month} 这个月倒贴 ¥${bossFm(-pl.profit_cash)}（收 ¥${bossFm(pl.cash_in)} − 付 ¥${bossFm(pl.cash_out)}），比上月${deltaProfit >= 0 ? '多' : '少'} ¥${bossFm(Math.abs(deltaProfit))}。`) + taxNote)
     lines.push(bal >= 0
       ? `账上还有 ¥${bossFm(bal)}，按最近三个月的花法（每月约 ¥${bossFm(out3)}）${monthsLeft >= 1 ? '够撑 ' + monthsLeft + ' 个月' : '撑不满一个月，得先催钱'}。`
       : `账上还差 ¥${bossFm(-bal)} —— 要么「资金账户」的期初余额没填，要么真垫进去了；填上期初这一屏才准。`)
@@ -7260,8 +7264,8 @@ app.get('/boss-board', async (c) => {
       ? `外面还欠你 ¥${bossFm(ar.total)}（${ar.count} 笔）${ar.over90 > 0 ? '，其中 ¥' + bossFm(ar.over90) + ' 已经超 90 天' : ''}${ar.top[0] ? '，最该催 ' + ar.top[0].party + '（¥' + bossFm(ar.top[0].unpaid) + '，' + ar.top[0].days + ' 天）' : ''}。`
       : '外面没有欠款，这个月收得干净。'
     lines.push(arLine)
-    // 收款目标比的是「货款收到多少」，代收的税不算业绩
-    const pct = tgtR > 0 ? Math.round((pl.cash_in_op / tgtR) * 1000) / 10 : 0
+    // 收款目标比的是「这个月真收到多少」，与上面「收」同源
+    const pct = tgtR > 0 ? Math.round((pl.cash_in / tgtR) * 1000) / 10 : 0
     // 展示串统一在后端拼：前端不自己 round/加逗号，免得「同一个月两个地方金额不一样」
     const t = {
       profit: bossFm(pl.profit_cash), income: bossFm(pl.income), cost: bossFm(pl.cost_cash), margin: String(pl.margin),
@@ -7270,16 +7274,16 @@ app.get('/boss-board', async (c) => {
       // 网页端把它们拼在一张卡上，就成了「到手 2,400，收 20,200 − 付 4,400」——
       // 一眼看不出 20,200 − 4,400 = 15,800 ≠ 2,400，老板只会觉得账算错了。
       // 这里补一组与 profit 同口径的字段，让卡片能把「哪三个数」摆在一起。
-      cash_in: bossFm(pl.cash_in_op), cash_out: bossFm(pl.cash_out_op),
+      cash_in: bossFm(pl.cash_in), cash_out: bossFm(pl.cash_out),
       cash_in_all: bossFm(pl.cash_in), cash_out_all: bossFm(pl.cash_out),
       tax_in: bossFm(pl.tax_in), tax_out: bossFm(pl.tax_out),
-      margin_cash: String(pl.cash_in_op > 0 ? round2((pl.profit_cash / pl.cash_in_op) * 100) : 0),
+      margin_cash: String(pl.cash_in > 0 ? round2((pl.profit_cash / pl.cash_in) * 100) : 0),
       delta: bossFm(Math.abs(deltaProfit)), up: deltaProfit >= 0,
       cash: bossFm(bal), avg_out: bossFm(out3), months_left: String(monthsLeft),
       ar: bossFm(ar.total), ar_over90: bossFm(ar.over90), ar_count: String(ar.count),
       ap: bossFm(ap.total), ap_due7: bossFm(ap.due7), ap_count: String(ap.count),
-      target_got: bossFm(pl.cash_in_op), target_receive: bossFm(tgtR), pct: String(pct),
-      target_gap: bossFm(Math.max(0, round2(tgtR - num(pl.cash_in_op))))
+      target_got: bossFm(pl.cash_in), target_receive: bossFm(tgtR), pct: String(pct),
+      target_gap: bossFm(Math.max(0, round2(tgtR - num(pl.cash_in))))
     }
     // 全账套通用的老板：给他一份「哪几本账」的清单，一屏里能换着看（只有名字，不带金额）
     let books = []
@@ -11838,7 +11842,7 @@ app.get('/profit-compare', async (c) => {
   const expCash = num(expSplit.ex)
   const fixedCash = num(expSplit.fx)
   const accAdj = await accrualAdjust(db, m)
-  // 现金口径净利：只算经营（税钱不算赚的）；下面的 cash_income/cash_outcome 才给真钱总额
+  // 现金口径净利：就是真钱收减真钱付（税钱按老板口径也算在里面）
   const cash = num(pl.cash_in_op) - num(pl.cash_out_op)
   // 权责口径：直接用 plOf 算出来的数（含摊销/折旧/预提/坏账核销）
   const otherCash = round2(num(pl.cash_out) - expCash - fixedCash) // 还供应商/其它付出
@@ -13299,7 +13303,8 @@ app.post('/tax-remit', async (c) => {
       `一共上缴 ¥${remitNow}，` +
       (holdNow > 0.005 ? `手上还压着 ¥${holdNow} 没交（票面参考：该交 ¥${netNow}）。`
         : holdNow < -0.005 ? `交的比收的多 ¥${round2(-holdNow)}，是自己垫的。`
-          : '正好交清，手上没压税钱。')
+          : '正好交清，手上没压税钱。') +
+      `这 ¥${a} 已经算进本月支出（利润会少这么多，钱是真出去了）。`
   })
 })
 
@@ -13318,7 +13323,7 @@ app.get('/tax-remit', async (c) => {
     amount: round2(rows.reduce((a2, r) => a2 + num(r.amount), 0)),
     rows: rows.map((r) => ({ id: num(r.id), amount: round2(num(r.amount)), remark: r.remark || '', date: String(r.date || ''), account: r.account, old: r.ref_type === 'expense' })),
     old_count: old.length,
-    tip: old.length ? `有 ${old.length} 笔是按老办法记的（支出·税金），它们算进了本月的花销 —— 想让利润不被税扣，删掉重记成「上缴税金」` : ''
+    tip: old.length ? `有 ${old.length} 笔是按老办法记的（支出·税金）。钱数一样、利润一样少，但会被算成「做生意的花销」，费用率会虚高；记成「上缴税金」只扣钱、不进成本，还能在这里看到交了多少 —— 想分清就删掉重记。` : ''
   })
 })
 
@@ -15180,7 +15185,7 @@ app.get('/month-brief', async (c) => {
   const pe = tMap[prev] || {}
   const pre = {
     income: round2(num(pe.income)),
-    // 上月「赚了多少」用经营口径（税钱不算赚的），不能用含税的收款总额
+    // 上月「赚了多少」用同一套真钱口径（收 − 付，含税钱），不能只比收款总额
     profit: round2(num(pe.cash_in_op) - num(pe.cash_out_op))
   }
   const q1 = async (sql, ...b) => num(((await db.prepare(sql).bind(...b).first()) || {}).v)
@@ -15510,9 +15515,11 @@ app.get('/cash-bridge', async (c) => {
     { k: 'prepaid', label: '本月付的房租 / 押金（以后按月摊）', amount: round2(-prepaidOut), note: prepaidOut > 0 ? `本月掏出去 ¥${prepaidOut}；摊销只动账不动钱，已经在「加回」那一行里了` : '' },
     { k: 'dispose', label: '卖设备收到的钱', amount: disposeIn, note: disposeIn > 0 ? `处置设备收回 ¥${disposeIn}，不算做生意的收入` : '' },
     { k: 'other_in', label: '其他现金收入（银行对账认领的）', amount: otherIn, note: otherIn > 0 ? `银行流水认领成收入 ¥${otherIn}（没挂在单子上，所以不在净利里）` : '' },
-    // 第 37 轮：税钱是真收真付的（「现金收/付」里已经含了），但它不是赚的 —— 所以这一行进解释、不进利润
-    { k: 'tax', label: '另外收 / 另外付的税点', amount: round2(taxIn - taxOut), note: taxIn || taxOut ? `另外收了 ¥${taxIn}、另外付了 ¥${taxOut}；这是替税局周转的钱，算进了现金收付，但不算赚的` : '' },
-    { k: 'tax_remit', label: '上缴税金', amount: round2(-taxRemit), note: taxRemit > 0 ? `本月交给税务 ¥${taxRemit}；这是把代收的税交上去，钱是真出去了（算进了现金付），但不是做生意的成本` : '' },
+    // 第 37 轮终版：税钱是真的收和付（上面「现金收/付」都含它）。这张表是从权责净利倒推现金，
+    // 而权责净利本来就不认这三笔（税点不进收入、上缴不进费用），所以这里必须单列加回，
+    // 加回来才等于「真钱收 − 真钱付」。口径上不矛盾：钱算进了收付，利润是按收支算的那一套。
+    { k: 'tax', label: '另外收 / 另外付的税点', amount: round2(taxIn - taxOut), note: taxIn || taxOut ? `另外收了 ¥${taxIn}、另外付了 ¥${taxOut}；这是替税局过的钱，单列一行才跟真钱对得上` : '' },
+    { k: 'tax_remit', label: '上缴税金', amount: round2(-taxRemit), note: taxRemit > 0 ? `本月交给税务 ¥${taxRemit}；钱是真出去了（算进了现金付），单列一行才跟真钱对得上` : '' },
     { k: 'loan', label: '员工借支净变化（借出记负）', amount: round2(loanBack - loanOut), note: `借出 ¥${loanOut}、退回 ¥${loanBack}` },
     { k: 'other', label: '账本里有、上面几行没归类', amount: otherCash, note: uncovRows.length ? uncovRows.map((x) => `${x.ref_type || '(空类别)'}${x.direction === 'in' ? '收' : '付'} ¥${round2(num(x.s))}×${num(x.n)}笔`).join('、') : '' },
     // 核销不再是这一行扣：坏账核销已经是「净利」里的一笔损失，应收变动那一行又会把它加回来 ——
@@ -22281,7 +22288,7 @@ app.get('/flows', async (c) => {
     tip: rows.length ? (truncated ? `列表只显示最近 300 笔，上面的合计是按 ${totalN} 笔全算的` : '') : '这个范围没有流水，换个月份或清空关键词',
     // 给页面一句人话解释两个合计为什么不一样
     op_text: (trIn || trOut || taxIn || taxOut || remitOut)
-      ? `其中内部转账 收 ${trIn} · 付 ${trOut}${(taxIn || taxOut) ? `，代收/代付税点 ${round2(taxIn - taxOut)}` : ''}${remitOut ? `，上缴税金 ${remitOut}` : ''}；去掉这几类，经营收款 ${opIn}、经营付款 ${opOut}（首页的「本月收/付」是含上面这几类的真钱总额，两边能对上）`
+      ? `其中内部转账 收 ${trIn} · 付 ${trOut}（自己的钱换口袋，不算收支）${(taxIn || taxOut) ? `；另外收的税点 ${round2(taxIn)}、另外付的税点 ${round2(taxOut)}` : ''}${remitOut ? `；上缴税金 ${remitOut}` : ''}。首页的「本月收/付」就是上面的现金收付总额，税钱和上缴都在里面——按老板口径，这几笔都算真收真付`
       : '',
     // 不动现金的分录：摊销、折旧、预收款抵扣、报销冲借支 —— 它们只在账本上记账，钱没进出
     no_cash_text: (ncIn || ncOut)
@@ -23718,21 +23725,16 @@ app.get('/kpi', async (c) => {
     (SELECT ${SUM_MONEY("CASE WHEN ref_type='debt_int' THEN amount ELSE 0 END")} FROM ledger WHERE ref_type='debt_int' AND month=?) AS ac,
     (SELECT ${SUM_MONEY("CASE WHEN ref_type='dep' THEN amount ELSE 0 END")} FROM ledger WHERE ref_type='dep' AND month=?) AS dp,
     (SELECT ${SUM_MONEY('COALESCE(cost,0)')} FROM orders WHERE month=?) AS order_cost,
-    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND direction='out' AND month=?) AS cash_out,
-    -- 第 37 轮：净利只能用经营口径（税钱进出不算赚的），但「收了多少 / 付了多少」要给全口径
-    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=1 AND ${CASH_OP_EXCLUDE} AND direction='in' AND month=?) AS cash_in_op,
-    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=1 AND ${CASH_OP_EXCLUDE} AND direction='out' AND month=?) AS cash_out_op`
+    (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND direction='out' AND month=?) AS cash_out`
   const jobs = [
-    db.prepare(aggSql).bind(m, m, m, m, m, from3, m, from3, m, m, m, m, m, m, m, m, m).first(),
+    db.prepare(aggSql).bind(m, m, m, m, m, from3, m, from3, m, m, m, m, m, m, m).first(),
     // 第 10 轮 E3：分组合计也按分求和
     db.prepare(`SELECT month mk, ${SUM_MONEY('price')} t, ${SUM_MONEY('COALESCE(cost,0)')} c2 FROM orders WHERE month>=? GROUP BY mk`).bind(from6).all(),
     db.prepare(`SELECT month mk, ${SUM_MONEY('amount')} t FROM payables WHERE month>=? GROUP BY mk`).bind(from6).all(),
     // 第 17 轮 A1：四列全部按分求和（以前是裸 SUM，趋势里的收/付会带尾差）
     db.prepare(`SELECT substr(created_at,1,7) mk, ${SUM_MONEY(`CASE WHEN ${COST_EXP_WHERE} THEN amount ELSE 0 END`)} c, ${SUM_MONEY("CASE WHEN ref_type IN ('amort','debt_int','dep') THEN amount ELSE 0 END")} ad,
       ${SUM_MONEY(`CASE WHEN direction='in' AND cash=1 AND ${CASH_EXCLUDE} THEN amount ELSE 0 END`)} cin,
-      ${SUM_MONEY(`CASE WHEN direction='out' AND cash=1 AND ${CASH_EXCLUDE} THEN amount ELSE 0 END`)} cout,
-      ${SUM_MONEY(`CASE WHEN direction='in' AND cash=1 AND ${CASH_OP_EXCLUDE} THEN amount ELSE 0 END`)} cin_op,
-      ${SUM_MONEY(`CASE WHEN direction='out' AND cash=1 AND ${CASH_OP_EXCLUDE} THEN amount ELSE 0 END`)} cout_op
+      ${SUM_MONEY(`CASE WHEN direction='out' AND cash=1 AND ${CASH_EXCLUDE} THEN amount ELSE 0 END`)} cout
       FROM ledger WHERE month>=? GROUP BY mk`).bind(from6).all(),
     // 第 17 轮 A1 补：趋势行要能算出权责净利，核销也得按月分组（以前趋势里只有收付，没有核销）
     db.prepare(`SELECT COALESCE(month,substr(created_at,1,7)) mk,
@@ -23765,7 +23767,7 @@ app.get('/kpi', async (c) => {
   // 第 17 轮 A1（真 bug）：这里原来只搬了 c/ad 两列，SQL 查出来的 cin/cout 被丢掉，
   // 于是下面 `num(lx.cin)` 永远是 0 —— 首页趋势里「收 0 / 付 0 / 利润 0 / 毛利率 0」，
   // 不报错、不降级，最容易被当成真的（老板以为半年一分钱没收）。
-  for (const x of rowsOf(lTR)) lMap[x.mk] = { c: num(x.c), ad: num(x.ad), cin: num(x.cin), cout: num(x.cout), cinOp: num(x.cin_op), coutOp: num(x.cout_op) }
+  for (const x of rowsOf(lTR)) lMap[x.mk] = { c: num(x.c), ad: num(x.ad), cin: num(x.cin), cout: num(x.cout) }
   const wMap = {}, wgMap = {}
   for (const x of rowsOf(wTR)) { wMap[x.mk] = num(x.w); wgMap[x.mk] = num(x.wg) }
   const oAdd = num(agg.o_add)
@@ -23784,11 +23786,9 @@ app.get('/kpi', async (c) => {
   // 而且和 /month-brief、/cash-bridge、/selfcheck 三处都对不上。现在四处同一个公式。
   const wArM = round2(num(wMap[m])), wApM = round2(num(wgMap[m]))
   const profitAccrual = round2(oAdd - matCost - costTotal - wArM + wApM)
-  // 第 37 轮：税钱算进「收了多少/付了多少」（真钱），但不能算进赚了多少
-  const cashInOp = num(agg.cash_in_op)
-  const cashOutOp = num(agg.cash_out_op)
-  const profit = round2(cashInOp - cashOutOp)
-  const margin = cashInOp > 0 ? round2((profit / cashInOp) * 100) : 0
+  // 第 37 轮终版：不提税局，只提收支 —— 收进来的钱（含另收的税点）减去付出去的钱（含税、含上缴）
+  const profit = round2(cashIn - cashOut)
+  const margin = cashIn > 0 ? round2((profit / cashIn) * 100) : 0
   const expenseRatio = oAdd > 0 ? round2((costTotal / oAdd) * 100) : 0
   const fixedTotal = round2(num(adj.amort) + num(adj.dep) + num(adj.accrue_int))
   const fixedRows = num(agg.fixed_rows)
@@ -23796,14 +23796,14 @@ app.get('/kpi', async (c) => {
   const trend = []
   for (const mm of mons) {
     const oo = num(oMap[mm]), pp = num(pMap[mm])
-    const lx = lMap[mm] || { c: 0, ad: 0, cin: 0, cout: 0, cinOp: 0, coutOp: 0 }
+    const lx = lMap[mm] || { c: 0, ad: 0, cin: 0, cout: 0 }
     const cin = num(lx.cin), cout = num(lx.cout)
     // 第 17 轮 A1 补（查漏补缺）：这里原来 `profit = 收 − 付`，而 /trend、月报、年报用的是
     // 权责净利（接单 − 材料 − 费用 − 摊销折旧预提 − 核销）。同一个词「净利」在两个页面上
     // 是两套数（6 月差到 10 万），老板一对账就问「哪个是真的」。
     // 现在 profit 一律是权责净利（与其它页面同源），现金口径另给 profit_cash，前端分开标。
     const pfAcc = round2(oo - num(cMap[mm]) - num(lx.c + lx.ad) - num(wMap[mm]) + num(wgMap[mm]))
-    const pfCash = round2(num(lx.cinOp) - num(lx.coutOp))
+    const pfCash = round2(cin - cout)
     trend.push({
       m: mm, order_add: round2(oo), cost: round2(lx.c + lx.ad), cash_in: cin, cash_out: cout,
       profit: pfAcc, profit_cash: pfCash,

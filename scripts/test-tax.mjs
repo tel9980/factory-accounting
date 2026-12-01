@@ -247,11 +247,11 @@ const main = async () => {
     const tRow = ((fr3.d && fr3.d.rows) || []).filter((x) => x.ref_type === 'tax_ar' && String(x.ref_id) === String(oD.id))[0]
     if (!tRow) no('税点那笔流水没记上')
     else eq('税点单独一笔 100', tRow.amount, 100)
-    // 第 37 轮（老板口径）：另收的税**是收到的钱**，所以要算进「本月收了多少」；
-    // 但它不是赚的，经营口径（_op）只涨货款 1000。
+    // 第 37 轮终版（老板口径：不管税局，只管收支）：另收的税是收到的钱 —— 收款要算它，
+    // 利润也要算它。所以两个口径都应该涨 1100，差 0 才叫口径统一。
     const dashAfter = (await call('GET', '/dashboard')).d || {}
     eq('本月收款涨 1100（货款 1000 + 另收的税 100）', r2(Number(dashAfter.month_income || 0) - incBefore), 1100)
-    eq('经营收款只涨货款 1000（税不算收入）', r2(Number(dashAfter.month_income_op || 0) - Number(incBeforeOp || 0)), 1000)
+    eq('口径统一：经营收款也涨 1100（税钱也算收）', r2(Number(dashAfter.month_income_op || 0) - Number(incBeforeOp || 0)), 1100)
   }
 
   // ── 9.7 上缴税金（第 36 轮）：交税是另外一条线，扣钱但不减利润
@@ -272,9 +272,11 @@ const main = async () => {
     // 实际收付口径：交上去的钱会减少「手上压着的」，这才是老板盯的那个数
     eq('手上压着的少了一笔上缴', r2(Number(after.hold || 0) - Number(before.hold || 0)), -remitAmt)
     eq('实收实付不因为上缴而变', r2(Number(after.tax_in || 0) - Number(before.tax_in || 0)), 0)
-    // 关键断言：上缴不能减利润（不然老板会以为做生意亏了）
+    // 关键断言（第 37 轮终版）：上缴是真钱出去了，按「只管收支」的口径，利润就该少这么多。
+    // 以前记成「支出·税金」也是少这么多 —— 区别是现在税金台账知道交过、现金桥单列、
+    // 而且不会再被算成「做生意的成本」写进费用率。
     const kAfter = Number(((await call('GET', '/kpi?month=' + MONTH)).d || {}).profit || 0)
-    eq('上缴税金不动利润', r2(kAfter - kBefore), 0)
+    eq('上缴税金减利润（真钱出去了）', r2(kAfter - kBefore), -remitAmt)
     // 现金桥必须能对上：上缴单列一行，残差不能因为这笔变大
     const cb = (await call('GET', '/cash-bridge?month=' + MONTH)).d || {}
     const cbBase = (await call('GET', '/cash-bridge?month=' + MONTH)).d || {}
@@ -308,7 +310,7 @@ const main = async () => {
       const after3 = (await call('GET', '/tax-summary?month=' + MONTH)).d || {}
       eq('撤回后已缴退回去', r2(Number(after3.remit || 0) - Number(before.remit || 0)), 0)
       const k3 = Number(((await call('GET', '/kpi?month=' + MONTH)).d || {}).profit || 0)
-      eq('撤回上缴也不动利润', r2(k3 - kBefore), 0)
+      eq('撤回上缴，利润退回来', r2(k3 - kBefore), 0)
       eq('该交的净额还是没变', r2(Number(after3.net || 0) - Number(before.net || 0)), 0)
     }
     // 老账里记成「支出·税金」的，列表要标出来（不然老板以为以前没交过）

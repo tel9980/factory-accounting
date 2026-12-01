@@ -176,7 +176,7 @@ const run = async () => {
   diff('开单让应收多了 1000', mid.ar, before.ar, 1000)
   diff('收款让应收少了 1000', after.ar, mid.ar, -1000)
   yes('流水页把转账与税点单列出来了', after.fl.trIn > 0 && after.fl.taxIn > 0, { tr: after.fl.trIn, tax: after.fl.taxIn })
-  yes('流水页有「经营口径」的说明文字', /经营/.test(after.fl.opText), after.fl.opText)
+  yes('流水页说明里讲清了转账不算、税钱算真收真付', /内部转账/.test(after.fl.opText) && /真收真付|算真/.test(after.fl.opText), after.fl.opText)
 
   console.log('\n【二】同一件事的几种说法要一致')
   near('应收：首页 / 应收汇总', after.ar, after.arOpen)
