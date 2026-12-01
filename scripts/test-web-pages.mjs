@@ -870,6 +870,30 @@ console.log('\nG. 网页端页面')
   isTrue('七个网页页都出现在导航里', ['/web/boss', '/web/audit', '/web/precheck', '/web/acks', '/web/matrix', '/web/tax', '/web/year'].every((x) => nav.includes(x)))
 }
 
+// ── 月度体检的 A4 打印页（第 53 轮）──
+// 一页 61 条的时候老板想打出来跟车间对，以前没有入口。
+// 链接是签名的（7 天有效），页面本身不要口令 —— 打印的时候不该再让老板输一遍。
+{
+  const m = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 7)
+  const L = await call('GET', '/audit-print-link?month=' + m)
+  eq('体检打印链接能生成', L.status, 200)
+  const url = String((L.d && L.d.url) || '')
+  isTrue('链接指向 /audit-print', url.indexOf('/audit-print?month=' + m) > 0)
+  if (url) {
+    const abs = url.replace(/^https?:\/\/[^/]+/, '')
+    const P = await fetch(BASE + abs, { headers: UA })
+    const html = await P.text()
+    isTrue('打印页不要口令也能打开', P.status === 200)
+    isTrue('打印页是 A4 体检表（含标题与制表日期）', /月度体检/.test(html) && /制表日期/.test(html))
+    isTrue('打印页带规则说明', /五条规则/.test(html))
+    const broken = await fetch(BASE + abs.replace(/t=[0-9a-f]+/, 't=deadbeef'), { headers: UA })
+    const bh = await broken.text()
+    isTrue('签名被改过 → 明确说链接失效', /失效/.test(bh))
+  }
+  const noKey = await fetch(BASE + '/audit-print-link?month=' + m, { headers: UA })
+  isTrue('不带口令拿不到打印链接（401）', noKey.status === 401)
+}
+
 console.log('')
 if (bad.length) {
   console.log(`❌ 网页端测试失败：${bad.length} 项`)

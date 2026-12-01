@@ -741,7 +741,7 @@ function staffModOf(path) { for (const [k, re] of STAFF_MOD_RULES) if (re.test(p
 // 这份一页纸本来就是老板自己看/发给家人的，员工没有使用场景 → 直接 403（前端入口也按 role 隐藏）。
 // 第 44 轮：员工口令能直接打开 /boss-board（含全厂毛利、现金、每月到手）、/cash-forecast（现金余额）、
 // /year-*、/tax-summary —— 而错误信息还写着「员工看不到毛利」。这几个整页都是老板视角，一并拦掉。
-const STAFF_MONEY_DENY = /^\/(margin-by|cost-hint|report-data|report$|cashbook|month-brief|health-report|invoice-check|cashflow|networth(-snapshots)?$|funding|year-print-link|price-lookup|trend|break-even|close-precheck|accruals|boss-board|cash-forecast|year-summary|year-book|year-review|year-customers|year-close-check|year-open|dunning-year|month-close)/
+const STAFF_MONEY_DENY = /^\/(margin-by|cost-hint|report-data|report$|cashbook|month-brief|health-report|invoice-check|cashflow|networth(-snapshots)?$|funding|year-print-link|audit-print-link|price-lookup|trend|break-even|close-precheck|accruals|boss-board|cash-forecast|year-summary|year-book|year-review|year-customers|year-close-check|year-open|dunning-year|month-close)/
 // ② 员工干活时会打开的台账（领料、外协、返工、在制、框架价、采购比价）→ 照常返回，只把金额抹空，页面照旧能用
 const STAFF_MONEY_SCRUB = /^\/(wip|materials|supply-price|frame-prices|rework-book|outsource-book)/
 // 员工能看「客户欠多少、这次该收多少」，但不能看「这一单赚多少」。
@@ -1934,7 +1934,7 @@ app.use('*', async (c, next) => {
       'Cache-Control': 'no-store',
     })
   }
-  if (path === '/' || path === '/pc' || path === '/desk' || path === '/guide' || path === '/glossary' || path.startsWith('/auth/') || path === '/statement-print' || path === '/statements-print' || path === '/report-print' || path === '/track' || path === '/handover-print' || path === '/recon-print' || path === '/year-print' || path === '/year-close-print' || path === '/year-open-print' || path === '/statement-ack' || path === '/track-ack' || path === '/health-print' || path === '/year-review-print' || path === '/quote-print' || path === '/quote-ack' || path === '/order-print' || path === '/payroll-print' || path === '/client-err' || path.startsWith('/web/') || path.startsWith('/static/') || path === '/offline' || path === '/manifest.webmanifest' || path === '/sw.js'
+  if (path === '/' || path === '/pc' || path === '/desk' || path === '/guide' || path === '/glossary' || path.startsWith('/auth/') || path === '/statement-print' || path === '/statements-print' || path === '/report-print' || path === '/track' || path === '/handover-print' || path === '/recon-print' || path === '/year-print' || path === '/year-close-print' || path === '/year-open-print' || path === '/audit-print' || path === '/statement-ack' || path === '/track-ack' || path === '/health-print' || path === '/year-review-print' || path === '/quote-print' || path === '/quote-ack' || path === '/order-print' || path === '/payroll-print' || path === '/client-err' || path.startsWith('/web/') || path.startsWith('/static/') || path === '/offline' || path === '/manifest.webmanifest' || path === '/sw.js'
       // 浏览器输错地址（/desk2 这种）：不认识的路径放行给 404 页面。
       // 只放行「没有任何 GET 路由能匹配」的，已知接口照旧要口令 —— 否则
       // 在地址栏敲 /orders 就能免口令拿到全部单据。
@@ -12589,11 +12589,10 @@ async function partyMonthRows(db, cols, months) {
 }
 
 // 本月体检：五条规则跑一遍，出一张「要立刻看 / 留意」清单
-app.get('/month-audit', async (c) => {
-  const db = c.env.DB
-  const cols = partyAmtCols(String(c.req.query('type') || 'ar') === 'ap' ? 'ap' : 'ar')
-  const give = String(c.req.query('month') || '')
-  const month = MONTH_RE.test(give) ? give : todayIso().slice(0, 7)
+// 第 53 轮：月体检的计算抽成函数，接口和 A4 打印页共用一份逻辑
+// （打印页如果自己再算一遍，迟早和屏幕上的数不一样）。
+async function monthAuditData(db, month, type) {
+  const cols = partyAmtCols(type === 'ap' ? 'ap' : 'ar')
   const prev = monthsBack(month, 3)
   const map = await partyMonthRows(db, cols, prev.concat([month]))
   const amtOf = (p, m) => (map[p] && map[p][m] ? map[p][m].amt : 0)
@@ -12608,13 +12607,24 @@ app.get('/month-audit', async (c) => {
   const frac = curIsThisMonth ? Math.max(0.03, Math.min(1, domNow / dimNow)) : 1
   const paceNote = curIsThisMonth && frac < 0.99 ? `（${month} 才过 ${domNow} 天，按进度折算）` : ''
 
-  // 第 52 轮：月初（1~3 号）别把「本月还没开单」当漏录。
+  // 第 52 轮：月初别把「本月还没开单」当漏录。
   // 实测 2 万单的库：12 月 1 号打开月体检，251 家客户里 191 家被报「这月一张单都没有」，
   // 手机上 5 万像素长 —— 可 1 号本来就没人开单，全是假警报，真该看的那几条被埋了。
-  // 月初这几天的「还没开单」合成一行提示，月中以后照旧逐家报。
+  //
+  // 第 53 轮改成「跟上月同期比」，不再按「1~3 号一律不报」：
+  //   · 上月前 N 天（N = 今天几号）这家做过单 → 本月同期一张没有，是真可疑，照报；
+  //   · 上月同期也没单 → 这家本来就不是这个节奏（比如月底才集中开），月初不报；
+  //   · 已经过去的月份 → 数据是齐的，照旧逐家报。
+  // 这样「月中到底几天没单该报」不用拍阈值，让历史自己说话。
   const earlyQuiet = []
-  const EARLY_DAYS = 3
-  const earlyMode = curIsThisMonth && domNow <= EARLY_DAYS
+  // monthsBack 返回的是数组（它是给 prev 用的），这里只要上一个月那一个字符串
+  const lastM = monthsBack(month, 1)[0]
+  const earlyRows = curIsThisMonth
+    ? ((await db.prepare(`SELECT COALESCE(${cols.who},'') AS p, COUNT(*) AS n FROM ${cols.tbl}
+        WHERE substr(created_at,1,7)=? AND CAST(substr(created_at,9,2) AS INTEGER) <= ? GROUP BY p`).bind(lastM, domNow).all()).results || [])
+    : []
+  const earlyMap = {}
+  earlyRows.forEach((r) => { earlyMap[String(r.p || '')] = num(r.n) })
 
   // ①②③ 逐家过一遍
   Object.keys(map).forEach((p) => {
@@ -12628,10 +12638,16 @@ app.get('/month-audit', async (c) => {
     // 但「一张单都没有」是另一回事 —— 不管月初月尾，有历史就在做的一家人间蒸发，
     // 就是漏录了，不能也不受「本月才过几天」的进度折算影响（那个折算只用在下面的「骤降」）。
     if (cur <= 0 && lastHas > 0) {
-      if (earlyMode) { earlyQuiet.push(round2(lastHas)); return }
+      const earlyLast = earlyMap[p] || 0
+      // 当月 + 上月同期也没开单 → 月初先不报，攒成一行提示
+      if (curIsThisMonth && earlyLast <= 0) { earlyQuiet.push(round2(lastHas)); return }
+      // 本月还没开单，但上月同期已经开过 → 这才叫「按节奏该有却没有」，最该看
+      const sameTime = earlyLast > 0
+        ? `上月同期（${lastM} 前 ${domNow} 天）已经做了 ${earlyLast} 单，`
+        : ''
       items.push({
         tone: 'bad', kind: 'missing', party: p, cur: 0, prev: round2(lastHas),
-        text: `${p} 前几个月一直在做（最近一次 ${moneyText(lastHas)}），${month} 一张单都没有 —— 是这月没做，还是录漏了？`
+        text: `${p} ${sameTime}前几个月一直在做（最近一次 ${moneyText(lastHas)}），${month} 一张单都没有 —— 是这月没做，还是录漏了？`
       })
       return
     }
@@ -12690,7 +12706,7 @@ app.get('/month-audit', async (c) => {
     const q = round2(earlyQuiet.reduce((a, x) => a + x, 0))
     items.push({
       tone: 'ok', kind: 'early', party: '', cur: 0, prev: q,
-      text: `今天 ${domNow} 号，${month} 才开头：${earlyQuiet.length} 家上个月还在做（合计 ${moneyText(q)}）这个月还没开单，正常，等月中再看。`
+      text: `今天 ${domNow} 号：${earlyQuiet.length} 家上个月还在做（合计 ${moneyText(q)}）这个月还没开单；上月同期（前 ${domNow} 天）他们本来也没开单 —— 不是月初漏录，月中再看。`
     })
   }
 
@@ -12709,7 +12725,60 @@ app.get('/month-audit', async (c) => {
   const summary = bad + warn === 0
     ? `${month} 体检：${checked} 家${cols.unit}过了一遍，五条规则都没发现问题 —— 该有的单都有，没有 0 元单、没有重复单${quiet}。`
     : `${month} 体检：${checked} 家${cols.unit}里，${bad} 条要立刻看，${warn} 条留意${quiet}。`
-  return c.json({ ok: true, month, type: cols.isAr ? 'ar' : 'ap', prev_months: prev, checked, counts: { bad, warn, ok: okN, total: items.length }, summary, items })
+  return { ok: true, month, type: cols.isAr ? 'ar' : 'ap', prev_months: prev, checked, counts: { bad, warn, ok: okN, total: items.length }, summary, items }
+}
+
+app.get('/month-audit', async (c) => {
+  const give = String(c.req.query('month') || '')
+  const month = MONTH_RE.test(give) ? give : todayIso().slice(0, 7)
+  const type = String(c.req.query('type') || '') === 'ap' ? 'ap' : 'ar'
+  return c.json(await monthAuditData(c.env.DB, month, type))
+})
+
+// 月体检的 A4 打印版：老板要拿去跟车间对，或者在会上摊开讲。
+// 链接和年度总账一样是签名的（7 天有效），页面本身不需要口令 —— 打印的时候不用登录。
+app.get('/audit-print-link', async (c) => {
+  const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
+  const saved = await getKey(mainDb)
+  if (!saved) return c.json({ error: '还没设访问口令' }, 400)
+  const give = String(c.req.query('month') || '')
+  const month = MONTH_RE.test(give) ? give : todayIso().slice(0, 7)
+  const expB = linkExpOf(LINK_TTL.statement)
+  const t = await sigBook(mainDb, c.env.BOOK, 'audit', 'ma:' + month, expB)
+  const base = new URL(c.req.url).origin
+  return c.json({ ok: true, url: base + '/audit-print?month=' + month + '&t=' + t + '&x=' + expB + '&book=' + (num(c.env.BOOK) || 1) })
+})
+
+app.get('/audit-print', async (c) => {
+  const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
+  const saved = await getKey(mainDb)
+  const give = String(c.req.query('month') || '')
+  const month = MONTH_RE.test(give) ? give : todayIso().slice(0, 7)
+  const want = String(c.req.query('t') || '')
+  const expB = numTs(c.req.query('x'))
+  const good = saved ? await sigBook(mainDb, c.env.BOOK, 'audit', 'ma:' + month, expB) : ''
+  if (!good || want !== good || linkExpired(expB)) return c.html(errorPage({ title: '这份体检表的链接已经失效', why: '这种链接 7 天后自动作废', how: '回电脑看账台 → <b>月度体检</b> → 点「打印这一页」重新生成。' }))
+  const d = await monthAuditData(c.env.DB, month, 'ar')
+  const t = await getTitle(c.env.DB)
+  const money = fmtMoney
+  const cell = (v) => (v == null ? '—' : money(v))
+  const block = (tone, label) => {
+    const list = d.items.filter((x) => x.tone === tone)
+    if (!list.length) return ''
+    const rows = list.map((x) => `<tr><td>${escHtml(x.party || '（未填）')}</td><td>${escHtml(x.text || '')}</td><td class="n">${cell(x.cur)}</td><td class="n">${cell(x.prev)}</td></tr>`).join('')
+    return `<h2>${label}（${list.length} 条）</h2><table><thead><tr><th>客户</th><th>怎么回事</th><th class="n">本月</th><th class="n">上月</th></tr></thead><tbody>${rows}</tbody></table>`
+  }
+  const body = `<h1>${escHtml(month)} 月度体检</h1>
+<div class="sub">${escHtml(t.title || '')}${t.phone ? ' · ' + escHtml(t.phone) : ''}　制表日期 ${now().slice(0, 10)}</div>
+<div class="sub" style="text-align:left">${escHtml(d.summary || '')}</div>
+${block('bad', '要立刻看')}${block('warn', '留意')}${block('ok', '正常')}
+<h2>说明</h2><div class="sub" style="text-align:left">五条规则：这个月有没有该开却没开的单、有没有 0 元单、有没有同客户同金额的重复单、金额有没有异常跳变、有没有成本没填。月初按已过天数折算，所以「这个月才开头」不会全员报警。</div>`
+  return c.html(a4Page({
+    title: `${month} 月度体检`,
+    body,
+    sign: `<span>核对人：____________</span><span>老板：____________</span><span>日期：____________</span>`,
+    tip: '这张表可以打印出来跟车间、跟会计逐条对'
+  }))
 })
 
 // 客户×月矩阵：70 家 × 12 个月，一眼看出哪个格子是空的

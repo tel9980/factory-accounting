@@ -2264,7 +2264,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 
 ## 附录：接口清单（由 `scripts/gen-api-list.mjs` 自动生成，请勿手改）
 
-共 463 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
+共 465 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
 
 **accounts**（4）
 
@@ -2672,7 +2672,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /wx-config`
 - `POST /wx-config`
 
-**其它（单个接口）**（252）
+**其它（单个接口）**（254）
 
 - `GET /`
 - `GET /access-guide`
@@ -2689,6 +2689,8 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `GET /archive-pack`
 - `GET /asset-maint`
 - `GET /audit-logs`
+- `GET /audit-print`
+- `GET /audit-print-link`
 - `GET /backup`
 - `GET /backup-get`
 - `GET /backup-list`

@@ -159,6 +159,35 @@ const run = async () => {
     skip++
   }
 
+  // ── 8. 跨年链条（三年）──
+  // 第 53 轮补：以前只验了「本年结账 → 次年开账」这一跳，没验过三个年度的链条。
+  // 这里不看别的，只看三件事：现金是不是一年接一年、应收是不是「截至年底累计」、
+  // 年度汇总和年度总账是不是同一份数。
+  console.log('\n[8] 跨年链条（' + (YEAR - 2) + ' → ' + (YEAR - 1) + ' → ' + YEAR + '）')
+  const allOpen = []
+  for (let off = 0; off < 20000; off += 200) {
+    const rows = await g('/ar?status=open&limit=200&offset=' + off)
+    if (!Array.isArray(rows) || !rows.length) break
+    allOpen.push(...rows)
+    if (rows.length < 200) break
+  }
+  const unpaidAsOf = (lastDay) => r2(allOpen
+    .filter((x) => String(x.created_at || '').slice(0, 10) <= lastDay)
+    .reduce((a, x) => a + Math.max(0, Number(x.price || 0) - Number(x.paid || 0) - Number(x.written_off || 0)), 0))
+  const ybPP = await g('/year-book?year=' + (YEAR - 2))
+  const ybP = await g('/year-book?year=' + (YEAR - 1))
+  const ybC2 = await g('/year-book?year=' + YEAR)
+  eq((YEAR - 2) + ' 年底应收 = 截至那天单据逐笔相加', unpaidAsOf((YEAR - 2) + '-12-31'), r2(ybPP.ar_end))
+  eq((YEAR - 1) + ' 年底应收 = 截至那天单据逐笔相加', unpaidAsOf((YEAR - 1) + '-12-31'), r2(ybP.ar_end))
+  eq(YEAR + ' 年底应收 = 截至那天单据逐笔相加', unpaidAsOf(YEAR + '-12-31'), r2(ybC2.ar_end))
+  eq('现金接续：' + (YEAR - 1) + ' 年初 = ' + (YEAR - 2) + ' 年末', r2(ybP.cash.start), r2(ybPP.cash.end))
+  eq('现金接续：' + YEAR + ' 年初 = ' + (YEAR - 1) + ' 年末', r2(ybC2.cash.start), r2(ybP.cash.end))
+  const ysum = await g('/year-summary?year=' + YEAR)
+  const ytot = (ysum && ysum.total) || {}
+  eq('年度汇总的到手 = 年度总账的现金净增', r2(ytot.cash_net), r2(ybC2.cash.net))
+  eq('年度汇总的开单额 = 年度总账的接单额', r2(ytot.order_add), r2(ybC2.totals.income))
+  isT('三年里每一年都有月份数据（不是空壳）', (ybPP.months || []).length === 12 && (ybC2.months || []).length === 12)
+
   console.log('\n' + (bad === 0 ? '✅ 全年流程全部通过' + (skip ? '（跳过 ' + skip + ' 项环境相关）' : '') : '❌ 有 ' + bad + ' 项不对'))
   process.exit(bad ? 1 : 0)
 }

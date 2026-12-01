@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.14'
+const WEB_VER = '30.8.15'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -569,6 +569,7 @@ function auditPage() {
   <label>体检哪个月 <input type="month" id="bm"></label>
   <button type="button" id="prev">← 上个月</button>
   <button type="button" id="next">下个月 →</button>
+  <button type="button" id="prn">打印这一页</button>
   <span class="hint" id="sum"></span>
 </div>
 `
@@ -640,6 +641,19 @@ document.addEventListener('DOMContentLoaded',function(){
   W.monthPick(el,W.month(),function(){load()});
   document.getElementById('prev').onclick=function(){el.value=W.addMonth(cur||el.value,-1);load()};
   document.getElementById('next').onclick=function(){el.value=W.addMonth(cur||el.value,1);load()};
+  // 第 53 轮：一页 61 条时想打出来没入口。打印走签名的 A4 页（7 天有效），
+  // 不重新算一遍数据，跟屏幕上看到的完全一致。
+  document.getElementById('prn').onclick=function(){
+    var b=this, m=el.value||W.month();
+    b.disabled=true; b.textContent='正在生成…';
+    W.api('/audit-print-link?month='+encodeURIComponent(m)).then(function(d){
+      b.disabled=false; b.textContent='打印这一页';
+      if(d&&d.url) window.open(d.url,'_blank');
+    }).catch(function(e){
+      b.disabled=false; b.textContent='打印这一页';
+      alert('生成打印页失败：'+((e&&e.message)||'不知道原因'));
+    });
+  };
 });
 `
   return shell({ title: '月度体检', active: 'audit', body, script, desc: '哪家客户这月没做、哪家掉了一半' })
@@ -773,7 +787,9 @@ function load(){
     var rows=d.rows||[];
     window.__ROWS=rows;
     if(!rows.length){
-      host.innerHTML='<div class="card"><div class="empty">✅ 没有日期填到未来的单据，这块是干净的。</div></div>';
+      host.innerHTML='<div class="card"><div class="empty">✅ 没有日期填到未来的单据，这块是干净的。'+
+        '<div class="hint" style="margin-top:8px">这里管的是「开单日期写成了明年、2091 年」这类错单 —— '+
+        '它们不属于任何一个月，月报和年度结算都碰不到，但客户卡上一直挂着欠款。查到了在下面改一下日期就行。</div></div></div>';
       return;
     }
     var h='<div class="card"><table><thead><tr><th>类型</th><th>单号</th><th>对象</th><th class="n">金额</th><th>现在的日期</th><th>改成</th><th></th></tr></thead><tbody>';
