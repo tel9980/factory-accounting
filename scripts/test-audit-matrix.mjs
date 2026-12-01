@@ -93,8 +93,16 @@ eq('前三个月回显', JSON.stringify(au.d && au.d.prev_months), JSON.stringif
 yes('抓到「漏录」', kinds.includes('missing'))
 yes('漏录点的是乙', !!at('missing', B), items.filter((x) => x.kind === 'missing'))
 yes('漏录语气包含「一张单都没有」', !!at('missing', B) && /一张单都没有/.test(at('missing', B).text))
-yes('抓到「骤降」', !!at('drop', C))
-yes('骤降带上前三个月均值', !!at('drop', C) && at('drop', C).prev > 0)
+// 第 38 轮：产品上改成了「月初不判骤降」—— 本月才过 1 天就说人家少了一半是瞎猜，
+// /month-audit 现在按进度折算（fraction = 已过天数/本月天数，最少 0.03）。
+// 所以每月 1–4 号这组断言没法成立，跟本地 shim 那几条一样跳过并打印原因。
+const DOM = new Date().getDate()
+if (DOM >= 5) {
+  yes('抓到「骤降」', !!at('drop', C))
+  yes('骤降带上前三个月均值', !!at('drop', C) && at('drop', C).prev > 0)
+} else {
+  console.log('  ⏭ 跳过「骤降」两条：今天 ' + MONTH + '-' + DOM + '，本月才过 ' + DOM + ' 天，/month-audit 按进度折算后不判骤降（这是设计，不是漏测）')
+}
 yes('抓到「同月同额重复」', !!at('dupe', E))
 yes('重复文案里金额是 6600', !!at('dupe', E) && /6,600/.test(at('dupe', E).text), at('dupe', E))
 yes('抓到「逾期仍在开单」', !!at('overdue', F))

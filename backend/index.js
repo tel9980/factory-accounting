@@ -1100,7 +1100,15 @@ async function seedDemoBook(db) {
   const today = todayIso()
   const m0 = today.slice(0, 7)
   const m1 = monthAdd(today, -1).slice(0, 7)
-  const day = (m, d) => `${m}-${String(d).padStart(2, '0')}T02:00:00.000Z`
+  // 第 38 轮：演示账套以前把当月单据写死在「本月 3 / 5 / 8 / 10 / 12 号」，
+  // 可今天是 1 号的时候，这些全都是未来日期 —— 新用户点「先看看演示」，看到的是
+  // 「本月已经收了 1 万」但列表里最新一笔在下周，当场就觉得这账是编的。
+  // 现在按「不晚于今天」裁一下：当月那几张单落在今天（或今天往前），不会跑到未来去。
+  const clampToToday = (m, d) => {
+    const want = `${m}-${String(d).padStart(2, '0')}`
+    return want > today ? today : want
+  }
+  const day = (m, d) => `${clampToToday(m, d)}T02:00:00.000Z`
   const acc = async (name) => {
     const r = await db.prepare('SELECT id FROM accounts WHERE name=?').bind(name).first().catch(() => null)
     return num(r && r.id)
@@ -1163,7 +1171,7 @@ async function seedDemoBook(db) {
   // 日常支出：工资、房租、水电、辅料
   for (const [amt, cat, m, d] of [[18000, '工资', m1, 28], [6000, '房租', m1, 1], [1200, '水电', m0, 5], [800, '辅料', m0, 7]]) {
     st2.push(db.prepare(`INSERT INTO ledger (direction, ref_type, amount, category, remark, operator, created_at, month, account_id, cash)
-      VALUES ('out','expense',?,?,?,?,?,?,?,1)`).bind(amt, cat, `${cat}（示例）`, '演示', day(m, d), m, m === m1 && d === 28 ? bank : cash))
+      VALUES ('out','expense',?,?,?,?,?,?,?,1)`).bind(amt, cat, `${cat}（示例）`, '演示', day(m, d), m, (m === m1 && d === 28) || cat === '房租' ? bank : cash))
   }
   // 材料台账：进料两笔，库存是正的
   st2.push(db.prepare("INSERT INTO materials (name, unit, min_qty, note, active, created_at) VALUES ('硫酸','吨',1,'演示数据',1,?)").bind(day(m1, 3)))
@@ -3775,6 +3783,8 @@ app.get('/statement-batch', async (c) => {
 })
 
 app.get('/statement-link', async (c) => {
+  const db = c.env.DB
+  // mainDb 只用来读签名密钥（口令存在主账套里）
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(mainDb)
   const party = String(c.req.query('party') || '').trim()
@@ -3791,7 +3801,10 @@ app.get('/statement-link', async (c) => {
   // 明细才列得出来。签名照样把 from~to 包进去，改成手工改 query 依旧无效（B4 不变）。
   let from = today.slice(0, 7) + '-01'
   if (String(c.req.query('all') || '') === '1') {
-    const firstQ = await mainDb.prepare(
+    // 第 38 轮：这里原来查的是 mainDb（主账套）。第 2/3 本账点「对账单」时，
+    // 「最早一笔未结单」永远查不到（主账套里没这家）→ 账期退成「本月 1 号到今天」，
+    // 11 月才结的客户还是只有期初、没有明细。查单据一律要用当前账套 db。
+    const firstQ = await db.prepare(
       "SELECT MIN(substr(COALESCE(NULLIF(due_date,''),created_at),1,10)) AS d FROM " +
       (type === 'ar' ? 'orders WHERE customer=?' : 'payables WHERE supplier=?') +
       ' AND ' + (type === 'ar' ? 'price' : 'amount') + ' - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)'
@@ -3803,7 +3816,7 @@ app.get('/statement-link', async (c) => {
   // 另一头也要放：提前把「后面几天」的单录进来了（或者补录了一张日期在今天的单），
   // 账期到「今天」为止就会把它藏掉，纸面上仍是「本期没有发生」。
   if (String(c.req.query('all') || '') === '1') {
-    const lastQ = await mainDb.prepare(
+    const lastQ = await db.prepare(
       'SELECT MAX(substr(created_at,1,10)) AS d FROM ' +
       (type === 'ar' ? 'orders WHERE customer=?' : 'payables WHERE supplier=?') +
       ' AND ' + (type === 'ar' ? 'price' : 'amount') + ' - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)'
@@ -5261,13 +5274,16 @@ async function closePrecheck(db, mm) {
     after: nd ? '结账后这个月就不能再补记差异了，等发现少记了钱只能先解锁' : '',
     fixable: 'yes',
     fix_how: '补完差异再结账；已经结过的，在「月结归档」里删掉这个月的归档就是解锁，补完重新结一次' })
-  const na = num(anyRecon && anyRecon.n)
-  items.push({ k: 'never_recon', label: '这个月对过账', count: na ? 1 : 0, tone: na ? 'ok' : 'warn',
-    tip: na ? `本月和 ${na} 家对过账` : '这个月还没跟任何单位对过账',
-    after: na ? '' : '不影响账目，只是没跟对方核过数，万一对方记的和你不一致，结完账才发现就麻烦',
-    fixable: 'yes', fix_how: '对账随时都能做，结账不拦；下次结账前顺手对一遍就行' })
   const rr = await reconRate(db, mm)
   const rrBad = rr.total >= 3 && rr.rate < 60
+  const na = num(anyRecon && anyRecon.n)
+  // 第 38 轮：这家一家都没对过的时候，「对账完成度 0%」那条已经把话说全了
+  // （应核对 6 家 / 核对清楚 0 家 / 6 家没发过对账单）。再并排一条黄的「这个月还没跟任何单位对过账」
+  // 是一句话占两行，还一个红一个黄，看着像两件事。完成度已经拦下时这条不再重复报。
+  items.push({ k: 'never_recon', label: '这个月对过账', count: na ? 1 : 0, tone: na ? 'ok' : (rrBad ? 'ok' : 'warn'),
+    tip: na ? `本月和 ${na} 家对过账` : (rrBad ? '这个月还没跟任何单位对过账（见下面「本月对账完成度」）' : '这个月还没跟任何单位对过账'),
+    after: na ? '' : '不影响账目，只是没跟对方核过数，万一对方记的和你不一致，结完账才发现就麻烦',
+    fixable: 'yes', fix_how: '对账随时都能做，结账不拦；下次结账前顺手对一遍就行' })
   items.push({ k: 'recon_rate', label: '本月对账完成度', count: rr.done, total: rr.total, rate: rr.rate,
     tone: !rr.total ? 'ok' : (rr.rate >= 60 ? 'ok' : (rr.rate >= 30 ? 'warn' : 'bad')),
     tip: !rr.total ? '本月没有需要对账的单位'
@@ -5303,12 +5319,24 @@ async function closePrecheck(db, mm) {
     after: nb ? '这些单会掉进某个月，但算账龄/现金流时按真日期又找不到它 —— 月报和欠款会对不上。趁没结账先改。' : '',
     fixable: 'yes', fix_how: '在单据列表里把日期改成真日期（不确定就按开票日填）；改完这项会自己变绿',
     samples: (badDates || []).slice(0, 5).map((x) => `${x.tbl}#${x.id}=${x.d || '空'}${x.m ? '' : '（不属于任何月份）'}`) })
-  const blockers = items.filter((x) => x.k === 'recon_diff' && x.count > 0).map((x) => x.k)
-    .concat(items.filter((x) => x.k === 'summary' && !x.count).map((x) => x.k))
-    .concat(rrBad ? ['recon_rate'] : [])
+  // 第 38 轮：blockers 以前是单独一份名单（recon_diff + 没出小结 + 对账完成度低），
+  // 而列表里「没出小结」标的是「留意」、文案自己写着「不出也能结账」。
+  // 于是屏幕上一整页都是「留意 / 通过」，顶上却红字「✘ 还不能结」，老板不知道到底卡在哪。
+  // 现在拦住的就是列表里标红的那几项 —— 显示什么、拦什么，永远一致。
+  const blockers = items.filter((x) => x.tone === 'bad').map((x) => x.k)
   const warns = items.filter((x) => x.tone === 'warn').map((x) => x.k)
-  return { month: mm, items, blockers, warns, can_close: blockers.length === 0, lock_info: LOCK_INFO,
-    text: items.filter((x) => x.tone !== 'ok').map((x) => '· ' + x.tip + (x.after ? '（' + x.after + '）' : '')).join('\n') || '该做的都做了，可以放心结账' }
+  // 文案也分两段：拦住结账的说「处理完就能结」，只提醒的说「顺手做」。
+  // 以前全塞在一个「· 」列表里，顶上写「还不能结」，下面五条却大多是「留意」，看着像全都拦住了。
+  const badItems = items.filter((x) => x.tone === 'bad')
+  const warnItems = items.filter((x) => x.tone === 'warn')
+  const lineOf = (x) => '· ' + x.tip + (x.after ? '（' + x.after + '）' : '')
+  const text = blockers.length === 0
+    ? (warnItems.length
+      ? '可以结账。顺手的还有 ' + warnItems.length + ' 项，不拦你：\n' + warnItems.map(lineOf).join('\n')
+      : '该做的都做了，可以放心结账')
+    : ('处理完这 ' + badItems.length + ' 项就能结账：\n' + badItems.map(lineOf).join('\n')
+      + (warnItems.length ? '\n另外这几项顺手做（不拦结账）：\n' + warnItems.map(lineOf).join('\n') : ''))
+  return { month: mm, items, blockers, warns, can_close: blockers.length === 0, lock_info: LOCK_INFO, text }
 }
 
 app.get('/close-precheck', async (c) => {
@@ -12398,6 +12426,15 @@ app.get('/month-audit', async (c) => {
   const map = await partyMonthRows(db, cols, prev.concat([month]))
   const amtOf = (p, m) => (map[p] && map[p][m] ? map[p][m].amt : 0)
   const items = []
+  // 第 38 轮：「这个月只有上月一半」在月初是必然的 —— 12 月 1 号打开，谁都是「只记了 3200，
+  // 前 3 个月平均 8000，少了一半以上」，一条假警报。按月进度折一下再比：
+  // 今天才过 1/31，就只要求做到那里；过了半个月还没开单才算可疑。
+  const todayS = todayIso()
+  const curIsThisMonth = month === todayS.slice(0, 7)
+  const domNow = Number(todayS.slice(8, 10)) || 1
+  const dimNow = new Date(Number(todayS.slice(0, 4)), Number(todayS.slice(5, 7)), 0).getDate() || 30
+  const frac = curIsThisMonth ? Math.max(0.03, Math.min(1, domNow / dimNow)) : 1
+  const paceNote = curIsThisMonth && frac < 0.99 ? `（${month} 才过 ${domNow} 天，按进度折算）` : ''
 
   // ①②③ 逐家过一遍
   Object.keys(map).forEach((p) => {
@@ -12406,7 +12443,10 @@ app.get('/month-audit', async (c) => {
     const have = hs.filter((x) => x > 0)
     const prevAvg = have.length ? have.reduce((a, x) => a + x, 0) / have.length : 0
     const lastHas = hs.slice().reverse().find((x) => x > 0) || 0
-    // ① 漏录：以前有，这个月一张都没有
+    // ① 漏录：以前有，这个月一张都没有（当月过了不到一半先不判，那只是还没开始做）
+    // 第 38 轮修：这里原来只按「本月合计 vs 前 3 月平均」比，月初跑必然全员误报「少了一半以上」。
+    // 但「一张单都没有」是另一回事 —— 不管月初月尾，有历史就在做的一家人间蒸发，
+    // 就是漏录了，不能也不受「本月才过几天」的进度折算影响（那个折算只用在下面的「骤降」）。
     if (cur <= 0 && lastHas > 0) {
       items.push({
         tone: 'bad', kind: 'missing', party: p, cur: 0, prev: round2(lastHas),
@@ -12414,11 +12454,12 @@ app.get('/month-audit', async (c) => {
       })
       return
     }
-    // ② 骤降：不为 0 但少了一半以上
-    if (cur > 0 && prevAvg >= AUDIT_MIN_AMT && cur < prevAvg * AUDIT_DROP_RATIO) {
+    // ② 骤降：按本月已过天数折算后，还是不到应做的一半
+    const paceExpect = round2(prevAvg * frac)
+    if (cur > 0 && paceExpect >= AUDIT_MIN_AMT && cur < paceExpect * AUDIT_DROP_RATIO) {
       items.push({
-        tone: 'warn', kind: 'drop', party: p, cur: round2(cur), prev: round2(prevAvg),
-        text: `${p} ${month} 只记了 ${moneyText(cur)}，前 3 个月平均 ${moneyText(prevAvg)} —— 少了一半以上，是不是少打了一位数、或者漏了一张单？`
+        tone: 'warn', kind: 'drop', party: p, cur: round2(cur), prev: paceExpect,
+        text: `${p} ${month} 记了 ${moneyText(cur)}，按前 3 个月平均折算到现在该有 ${moneyText(paceExpect)}${paceNote} —— 少了一半以上，是不是少打了一位数、或者漏了一张单？`
       })
     }
     // ③ 0 元单
@@ -13012,13 +13053,16 @@ app.get('/ar-summary', async (c) => {
     // 现在一次扫描、用条件聚合把六个数一起算出来（口径逐字不变：还是「未结清」那批行）。
     const LEFT = 'price - COALESCE(paid,0) - COALESCE(written_off,0)'
     const [open, add, got, topR] = await Promise.all([
+      // 第 38 轮：「逾期」以前按「开单超过 30 天」算，跟页面下面「该催谁」按应结日算的逾期
+      // 是两套口径 —— 同一屏上卡片写「0 家有逾期」，列表却列出 4 家逾期 25 天。
+      // 现在统一按应结日（没填应结日就退回开单日）跟今天比，全仓一个口径。
       q(`SELECT COUNT(*) AS open_n, COALESCE(${SUM_MONEY(LEFT)},0) AS open_t,
-        COALESCE(SUM(CASE WHEN substr(created_at,1,10) <= ? THEN 1 ELSE 0 END),0) AS over_n,
-        COALESCE(${SUM_MONEY(`CASE WHEN substr(created_at,1,10) <= ? THEN ${LEFT} ELSE 0 END`)},0) AS over_t,
+        COALESCE(SUM(CASE WHEN substr(COALESCE(NULLIF(due_date,''),created_at),1,10) < ? THEN 1 ELSE 0 END),0) AS over_n,
+        COALESCE(${SUM_MONEY(`CASE WHEN substr(COALESCE(NULLIF(due_date,''),created_at),1,10) < ? THEN ${LEFT} ELSE 0 END`)},0) AS over_t,
         COALESCE(SUM(CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN 1 ELSE 0 END),0) AS due_n,
         COALESCE(${SUM_MONEY(`CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN ${LEFT} ELSE 0 END`)},0) AS due_t
         FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005` + sAr + oAr,
-        ...(sf.on ? [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7), sf.who] : [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7)])).first(),
+        ...(sf.on ? [today, today, today, dayAfter(7), today, dayAfter(7), sf.who] : [today, today, today, dayAfter(7), today, dayAfter(7)])).first(),
       q('SELECT COUNT(*) n, COALESCE(SUM(price),0) t FROM orders WHERE month=?' + sAr + oAr, ...(sf.on ? [m, sf.who] : [m])).first(),
       q("SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='in' AND ref_type='order' AND month=?" + sArL + (sc.on ? ' AND ref_id IN (SELECT id FROM orders WHERE customer IN (SELECT party FROM party_staff WHERE staff=?))' : ''), ...(sf.on ? [m, sf.who] : [m])).first(),
       q('SELECT customer name, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005' + sAr + oAr + ' GROUP BY customer ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
@@ -13037,12 +13081,12 @@ app.get('/ar-summary', async (c) => {
   const LEFT_P = 'amount - COALESCE(paid,0) - COALESCE(written_off,0)'
   const [open, add, paid, topR] = await Promise.all([
     q(`SELECT COUNT(*) AS open_n, COALESCE(${SUM_MONEY(LEFT_P)},0) AS open_t,
-      COALESCE(SUM(CASE WHEN substr(created_at,1,10) <= ? THEN 1 ELSE 0 END),0) AS over_n,
-      COALESCE(${SUM_MONEY(`CASE WHEN substr(created_at,1,10) <= ? THEN ${LEFT_P} ELSE 0 END`)},0) AS over_t,
+      COALESCE(SUM(CASE WHEN substr(COALESCE(NULLIF(due_date,''),created_at),1,10) < ? THEN 1 ELSE 0 END),0) AS over_n,
+      COALESCE(${SUM_MONEY(`CASE WHEN substr(COALESCE(NULLIF(due_date,''),created_at),1,10) < ? THEN ${LEFT_P} ELSE 0 END`)},0) AS over_t,
       COALESCE(SUM(CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN 1 ELSE 0 END),0) AS due_n,
       COALESCE(${SUM_MONEY(`CASE WHEN due_date IS NOT NULL AND due_date <> '' AND substr(due_date,1,10) BETWEEN ? AND ? THEN ${LEFT_P} ELSE 0 END`)},0) AS due_t
       FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005` + sAp + oAp,
-      ...(sf.on ? [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7), sf.who] : [dayAgo(30), dayAgo(30), today, dayAfter(7), today, dayAfter(7)])).first(),
+      ...(sf.on ? [today, today, today, dayAfter(7), today, dayAfter(7), sf.who] : [today, today, today, dayAfter(7), today, dayAfter(7)])).first(),
     q('SELECT COUNT(*) n, COALESCE(SUM(amount),0) t FROM payables WHERE month=?' + sAp + oAp, ...(sf.on ? [m, sf.who] : [m])).first(),
     q("SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='out' AND ref_type='payable' AND month=?" + sApL + (sc.on ? ' AND ref_id IN (SELECT id FROM payables WHERE supplier IN (SELECT party FROM party_staff WHERE staff=?))' : ''), ...(sf.on ? [m, sf.who] : [m])).first(),
     q('SELECT supplier name, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005' + sAp + oAp + ' GROUP BY supplier ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
@@ -13207,9 +13251,11 @@ app.get('/tax-summary', async (c) => {
   // 「有票/没票」只作为括号里的备查信息，不再是主角 —— 老板说了不管申报口径。
   const inN = num(sin.n), outN = num(sout.n)
   const zeroTip = (inN || outN || remit > 0) ? '' : '这个月既没记过收税点、也没记过付税点、也没记过上缴 —— 三样都是 0，不是算错。'
+  // 第 38 轮：只上缴、没记过收税付税的时候，原来印的是「这个月没记过税；上缴 ¥50」——
+  // 两句话打架。没记过收/付税就说没收付税，上缴照样报。
   const parts = [inN || outN
     ? `${m}：另外收到的税 ¥${taxInAll}（${inN} 笔）、另外付出去的税 ¥${taxOutAll}（${outN} 笔）`
-    : `${m}：这个月没记过税`]
+    : (remit > 0 ? `${m}：没记过另外收税/付税` : `${m}：这个月没记过税`)]
   if (zeroTip) parts.push(zeroTip)
   if (remit > 0) parts.push(`上缴 ¥${remit}（${remitCnt} 笔）`)
   if (hold > 0.005) parts.push(`手上还压着 ¥${hold} 的税钱没交`)
@@ -13318,9 +13364,14 @@ app.get('/tax-remit', async (c) => {
     WHERE l.month=? AND l.direction='out' AND (l.ref_type='tax_remit' OR (l.ref_type='expense' AND COALESCE(NULLIF(TRIM(l.category),''),'')='税金'))
     ORDER BY l.created_at DESC, l.id DESC LIMIT 100`).bind(m).all()).results || []
   const old = rows.filter((r) => r.ref_type === 'expense')
+  // 第 38 轮：count/amount 含老办法（支出·税金）那几笔，而 /tax-summary 的 remit 只算 tax_remit ——
+  // 同一屏上「已经上缴 612」和「上缴记录 8 笔共 2042」并排，看着像算错。这里把新的那份单独给出。
+  const newRows = rows.filter((r) => r.ref_type === 'tax_remit')
   return c.json({
     ok: true, month: m, count: rows.length,
     amount: round2(rows.reduce((a2, r) => a2 + num(r.amount), 0)),
+    count_new: newRows.length,
+    remit_new: round2(newRows.reduce((a2, r) => a2 + num(r.amount), 0)),
     rows: rows.map((r) => ({ id: num(r.id), amount: round2(num(r.amount)), remark: r.remark || '', date: String(r.date || ''), account: r.account, old: r.ref_type === 'expense' })),
     old_count: old.length,
     tip: old.length ? `有 ${old.length} 笔是按老办法记的（支出·税金）。钱数一样、利润一样少，但会被算成「做生意的花销」，费用率会虚高；记成「上缴税金」只扣钱、不进成本，还能在这里看到交了多少 —— 想分清就删掉重记。` : ''
@@ -17936,7 +17987,12 @@ app.get('/statement-acks', async (c) => {
   const text = rows.length === 0
     ? (pending ? `这个月发了 ${pending} 家对账单，还没有一家回音。发的时候带上「让对方确认」的链接，对方点一下你这边就能看到。` : '最近还没有对方确认过的对账单。发对账单时带上确认链接，对方点一下就行。')
     : `最近 ${days} 天有 ${rows.length} 家回了：${okN} 家说对得上${doubtN ? `，${doubtN} 家说对不上（去「争议」里看）` : ''}${pending ? `；这个月还有 ${pending} 家没回音` : ''}。`
-  const advice = doubtN ? '有异议的先把差额核清楚再补记/核销，别直接改单据' : (pending ? '没回音的发个确认链接过去，比打电话省事' : '对账节奏不错，保持每月发一次')
+  // 第 38 轮：一家都没发过的时候原来也印「对账节奏不错，保持每月发一次」——
+  // 屏幕上三个 0，下面夸节奏好，等于什么都没说。没发过就先教下一步。
+  const advice = doubtN ? '有异议的先把差额核清楚再补记/核销，别直接改单据'
+    : (pending ? '没回音的发个确认链接过去，比打电话省事'
+      : (rows.length ? '对账节奏不错，保持每月发一次'
+        : '这个月还没发过对账单 —— 报表页「批量发对账单」，发的时候勾上「让对方确认」，他点一下你这边就看到他看没看了'))
   return c.json({ ok: true, days, count: rows.length, ok_count: okN, doubt_count: doubtN, pending, rows, text, advice })
 })
 
@@ -22230,12 +22286,14 @@ app.get('/flows', async (c) => {
   // 以前是拿列表里这 300 行 reduce 出收/付合计和分类小计，一个月超过 300 笔就少算，页面还看不出来。
   // cash 也要参与分组：摊销、折旧、预收款抵扣、报销冲借支这些行不进现金，不能算进「收了多少、付了多少」。
   // 以前不分，流水页的合计比首页的「本月收/付」多出一大截（差的就是这些不动现金的分录）。
-  // 只要很少几行时（/desk 的「最近记的几笔」），合计那块整月 GROUP BY 就不必做了：
-  // 页面上那几个小计是给「看一整月」的人看的，翻 8 行的人不看。
+  // 第 38 轮：以前这里写的是 `lim <= 20 ? [] : ...` —— 为「/desk 只翻 8 行」省掉整月 GROUP BY。
+  // 实测省不出东西（2 万单的库上 /flows?limit=8 是 3ms、limit=300 是 7ms），
+  // 但把 total_in / total_out / net / total_count 全变成 0，调用方分不清「真的是 0」和「没算」。
+  // 合计必须永远算：这是这一屏对外的口径承诺（本月收多少、付多少、净多少）。
   const aggSql = `SELECT l.direction AS d, COALESCE(NULLIF(TRIM(l.category),''),'') AS c, COALESCE(l.ref_type,'') AS rt,
     COALESCE(l.cash,1) AS cash, COALESCE(SUM(l.amount),0) AS s, COUNT(*) AS n
     FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE ${where} GROUP BY l.direction, c, rt, cash`
-  const agg = lim <= 20 ? [] : (((await (b.length ? db.prepare(aggSql).bind(...b) : db.prepare(aggSql)).all()).results) || [])
+  const agg = ((await (b.length ? db.prepare(aggSql).bind(...b) : db.prepare(aggSql)).all()).results) || []
   const catOf = (rt) => (rt === 'order' ? '货款' : rt === 'payable' ? '货款' : rt === 'advance' ? '预收预付' : rt === 'loan' ? '借支' : rt === 'debt' ? '借款' : (rt === 'tax_ar' || rt === 'tax_ap' || rt === 'tax_remit') ? '税金' : '未分类')
   let ti = 0
   let to = 0
@@ -22288,7 +22346,7 @@ app.get('/flows', async (c) => {
     tip: rows.length ? (truncated ? `列表只显示最近 300 笔，上面的合计是按 ${totalN} 笔全算的` : '') : '这个范围没有流水，换个月份或清空关键词',
     // 给页面一句人话解释两个合计为什么不一样
     op_text: (trIn || trOut || taxIn || taxOut || remitOut)
-      ? `其中内部转账 收 ${trIn} · 付 ${trOut}（自己的钱换口袋，不算收支）${(taxIn || taxOut) ? `；另外收的税点 ${round2(taxIn)}、另外付的税点 ${round2(taxOut)}` : ''}${remitOut ? `；上缴税金 ${remitOut}` : ''}。首页的「本月收/付」就是上面的现金收付总额，税钱和上缴都在里面——按老板口径，这几笔都算真收真付`
+      ? `其中内部转账 收 ${trIn} · 付 ${trOut}（自己的钱换口袋，不算收支）${(taxIn || taxOut) ? `；另外收的税点 ${round2(taxIn)}、另外付的税点 ${round2(taxOut)}` : ''}${remitOut ? `；上缴税金 ${remitOut}` : ''}。上面这个「现金收/付」含了内部转账，首页的「本月收款/付出去」不含它${(trIn || trOut) ? `，两边差的就是转账这 ${round2(trIn)} 收 / ${round2(trOut)} 付` : ''}；税钱和上缴两边都在里面，按老板口径这几笔都算真收真付`
       : '',
     // 不动现金的分录：摊销、折旧、预收款抵扣、报销冲借支 —— 它们只在账本上记账，钱没进出
     no_cash_text: (ncIn || ncOut)
@@ -23488,8 +23546,12 @@ app.get('/desk-recent', async (c) => {
   const [tiR, recR] = await Promise.all([
     db.prepare(`SELECT ${SUM_MONEY('amount')} AS t FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND substr(created_at,1,10)=?`).bind(todayS).first()
       .catch((e) => { noteFail(e, '看账台·今天收了'); return null }),
-    db.prepare('SELECT id, direction, amount, category, remark, account_id, cash, ref_type, created_at FROM ledger ORDER BY id DESC LIMIT 12').all()
-      .catch((e) => { noteFail(e, '看账台·最近流水'); return null })
+    // 第 38 轮：这里原来查的是 ledger（最近的流水），可 /desk 那一块的表头是
+    // 「单号 / 单位 / 产品 / 金额 / 还没收」，行里还按 x.customer、x.item_name、x.price 取字段 ——
+    // 于是屏幕上列的全是支出流水：「单号 #11、单位空白、产品 辅料（示例）、还没收 ¥800」，
+    // 点「打这张单」拿流水 id 去打订单，打出来的是别人的单。改成真的查最近的应收单。
+    db.prepare('SELECT id, customer, item_name, price, paid, written_off, created_at, status FROM orders ORDER BY id DESC LIMIT 12').all()
+      .catch((e) => { noteFail(e, '看账台·最近的单'); return null })
   ])
   if (!tiR || !recR) return c.json({ ok: false, error: '这两块这次没取到（数据库刚抖了一下），过一会儿再点刷新', code: 'db' }, 500)
   return c.json({ ok: true, today_income: round2(num(tiR.t)), recent: recR.results || [] })

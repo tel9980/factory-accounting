@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.4.6'
+const WEB_VER = '30.5.0'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -264,27 +264,45 @@ const W_JS = `
     }).catch(function(e){alert('导出失败：'+e.message)});
   };
   // 柱+线图：items=[{label,bar,line}]；bar/line 都按同一比例尺
+  // 柱+线。第 38 轮重写：以前全程用 Math.abs(值) 算高度，
+  // 到手是负数的月份（收得比付得少）会被画成「和赚了一样高的一根」，亏 1.5 万看着像赚 1.5 万。
+  // 现在按 [lo,hi] 真实区间映射：0 有一条基线，负值柱画到基线下面、标红。
   W.bars=function(items,opt){
     opt=opt||{};
     var W0=opt.w||640,H0=opt.h||190,padL=opt.padL==null?46:opt.padL,padB=26,padT=12;
-    var max=0;items.forEach(function(it){max=Math.max(max,Math.abs(it.bar||0),Math.abs(it.line||0))});
-    if(!max)max=1;
-    var iw=W0-padL-10,ih=H0-padB-padT,n=items.length||1;
+    var N=W.num||function(x){return Number(x)};
+    var vals=[];
+    items.forEach(function(it){vals.push(N(it.bar)||0);if(it.line!=null)vals.push(N(it.line)||0)});
+    var hi=Math.max.apply(null,vals.concat([0])),lo=Math.min.apply(null,vals.concat([0]));
+    if(!isFinite(hi))hi=0; if(!isFinite(lo))lo=0;
+    if(hi===lo){hi=hi+1;lo=lo-1}
+    var span=hi-lo,iw=W0-padL-10,ih=H0-padB-padT,n=items.length||1;
+    var yOf=function(v){return padT+ih*(hi-v)/span};
+    var y0=yOf(0);
     var bw=Math.max(3,Math.min(34,iw/n*0.62));
     var s='<svg class="chart" viewBox="0 0 '+W0+' '+H0+'" role="img">';
-    // 网格
-    for(var g=0;g<=2;g++){var y=padT+ih*g/2;
-      s+='<line x1="'+padL+'" y1="'+y+'" x2="'+(W0-6)+'" y2="'+y+'" stroke="#eef0f3"/>';
-      s+='<text x="'+(padL-6)+'" y="'+(y+4)+'" font-size="10" fill="#9aa1ab" text-anchor="end">'+W.wan(max*(1-g/2))+'</text>'}
+    // 三条网格：上界 / 0 基线 / 下界
+    [[hi,'#eef0f3'],[0,'#cfd4da'],[lo,'#eef0f3']].forEach(function(g){
+      var y=yOf(g[0]);
+      s+='<line x1="'+padL+'" y1="'+y+'" x2="'+(W0-6)+'" y2="'+y+'" stroke="'+g[1]+'"/>';
+      s+='<text x="'+(padL-6)+'" y="'+(y+4)+'" font-size="10" fill="#9aa1ab" text-anchor="end">'+W.wan(g[0])+'</text>';
+    });
     var pts=[];
     items.forEach(function(it,i){
       var cx=padL+iw*(i+0.5)/n;
-      var bh=Math.abs(it.bar||0)/max*ih;
-      s+='<rect x="'+(cx-bw/2)+'" y="'+(padT+ih-bh)+'" width="'+bw+'" height="'+Math.max(0,bh)+'" rx="2" fill="'+(opt.color||'#93b4f7')+'"/>';
-      if(i%2===0||n<=12)s+='<text x="'+cx+'" y="'+(H0-8)+'" font-size="10" fill="#9aa1ab" text-anchor="middle">'+W.esc(String(it.label).replace(/^\\d{4}-/,''))+'</text>';
-      if(it.line!=null)pts.push([cx,padT+ih-Math.abs(it.line)/max*ih]);
+      var v=N(it.bar)||0;
+      var yv=yOf(v),bh=Math.abs(yv-y0);
+      var yTop=Math.min(yv,y0);
+      s+='<rect x="'+(cx-bw/2)+'" y="'+yTop+'" width="'+bw+'" height="'+Math.max(0,bh)+'" rx="2" fill="'+(v<0?'#f2a3a3':(opt.color||'#93b4f7'))+'"/>';
+      if(i%2===0||n<=12)s+='<text x="'+cx+'" y="'+(H0-8)+'" font-size="10" fill="#9aa1ab" text-anchor="middle">'+W.esc(String(it.label).length===7?String(it.label).slice(5):String(it.label))+'</text>';
+      if(it.line!=null)pts.push([cx,yOf(N(it.line)||0)]);
     });
     if(pts.length>1)s+='<polyline fill="none" stroke="'+(opt.lineColor||'#f59e0b')+'" stroke-width="2" points="'+pts.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1)}).join(' ')+'"/>';
+    // 负值点补红点，一眼看出哪几个月是倒贴的
+    items.forEach(function(it,i){
+      if(it.line==null)return;
+      if((N(it.line)||0)<0){var cx=padL+iw*(i+0.5)/n;s+='<circle cx="'+cx.toFixed(1)+'" cy="'+yOf(N(it.line)).toFixed(1)+'" r="3" fill="#e5484d"/>'}
+    });
     s+='</svg>';
     return s;
   };
@@ -656,7 +674,7 @@ function taxPage() {
   <span class="hint" id="sum"></span>
 </div>
 <div class="card" style="display:none" id="trform">
-  <h2>记一笔上缴税金 <span class="sub">扣账户余额，但不进成本、不减利润</span></h2>
+  <h2>记一笔上缴税金 <span class="sub">扣账户余额、算进本月付款，本月赚的也少这么多</span></h2>
   <div class="grid">
     <label>交了多少 <input type="number" id="trAmt" step="0.01" placeholder="0.00"></label>
     <label>什么税 <select id="trKind">
@@ -690,20 +708,19 @@ function load(){
     // 所以最上面三个数讲的是钱：收到多少税、付出去多少税、手上还压着多少。
     h+='<div class="grid">'+
       kpi('另外收到的税',W.money(tIn),'客户随货款另给的，不算欠款','ok')+
-      kpi('另外付出去的税',W.money(tOut),'付给供应商的，不算成本','ok')+
+      kpi('另外付出去的税',W.money(tOut),'付给供应商的税点，算进本月付款、不算采购成本','ok')+
       kpi('手上还压着',W.money(hold),hold>0.005?'收进来还没交上去的':(hold<-0.005?'自己垫的 '+W.money(-hold):'收支相抵，没压钱'),hold>0.005?'warn':'ok')+
       '</div>';
     h+='<div class="grid">'+
       kpi('已经上缴',W.money(remit),(d.remit_count||0)+' 笔','ok')+
-      kpi('按票面参考该交',W.money(net),'销项 − 进项，只当参考',net>0?'':'')+
-      kpi('票面参考差额',W.money(due),due<-0.005?('按票面看交多了 '+W.money(-due)):(due>0.005?'按票面看还没交完':'按票面看交齐了'),'')+
+      (W.num(d.tax_embedded)>0?kpi('其中含税单里的税',W.money(d.tax_embedded),(d.tax_embedded_count||0)+' 张含税单，随货款一起收的，不在「另外收」这条线上',''):'')+
       '</div>';
     h+='<div class="card"><h2>这几个数的来历 <span class="sub">有票没票都算，一分不漏；申报口径那三个数只当备查</span></h2>';
     h+='<table class="t"><thead><tr><th>项目</th><th class="num">金额</th><th>说明</th></tr></thead><tbody>';
     h+='<tr><td>另外收到的税（全部）</td><td class="num">'+W.money(tIn)+'</td><td class="note">收税点时记的，冲的是税金线，不冲客户欠款；有票没票都算</td></tr>';
     h+='<tr><td>另外付出去的税（全部）</td><td class="num">'+W.money(tOut)+'</td><td class="note">付给供应商的税点，不算采购成本</td></tr>';
-    h+='<tr><td>已经上缴</td><td class="num">'+W.money(remit)+'</td><td class="note">交给税务局的钱，不算经营支出、不减利润</td></tr>';
-    h+='<tr><td><b>手上还压着</b></td><td class="num"><b>'+W.money(hold)+'</b></td><td class="note">= 收到的 − 付出去的 − 交上去的。这块钱不是你的，别当现金花掉</td></tr>';
+    h+='<tr><td>已经上缴</td><td class="num">'+W.money(remit)+'</td><td class="note">交给税务局的钱：账户余额减、本月付款加、本月赚的也少这么多（钱真出去了）</td></tr>';
+    h+='<tr><td><b>手上还压着</b></td><td class="num"><b>'+W.money(hold)+'</b></td><td class="note">= 收到的 − 付出去的 − 交上去的。正数：收进来还没交上去；负数：交的比收的多，自己垫了</td></tr>';
     h+='<tr><td class="note" colspan="3" style="padding-top:8px">下面三行是申报口径，按「有票才算」统计的，只给会计备查，不影响上面的钱数：</td></tr>';
     h+='<tr><td>销项税（有票）</td><td class="num">'+W.money(d.sales_tax)+'</td><td class="note">票面</td></tr>';
     h+='<tr><td>进项税（有票）</td><td class="num">'+W.money(d.buy_tax)+'</td><td class="note">票面</td></tr>';
@@ -712,7 +729,7 @@ function load(){
     if(W.num(d.tax_embedded)>0)h+='<tr><td>含税单里含的税</td><td class="num">'+W.money(d.tax_embedded)+'</td><td class="note">'+(d.tax_embedded_count||0)+' 张含税单，税含在货款里一起收，没走「另外收」这条线</td></tr>';
     h+='</tbody></table></div>';
     host.innerHTML=h;
-    document.getElementById('sum').textContent=m+'：收 '+W.money(tIn)+' · 付 '+W.money(tOut)+' · 压着 '+W.money(hold);
+    document.getElementById('sum').textContent=m+'：另收 '+W.money(tIn)+' · 另付 '+W.money(tOut)+' · 上缴 '+W.money(remit)+' · 压着 '+W.money(hold);
     loadList(m);
   }).catch(function(e){
     host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
@@ -725,7 +742,9 @@ function loadList(m){
   W.api('/tax-remit?month='+encodeURIComponent(m)).then(function(d){
     var host=document.getElementById('app');
     var div=document.createElement('div');
-    var h='<div class="card"><h2>上缴记录 <span class="sub">'+(d.count||0)+' 笔，共 '+W.money(d.amount)+'</span></h2>';
+    var subTxt=(d.count||0)+' 笔，共 '+W.money(d.amount);
+    if((d.old_count||0)>0)subTxt+='；其中 '+(d.old_count||0)+' 笔是按老办法记的「支出·税金」，共 '+W.money(W.num(d.amount)-W.num(d.remit_new))+'，不在上面「已经上缴」里';
+    var h='<div class="card"><h2>上缴记录 <span class="sub">'+subTxt+'</span></h2>';
     if(d.tip)h+='<div class="line warn" style="margin-bottom:10px">'+W.esc(d.tip)+'</div>';
     var rows=d.rows||[];
     if(!rows.length){h+='<div class="empty">这个月还没记过上缴</div></div>';div.innerHTML=h;host.appendChild(div);return}
