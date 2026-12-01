@@ -1348,6 +1348,37 @@ for (const m of wxmlSrc.matchAll(/\b(?:bind|catch)[a-zA-Z]*\s*=\s*"([a-zA-Z_$][\
 const missingFn = [...bound].filter((n) => !new RegExp(`\\b${n}\\s*\\(`).test(feSrc))
 say(missingFn.length === 0, `${bound.size} 个页面绑定都有对应方法`, `wxml 绑了、js 里没有的方法：${missingFn.slice(0, 10).join(', ')}`)
 
+// ── 7. 外提出去的客户端脚本能不能编译 ──
+// 第 44 轮踩的坑：/static/w.js 里的 W_JS 是模板字面量，写进去一个 /\/web\// 会在模板里被吃成 //
+// 于是浏览器收到注释，页面直接白屏 + 「W is not defined」。check.mjs 当时全绿，因为页面里没有内联脚本可编译。
+// 现在把三个外提脚本都真的编译一遍。
+console.log('\n[7] 外提脚本能编译')
+try {
+  const webSrc = fs.readFileSync(path.join(ROOT, 'backend/web.js'), 'utf8')
+  const m = /const W_JS = `([\s\S]*?)`\s*\n/.exec(webSrc)
+  if (!m) bad.push('backend/web.js 里找不到 const W_JS = `...`')
+  else {
+    new Function(m[1])
+    say(true, `W_JS 能编译（/static/w.js，${(m[1].length / 1024).toFixed(1)}KB）`)
+  }
+} catch (e) {
+  bad.push('W_JS 语法错（/static/w.js 在浏览器里会整片不执行）：' + e.message)
+  say(false, 'W_JS 能编译', e.message)
+}
+for (const [f, name] of [['backend/desk_client.js', 'DESK_JS'], ['backend/pc_client.js', 'PC_JS']]) {
+  try {
+    const src = fs.readFileSync(path.join(ROOT, f), 'utf8')
+    const mm = new RegExp('export const ' + name + '\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")').exec(src)
+    if (!mm) { bad.push(f + ' 里找不到 ' + name); continue }
+    const js = JSON.parse(mm[1])
+    new Function(js)
+    say(true, `${name} 能编译（${(js.length / 1024).toFixed(1)}KB）`)
+  } catch (e) {
+    bad.push(name + ' 语法错：' + e.message)
+    say(false, name + ' 能编译', e.message)
+  }
+}
+
 // ── 收尾 ──
 if (warn.length) { console.log('\n⚠️ 提醒（不拦）：'); for (const w of warn) console.log('   · ' + w) }
 if (bad.length) { console.log(`\n❌ 有 ${bad.length} 个问题，修完再部署\n`); process.exit(1) }

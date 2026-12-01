@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.6.5'
+const WEB_VER = '30.7.2'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -162,7 +162,7 @@ const W_JS = `
     return W.retry(function(){return W.req(p,{headers:h})}).then(function(r){
       if(r.status===401||r.status===403){
         return r.json().catch(function(){return {}}).then(function(j){
-          var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;throw e});
+          var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;e.staff=(j.code==='staff_denied');throw e});
       }
       if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+'：'+t.slice(0,160))});
       return r.json();
@@ -176,7 +176,7 @@ const W_JS = `
       return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
     });
   };
-  W.month=function(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+  W.month=function(){ if(typeof window!=='undefined' && window.__SRV_MONTH) return String(window.__SRV_MONTH); var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
   W.addMonth=function(mm,n){var p=mm.split('-');var d=new Date(Number(p[0]),Number(p[1])-1+n,1);
     return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
   W.gate=function(onok){
@@ -196,6 +196,20 @@ const W_JS = `
           b.style.opacity='.45';b.style.cursor='not-allowed'}
         var bar=document.getElementById('wbar');
         if(bar)bar.style.display='block';
+      }
+      // 第 44 轮：员工口令打开老板屏、税费台账、年度结算只会得到一片空白（接口 403 被吞了）。
+      // 与其让人以为坏了，不如直接说清楚，并把只有老板能看的导航项藏掉。
+      if(W.role==='staff'){
+        var sb=document.getElementById('wbar');
+        if(sb){ sb.style.background='#e8f0fe'; sb.style.borderBottomColor='#bfdbfe'; sb.style.color='#1e3a8a'; sb.style.display='block';
+          sb.innerHTML='👤 <b>你是员工口令</b>：记单、收款、报支出都能用；毛利、现金余额、年度结算这些只有老板能看。' }
+        var OWNER_ONLY={ boss:1, audit:1, precheck:1, tax:1, year:1 };
+        var links=document.querySelectorAll('nav.tabs a');
+        for(var i=0;i<links.length;i++){
+          var href=String(links[i].getAttribute('href')||'');
+          var k=href.indexOf('/web/')===0?href.slice(5):'';
+          if(OWNER_ONLY[k]) links[i].style.display='none';
+        }
       }
     }
     if(W.key()){
@@ -349,6 +363,7 @@ function navHtml(active) {
     `<a href="${n.href}" data-k="${n.k}"${n.k === active ? ' class="on"' : ''}>${esc(n.label)}</a>`).join('') + '</nav>'
 }
 
+
 function shell({ title, active, body, script = '', desc = '' }) {
   return `<!doctype html>
 <html lang="zh-CN"><head>
@@ -380,6 +395,7 @@ ${desc ? `<meta name="description" content="${esc(desc)}">` : ''}
   ${body}
   <div id="app"></div>
 </div>
+<script>window.__SRV_MONTH='${SRV_MONTH()}';window.__SRV_TODAY='${SRV_TODAY()}'</script>
 <script src="/static/w.js?v=${WEB_VER}"></script>
 <script>
 W.setNav(${JSON.stringify(active)});
@@ -1009,7 +1025,14 @@ export function browserPathIsUnknown(path) {
 }
 
 // ---------------------------------------------------------------- 注册
-export function registerWeb(app) {
+// 服务端时区口径（第 44 轮）：老板在东八区，浏览器可能不在 —— 页面默认账期不能信 new Date()。
+// index.js 调 registerWeb 时把它的 month()/todayIso() 传进来，保证和服务端同一个「今天」。
+let SRV_MONTH = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 7)
+let SRV_TODAY = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10)
+
+export function registerWeb(app, ctx) {
+  if (ctx && typeof ctx.month === 'function') SRV_MONTH = ctx.month
+  if (ctx && typeof ctx.today === 'function') SRV_TODAY = ctx.today
   _known = compileKnown(app)
   const H = {
     'X-Content-Type-Options': 'nosniff',
@@ -1034,7 +1057,7 @@ export function registerWeb(app) {
   const script = `
 function PAGE_INIT(){
   var yi=document.getElementById('yr');
-  if(yi && !yi.value) yi.value=String(new Date().getFullYear());
+  if(yi && !yi.value) yi.value=String(W.month()).slice(0,4);
   var yg=document.getElementById('yrGo');
   if(yg) yg.onclick=function(){ load() };
   load()

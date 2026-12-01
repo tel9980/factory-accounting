@@ -730,7 +730,9 @@ function staffModOf(path) { for (const [k, re] of STAFF_MOD_RULES) if (re.test(p
 // text 里还直接拼「这个月到手 ¥…」。它不匹配下面任何一条员工规则，抹数分支也就不会触发，
 // 于是老板拦住的 /margin-by、/trend 换个 URL 就能从这儿拿到同样的数（含现金口径）。
 // 这份一页纸本来就是老板自己看/发给家人的，员工没有使用场景 → 直接 403（前端入口也按 role 隐藏）。
-const STAFF_MONEY_DENY = /^\/(margin-by|cost-hint|report-data|report$|cashbook|month-brief|health-report|invoice-check|cashflow|networth(-snapshots)?$|funding|year-print-link|price-lookup|trend|break-even|close-precheck|accruals)/
+// 第 44 轮：员工口令能直接打开 /boss-board（含全厂毛利、现金、每月到手）、/cash-forecast（现金余额）、
+// /year-*、/tax-summary —— 而错误信息还写着「员工看不到毛利」。这几个整页都是老板视角，一并拦掉。
+const STAFF_MONEY_DENY = /^\/(margin-by|cost-hint|report-data|report$|cashbook|month-brief|health-report|invoice-check|cashflow|networth(-snapshots)?$|funding|year-print-link|price-lookup|trend|break-even|close-precheck|accruals|boss-board|cash-forecast|year-summary|year-book|year-review|year-customers|year-close-check|year-open|dunning-year|month-close)/
 // ② 员工干活时会打开的台账（领料、外协、返工、在制、框架价、采购比价）→ 照常返回，只把金额抹空，页面照旧能用
 const STAFF_MONEY_SCRUB = /^\/(wip|materials|supply-price|frame-prices|rework-book|outsource-book)/
 // 员工能看「客户欠多少、这次该收多少」，但不能看「这一单赚多少」。
@@ -9695,6 +9697,7 @@ ${FAVICON_LINK}
   </div>
 </div>
 </div>
+<script>window.__SRV_MONTH='${month()}';window.__SRV_TODAY='${now().slice(0,10)}'</script>
 <script src="/static/desk.js?v=${WEB_VER}"></script>
 </body></html>`))
 
@@ -10007,6 +10010,7 @@ ${FAVICON_LINK}
   <div class="row"><button onclick="addStaff()">加这个员工</button></div>
 </div>
 
+<script>window.__SRV_MONTH='${month()}';window.__SRV_TODAY='${now().slice(0,10)}'</script>
 <script src="/static/pc.js?v=${WEB_VER}"></script>
 </div></body></html>`
   return c.html(html)
@@ -25337,7 +25341,7 @@ ensureBaseTables = _memoDdl(ensureBaseTables, 'base')
 ensureExtraCols = _memoDdl(ensureExtraCols, 'cols')
 
 // 路由注册必须在 export default 之前：Hono 的 notFound 只认最后注册的那一个。
-registerWeb(app)
+registerWeb(app, { month, today: todayIso })
 
 export default {
   fetch: async (req, env, ctx) => {

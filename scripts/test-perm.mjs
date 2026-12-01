@@ -99,6 +99,17 @@ const run = async () => {
     const r = await req('POST', p, PIN, {})
     yes0('员工打 ' + p + ' 被拦', r.s === 403 && r.d && r.d.code === 'staff_denied', { s: r.s, code: r.d && r.d.code })
   }
+  // 第 44 轮：整页老板视角（全厂毛利、现金余额、年度总账）以前员工口令能直接打开，
+  // 而错误信息还写着「员工看不到毛利」。这里按读接口钉一遍，防回退。
+  for (const p of ['/boss-board', '/cash-forecast', '/year-summary?year=2026', '/year-book', '/kpi', '/tax-summary']) {
+    const r = await req('GET', p, PIN)
+    yes0('员工读 ' + p + ' 被拦', r.s === 403 && r.d && r.d.code === 'staff_denied', { s: r.s, code: r.d && r.d.code })
+  }
+  // 但催款要用的两口账，员工照常能看（别把权限收过头）
+  for (const p of ['/party-capital', '/ar-summary']) {
+    const r = await req('GET', p, PIN)
+    yes0('员工读 ' + p + ' 照常可用', r.s === 200, { s: r.s })
+  }
   // /auth/* 是口令入口（免口令放行），但员工 PIN 不该能借它改老板口令：要么 400/403，绝不能 200
   for (const p of ['/auth/change', '/auth/staff', '/auth/demo', '/auth/super', '/auth/demo-builtin', '/auth/staff-off']) {
     const r = await req('POST', p, PIN, { old_key: PIN, key: PIN, password: 'x' })
