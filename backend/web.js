@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.7.2'
+const WEB_VER = '30.8.0'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -174,6 +174,16 @@ const W_JS = `
       if(r.status===401||r.status===403)return r.json().catch(function(){return {}}).then(function(j){
         var e=new Error(j.error||('HTTP '+r.status));e.auth=true;throw e});
       return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
+    });
+  };
+  // 第 45 轮：年度结算页一次要 5 个接口，厂里弱网下就是 5 个来回。
+  // 后端早有 /batch 一次转发多条 GET（小程序在用），这里接上；失败就退回逐个发，不影响可用性。
+  W.batch=function(paths){
+    return W.post('/batch',{qs:paths}).then(function(d){
+      if(!d||!Array.isArray(d.results)||d.results.length!==paths.length) throw new Error('batch shape');
+      return d.results.map(function(x){ return (x&&x.ok===false)?{}:(x||{}) });
+    }).catch(function(){
+      return Promise.all(paths.map(function(p){return W.api(p).catch(function(){return {}})}));
     });
   };
   W.month=function(){ if(typeof window!=='undefined' && window.__SRV_MONTH) return String(window.__SRV_MONTH); var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
@@ -1072,12 +1082,12 @@ function load(){
   var host=document.getElementById('app');
   host.innerHTML='<div class="empty">算这一年…</div>';
 
-  Promise.all([
-    W.api('/year-summary?year='+encodeURIComponent(y)).catch(function(){return {}}),
-    W.api('/year-book?year='+encodeURIComponent(y)).catch(function(){return {}}),
-    W.api('/year-close-check?year='+encodeURIComponent(y)).catch(function(){return {}}),
-    W.api('/year-open?year='+encodeURIComponent(y)).catch(function(){return {}}),
-    W.api('/year-customers?year='+encodeURIComponent(y)).catch(function(){return {}})
+  W.batch([
+    '/year-summary?year='+encodeURIComponent(y),
+    '/year-book?year='+encodeURIComponent(y),
+    '/year-close-check?year='+encodeURIComponent(y),
+    '/year-open?year='+encodeURIComponent(y),
+    '/year-customers?year='+encodeURIComponent(y)
   ]).then(function(a){
     var S=a[0]||{}, B=a[1]||{}, C=a[2]||{}, O=a[3]||{}, U=a[4]||{};
     var t=S.total||{};

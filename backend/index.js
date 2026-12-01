@@ -17370,7 +17370,7 @@ app.get('/recon-board', async (c) => {
   const advice = []
   if (cntBy.disputed) advice.push({ tone: 'warn', text: `${cntBy.disputed} 家对方说对不上：先核数，核完补记或核销，别急着催钱。` })
   if (cntBy.diff) advice.push({ tone: 'warn', text: `${cntBy.diff} 家有差异没处理完：去「对账」里补记或核销掉。` })
-  if (cntBy.none) advice.push({ tone: 'info', text: `${cntBy.none} 家这个月还没发过对账单：报表 → 📤 批量发对账单，一次发完。` })
+  if (cntBy.none) advice.push({ tone: 'info', text: `${cntBy.none} 家这个月还没发过对账单：小程序 → 报表 → 📤 批量发对账单，一次发完。` })
   if (cntBy.sent) advice.push({ tone: 'info', text: `${cntBy.sent} 家发过对账单但没回话：过两天再问一句，或者打电话。` })
   if (total && !cntBy.disputed && !cntBy.diff && !cntBy.none) advice.push({ tone: 'ok', text: '这个月的账都核对清楚了，可以安心结账。' })
   const text = !total
@@ -18009,7 +18009,7 @@ app.get('/statement-acks', async (c) => {
   const advice = doubtN ? '有异议的先把差额核清楚再补记/核销，别直接改单据'
     : (pending ? '没回音的发个确认链接过去，比打电话省事'
       : (rows.length ? '对账节奏不错，保持每月发一次'
-        : '这个月还没发过对账单 —— 报表页「批量发对账单」，发的时候勾上「让对方确认」，他点一下你这边就看到他看没看了'))
+        : '这个月还没发过对账单 —— 在小程序里「报表 → 批量发对账单」发，勾上「让对方确认」，他点一下你这边就看到他看没看了'))
   return c.json({ ok: true, days, count: rows.length, ok_count: okN, doubt_count: doubtN, pending, rows, text, advice })
 })
 
