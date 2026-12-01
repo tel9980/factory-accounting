@@ -7243,6 +7243,13 @@ app.get('/boss-board', async (c) => {
     // 展示串统一在后端拼：前端不自己 round/加逗号，免得「同一个月两个地方金额不一样」
     const t = {
       profit: bossFm(pl.profit_cash), income: bossFm(pl.income), cost: bossFm(pl.cost_cash), margin: String(pl.margin),
+      // 第 33 轮（演示账跑网页端才暴露）：上面 profit 是**收付实现制**（cash_in − cash_out），
+      // 而 income 是「这个月开了多少单」、margin 是「利润/开单额」—— 三个数三个口径。
+      // 网页端把它们拼在一张卡上，就成了「到手 2,400，收 20,200 − 付 4,400」——
+      // 一眼看不出 20,200 − 4,400 = 15,800 ≠ 2,400，老板只会觉得账算错了。
+      // 这里补一组与 profit 同口径的字段，让卡片能把「哪三个数」摆在一起。
+      cash_in: bossFm(pl.cash_in), cash_out: bossFm(pl.cash_out),
+      margin_cash: String(pl.cash_in > 0 ? round2((pl.profit_cash / pl.cash_in) * 100) : 0),
       delta: bossFm(Math.abs(deltaProfit)), up: deltaProfit >= 0,
       cash: bossFm(bal), avg_out: bossFm(out3), months_left: String(monthsLeft),
       ar: bossFm(ar.total), ar_over90: bossFm(ar.over90), ar_count: String(ar.count),
@@ -7267,12 +7274,19 @@ app.get('/boss-board', async (c) => {
     } catch (e) { books = [] }
     // 「接下来三个月会不会缺钱」：只用**已开单的到期日**粗算（应收到期收、应付到期付）。
     // 还没开单的生意一律不算 —— 宁可算窄，也别给老板一个乐观的数。
+    // 第 34 轮（演示账跑网页端才看出来）：这张表以前从**下个月**开始算，
+    // 于是「本月到期的应收」「已经逾期没付的应付」一条都不在任何一格 ——
+    // 演示账里 7 笔 25,100 应收、2 笔 11,200 应付（含 11-15 就逾期的 3,200），
+    // 三个月全是 0，「接下来三个月都不缺钱」。老板看着这张表会以为这个月不用付钱。
+    // 现在第一格是**本月**，并且把「已逾期」（到期日早于本月 1 号）的应收应付
+    // 全部压进第一格 —— 逾期的是眼下就该处理的，不能因为到期日不在本月就看不见。
     const fwd = []
     let runCash = bal
-    for (let i = 1; i <= 3; i++) {
-      const mF = i === 1 ? bmNext(month) : bmNext(fwd[i - 2].month)
-      const ar1 = await db.prepare(`SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM orders WHERE ${BOSS_AR_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND substr(due_date,1,7)=?`).bind(mF).first().catch(() => null)
-      const ap1 = await db.prepare(`SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM payables WHERE ${BOSS_AP_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND substr(due_date,1,7)=?`).bind(mF).first().catch(() => null)
+    for (let i = 0; i < 3; i++) {
+      const mF = i === 0 ? month : bmNext(fwd[i - 1].month)
+      const isFirst = i === 0
+      const ar1 = await db.prepare(`SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM orders WHERE ${BOSS_AR_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND ${isFirst ? "substr(due_date,1,7)<=?" : "substr(due_date,1,7)=?"}`).bind(mF).first().catch(() => null)
+      const ap1 = await db.prepare(`SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM payables WHERE ${BOSS_AP_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND ${isFirst ? "substr(due_date,1,7)<=?" : "substr(due_date,1,7)=?"}`).bind(mF).first().catch(() => null)
       const inV = round2(num(ar1 && ar1.v))
       const outV = round2(num(ap1 && ap1.v))
       runCash = round2(runCash + inV - outV)
@@ -7296,7 +7310,7 @@ app.get('/boss-board', async (c) => {
       no_due_count: noDueN,
       line: (shorts.length
         ? `按已开单的到期日粗算，${shorts[0].month} 会短 ¥${bossFm(-shorts[0].cash)}${shorts.length > 1 ? '（共 ' + shorts.length + ' 个月要垫钱）' : ''}；最紧的是 ${worst.month}，届时约 ¥${worst.cash_t}。`
-        : `按已开单的到期日粗算，接下来三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`)
+        : `按已开单的到期日粗算，本月到往后三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`)
         + (noDue > 0 ? `另有 ${noDueN} 笔共 ¥${bossFm(noDue)} 没填到期日，没算进这三个月 —— 补上到期日这一屏才准。` : '')
     }
     return c.json({
@@ -9407,6 +9421,11 @@ ${FAVICON_LINK}
   <span id="lastUpd" class="tip2" style="margin:0 0 0 10px"></span>
   <!-- 第 24 轮 C8：词典以前没有任何页面入口，这里给一条 -->
   <a href="/glossary" target="_blank" class="btn sm gray" style="margin-left:10px;text-decoration:none">📖 看不懂的词</a>
+</div>
+<!-- 第 33 轮：演示身份进来时明确标出来，不然审核员以为这就是他自己的账，
+     而且演示账里导出/备份是被拒的，得先说清楚「只看不改」。 -->
+<div id="demoBar" style="display:none;background:#fef3c7;border:1px solid #fcd34d;color:#78350f;border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:13px">
+  👀 <b>演示账套</b>：这是示例数据，不是你的账。可以随便试记，导出和备份是关掉的。要记自己的账，换自己的口令进来。
 </div>
 <div id="err" class="err" style="display:none"></div>
 <div id="ok" class="ok" style="display:none"></div>

@@ -11,8 +11,16 @@
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
+// 与浏览器侧的 W.money 同一套口径：后端有些字段本身就是格式化好的字符串（"1,122,037.82"），
+// 直接 Number() 会得 NaN → 服务端渲染的地方也会变成「—」。
+const numOf = (n) => {
+  if (n == null || n === '') return NaN
+  if (typeof n === 'number') return n
+  const t = String(n).replace(/[,，\s￥¥%]/g, '')
+  return t === '' ? NaN : Number(t)
+}
 const fmt = (n) => {
-  const v = Number(n)
+  const v = numOf(n)
   if (!isFinite(v)) return '—'
   return v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
@@ -21,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.3.2'
+const WEB_VER = '30.3.8'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -109,11 +117,24 @@ const W_JS = `
   W.setKey=function(v){try{localStorage.setItem(LS_KEY,v)}catch(e){}};
   W.book=function(){try{return localStorage.getItem(LS_BOOK)||''}catch(e){return ''}};
   W.setBook=function(v){try{v?localStorage.setItem(LS_BOOK,v):localStorage.removeItem(LS_BOOK)}catch(e){}};
-  W.money=function(n){var v=Number(n);if(!isFinite(v))return '—';
+  // 第 33 轮（用演示账套跑网页端才暴露）：/boss-board 的 t.profit / t.cash 这些字段是
+  // **后端已经格式化好的字符串**（"1,122,037.82"），Number() 一遇千分位逗号就是 NaN。
+  // 以前 page 里凡是走 W.money(t.xxx) 的地方全都渲染成「—」，页面看着能开、数字全是横线。
+  // 现在统一先剥掉千分位、百分号、货币符号、全角逗号，再 Number。
+  var numOf=function(n){
+    if(n===null||n===undefined||n==='')return NaN;
+    if(typeof n==='number')return n;
+    var t=String(n).replace(/[,，\s￥¥%]/g,'');
+    return t===''?NaN:Number(t);
+  };
+  W.num=numOf;
+  // 「比上月多/少 ¥x」这一句，主数字变动时一起用，避免卡片里句子各写一份
+  W.fxUpDown=function(t){t=t||{};return '；比上月'+(t.up?'多':'少')+' ¥'+(W.money0(t.delta)||'0')};
+  W.money=function(n){var v=numOf(n);if(!isFinite(v))return '—';
     return v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})};
-  W.money0=function(n){var v=Number(n);if(!isFinite(v))return '—';
+  W.money0=function(n){var v=numOf(n);if(!isFinite(v))return '—';
     return v.toLocaleString('zh-CN',{maximumFractionDigits:0})};
-  W.wan=function(n){var v=Number(n);if(!isFinite(v))return '—';
+  W.wan=function(n){var v=numOf(n);if(!isFinite(v))return '—';
     if(Math.abs(v)>=10000)return (v/10000).toFixed(Math.abs(v)>=1000000?0:1)+'万';
     return W.money0(v)};
   W.esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
@@ -160,7 +181,26 @@ const W_JS = `
   W.gate=function(onok){
     var host=document.getElementById('gate');
     if(!host)return;
-    if(W.key()){host.style.display='none';return}
+    // 第 34 轮真机：以前口令已经存在就直接 return，于是「演示条」「导出禁用」只有输口令那一页生效，
+    // 换到别的页就全丢了。现在两条路都去问一次 /me（很轻，一次请求），把身份补上。
+    function mark(me){
+      W.role=(me&&me.role)||'';
+      if(W.role==='demo'){
+        var b=document.getElementById('wexp');
+        if(b){b.disabled=true;b.title='演示账套不能导出（要导出请用自己的口令进来）';
+          b.style.opacity='.45';b.style.cursor='not-allowed'}
+        var bar=document.getElementById('wbar');
+        if(bar)bar.style.display='block';
+      }
+    }
+    if(W.key()){
+      host.style.display='none';
+      fetch('/me',{headers:{'x-access-key':W.key()}}).then(function(r){
+        if(!r.ok)return {};
+        return r.json().catch(function(){return {}});
+      }).then(mark).catch(function(){});
+      return;
+    }
     host.style.display='block';
     host.innerHTML='<div class="gate"><h1>输入口令</h1>'+
       '<p>跟「看账台」同一个口令。输一次这台电脑就记住了。</p>'+
@@ -174,7 +214,14 @@ const W_JS = `
       W.setKey(v);
       fetch('/me',{headers:{'x-access-key':v}}).then(function(r){
         if(r.status===401){W.setKey('');document.getElementById('ge').textContent='口令不对';return}
-        onok&&onok();
+        return r.json().catch(function(){return {}}).then(function(me){
+          mark(me);
+          // 第 34 轮真机才发现的：口令输对了、数据也拉回来了（#app 已经填满），
+          // 但口令框本身没人把它关掉 —— 只有刷新后才藏。老板输完口令看到还停在
+          // 「输入口令」这一屏，会以为没进去，一直重复输。
+          host.style.display='none';
+          onok&&onok();
+        });
       }).catch(function(){document.getElementById('ge').textContent='连不上服务器'});
     }
     document.getElementById('gb').onclick=go;
@@ -296,6 +343,10 @@ ${desc ? `<meta name="description" content="${esc(desc)}">` : ''}
     <button type="button" id="wexp" title="导出整本账到 Excel">导出</button>
   </div>
 </div></header>
+<!-- 演示身份专用提示：这些页上的数字是示例数据，不是老板自己的账 -->
+<div id="wbar" style="display:none;background:#fef3c7;border-bottom:1px solid #fcd34d;color:#78350f;padding:7px 14px;font-size:13px">
+  👀 <b>演示账套</b>：下面是示例数据，不是你的账。可以随便试记，导出和备份是关掉的。
+</div>
 <div class="wrap">
   <div id="gate"></div>
   ${body}
@@ -333,16 +384,20 @@ function load(){
     var h='';
     h+='<div class="line'+(v.short_count?' warn':'')+'">'+W.esc(v.line||'')+'</div>';
     h+='<div class="grid">';
-    h+=kpi('这个月到手',t.profit,'收 '+W.money0(t.income)+' − 付 '+W.money0(t.cost)+'；比上月'+(t.up?'多':'少')+' '+W.money0(t.delta),(t.up?'ok':'warn'));
-    h+=kpi('毛利率',(t.margin||0)+'%','成本 '+W.money0(t.cost),Number(t.margin)>=30?'ok':'warn');
-    h+=kpi('账上现金',t.cash,'按近三个月花法能撑 '+(t.months_left||0)+' 个月',Number(t.months_left)>=3?'ok':'bad');
+    // 第 33 轮：这张卡的三个数必须同一个口径。以前副标题拿「这个月开了多少单」
+    // 和「付出去多少」去凑「到手多少」（收付实现制），20,200 − 4,400 根本不等 2,400。
+    // 现在副标题用 cash_in / cash_out，和主数字 profit 是同一个口径（都来自 plOf 的现金口径）。
+    h+=kpi('这个月到手',t.profit,'收 '+W.money0(t.cash_in)+' − 付 '+W.money0(t.cash_out)+W.fxUpDown(t),W.num(t.profit)>=0?'ok':'bad');
+    // 毛利率也分两种：卡上这个跟「到手」同口径；开单口径的放在小字里说清楚，免得被当成同一个数。
+    h+=kpi('现金毛利率',W.num(t.margin_cash).toFixed(2)+'%','按开单额算另为 '+W.num(t.margin).toFixed(2)+'%',W.num(t.margin_cash)>=30?'ok':'warn',true);
+    h+=kpi('账上现金',t.cash,'按近三个月花法能撑 '+(t.months_left||0)+' 个月',W.num(t.months_left)>=3?'ok':'bad');
     h+=kpi('没收回来',t.ar,(t.ar_count||0)+' 笔，其中超 90 天 '+W.money0(t.ar_over90),'warn');
     h+=kpi('还没付出去',t.ap,(t.ap_count||0)+' 笔，7 天内到期 '+W.money0(t.ap_due7),'warn');
     h+='</div>';
     // 三个月资金
     var ms=(v.months||[]);
     if(ms.length){
-      h+='<div class="card"><h2>接下来三个月，钱够不够 <span class="sub">按已开单的到期日粗算</span></h2>';
+      h+='<div class="card"><h2>本月到往后三个月，钱够不够 <span class="sub">按已开单的到期日粗算（本月含已逾期）</span></h2>';
       h+='<div class="scroll" style="max-height:none"><table class="t"><thead><tr><th>月份</th><th class="num">要收</th><th class="num">要付</th><th class="num">净</th><th class="num">月底现金</th></tr></thead><tbody>';
       ms.forEach(function(x){
         h+='<tr><td>'+W.esc(x.month)+'</td><td class="num">'+W.money(x.collect)+'</td><td class="num">'+W.money(x.pay)+
@@ -381,8 +436,11 @@ function load(){
     host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
   });
 }
-function kpi(k,v,n,cls){
-  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+W.money(v)+
+// raw=true 表示 v 已经是拼好的文本（比如「90.05%」），不要再过一遍金额格式化
+// —— W.money 会剥掉百分号，毛利率就变成光秃秃的 90.05。
+function kpi(k,v,n,cls,raw){
+  var show = raw ? String(v==null?'':v) : W.money(v)
+  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+show+
     '</div><div class="n">'+W.esc(n||'')+'</div></div>';
 }
 function topTable(title,rows,kn,vn,dn,dunit,total,over90){

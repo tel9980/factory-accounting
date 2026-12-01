@@ -133,7 +133,7 @@
       <view class="bs-s">离目标：已收 ¥{{boss.t.target_got}} / 目标 ¥{{boss.t.target_receive}}（{{boss.t.pct}}%）{{boss.t.pct<100 ? ' · 还差 ¥' + boss.t.target_gap : ' · 已达成'}}</view>
     </view>
     <view class="card" wx:if="{{boss && boss.verdict}}">
-      <view class="card-h">🔮 接下来三个月会不会缺钱<text class="bs-badge">按已开单的到期日粗算</text></view>
+      <view class="card-h">🔮 本月到往后三个月会不会缺钱<text class="bs-badge">按已开单的到期日粗算</text></view>
       <view class="bs-line {{boss.verdict.short_count?'neg':''}}">{{boss.verdict.line}}</view>
       <view class="bs-tr" wx:for="{{boss.verdict.months}}" wx:key="month">
         <text class="bs-tm">{{item.month}}</text>
@@ -141,7 +141,7 @@
         <text class="bs-tv">付 {{item.pay_t}}</text>
         <text class="bs-tv {{item.cash<0?'neg':''}}">剩 {{item.cash_t}}</text>
       </view>
-      <view class="bs-s">只算已经开单、写了到期日的钱；还没开单的生意不算进来，所以这个数是「至少」。</view>
+      <view class="bs-s">只算已经开单、写了到期日的钱（本月这一格含已逾期的）；还没开单的生意不算进来，所以这个数是「至少」。</view>
     </view>
     <view class="card" wx:if="{{boss && capital}}">
       <view class="card-h">💰 钱压在谁手上<text class="bs-badge">对账金额 − 已收 − 已核销</text></view>

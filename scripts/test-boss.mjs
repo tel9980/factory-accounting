@@ -102,6 +102,29 @@ yes('三句人话', Array.isArray(B.lines) && B.lines.length === 3, B.lines)
 yes('人话里带金额符号与千分位或零', (B.lines || []).join('').includes('¥'), B.lines)
 yes('钱块有账户明细数组', Array.isArray(B.cash && B.cash.accounts), B.cash)
 
+// ---------- 第 34 轮：卡片上的三个数必须同口径 ----------
+// 以前副标题拿「这个月开了多少单」和「付出去多少」去凑「到手多少」，
+// 20,200 - 4,400 算出来 15,800，主数字却是 2,400 —— 老板一眼就看出账算错了。
+const nOf = (x) => Number(String(x == null ? '' : x).replace(/[,，\s￥¥%]/g, '')) || 0
+near('到手 = 收 - 付（同一口径，能当场对上）',
+  nOf(B.t && B.t.profit), Math.round((nOf(B.t && B.t.cash_in) - nOf(B.t && B.t.cash_out)) * 100) / 100)
+{
+  // 本月一分钱没收到时，毛利率按约定回 0（不能除零变 Infinity 或 NaN）
+  const ci = nOf(B.t && B.t.cash_in), pf = nOf(B.t && B.t.profit), mc = nOf(B.t && B.t.margin_cash)
+  const want = ci > 0 ? (pf / ci) * 100 : 0
+  yes('现金毛利率 = 到手 / 收到的钱（没收钱时是 0 不是 NaN）', Math.abs(mc - want) < 0.05,
+    { margin_cash: mc, want: Math.round(want * 100) / 100, profit: pf, cash_in: ci })
+}
+
+// ---------- 第 34 轮：三个月测算要从「本月」开始，且含逾期 ----------
+// 以前从下个月开始算，本月到期的应收、已经逾期没付的应付一条都不在任何一格，
+// 演示账里 7 笔 25,100 应收、2 笔 11,200 应付（含 11-15 就逾期的 3,200）全被跳过，
+// 三个月全是 0，嘴上却说「接下来三个月都不缺钱」。
+const vm = (B.verdict && B.verdict.months) || []
+eq('三个月测算的第一格是本月', vm[0] && vm[0].month, MONTH)
+eq('三个月测算共三格', vm.length, 3)
+yes('每一格都带人话金额', vm.every((x) => x && x.collect_t !== undefined && x.cash_t !== undefined), vm)
+
 // 和 /dashboard 同口径（同一句 SQL 出处：plOf）
 const dash = await get('/dashboard')
 if (dataArg && dash.d && dash.d.month_profit !== undefined) {
