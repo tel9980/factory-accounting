@@ -3653,10 +3653,18 @@ app.get('/cash-forecast', async (c) => {
   const ndArT = round2(num(noDue && noDue.ar_t))
   const ndApT = round2(num(noDue && noDue.ap_t))
   const noDueNote = (ndArN || ndApN) ? '另有没约定日期的欠款' + (ndArN ? '：客户欠 ' + ndArT + ' 元（' + ndArN + ' 笔）' : '') + (ndApN ? '：欠供应商 ' + ndApT + ' 元（' + ndApN + ' 笔）' : '') + '，想排进计划就给这些单补个到期日。' : ''
-  const text = '【这 ' + days + ' 天的钱够不够】\n账上现金 ¥' + cash + '\n' + days + ' 天内该收 ¥' + arT + '，该付 ¥' + mustPay + (apOvT ? '（含已逾期 ' + apOvT + '）' : '') + '\n' + advice + ovNote + (noDueNote ? '\n' + noDueNote : '') + (dailyNet ? '\n（近 90 天平均每天净流入 ¥' + dailyNet + '）' : '')
+  // 第 45 轮：现金是负数时，下面那套「够不够付」的推算全是错的起点 ——
+  // 账上不可能真有 -19 万，通常是「收款记了但账户选错」「支出记了两次」「期初余额填错」。
+  // 以前照样输出「先催 XX 的 1150 元」，等于拿一个假数字教老板做决定。这里先把话说破。
+  const cashNeg = num(cash) < 0
+  const cashNegNote = cashNeg
+    ? '\n⚠ 账上现金是负的（¥' + cash + '）—— 这不像真欠钱，多半是：有收款没记、支出重复记了、或者账户期初余额填错了。先把账户余额对一遍（电脑填表 → 账户），下面的推算是按现在这个数算的。'
+    : ''
+  const text = '【这 ' + days + ' 天的钱够不够】\n账上现金 ¥' + cash + cashNegNote + '\n' + days + ' 天内该收 ¥' + arT + '，该付 ¥' + mustPay + (apOvT ? '（含已逾期 ' + apOvT + '）' : '') + '\n' + advice + ovNote + (noDueNote ? '\n' + noDueNote : '') + (dailyNet ? '\n（近 90 天平均每天净流入 ¥' + dailyNet + '）' : '')
   return c.json({ ok: true, failed: failed.length > 0, days, today, cash, ar_due: arT, ap_due: apT, ar_no_due: ndArT, ap_no_due: ndApT, ar_no_due_n: ndArN, ap_no_due_n: ndApN, no_due_note: noDueNote, safe, optimistic, daily_net: dailyNet, ar_n: num(arDue && arDue.n), ap_n: num(apDue && apDue.n),
     ar_overdue: arOvT, ar_overdue_n: arOvN, ap_overdue: apOvT, ap_overdue_n: apOvN,
-    must_pay: mustPay, ar_top: arTop.results || [], ap_top: apTop.results || [], rows, advice, text })
+    must_pay: mustPay, ar_top: arTop.results || [], ap_top: apTop.results || [], rows, advice, text,
+    cash_neg: cashNeg, cash_neg_note: cashNeg ? cashNegNote.trim() : '' })
 })
 
 // 老客户是不是跑了：按「这家自己多久下一单」判断，不是一刀切 30 天
