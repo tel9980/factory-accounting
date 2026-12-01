@@ -198,7 +198,21 @@ const run = async () => {
     const kb = k.d || {}, bb = bd.d || {}, ybb = yb.d || {}
     near('应收四处口径：/kpi / 应收汇总', kb.ar_end, after.arOpen)
     near('应收四处口径：/kpi / 老板屏', kb.ar_end, (bb.ar || {}).total)
-    near('应收四处口径：/kpi / 年度账（截至年底）', kb.ar_end, ybb.ar_end, 1)
+    // 年度账的「截至 12-31 还没收」= **截至那天为止所有**还没收的钱（不是只算这一年开的单，
+    // 2025 年开的单到 2026 年还没收，也算 2026 年底的应收）。
+    // 不能直接拿 /kpi 比：/kpi 是「本月末」口径，今天不是 12 月就差着后面几个月；
+    // 而且库里可能有明年的单（test-crossmonth 会造一张下个月的单，12 月跑时是 2027-01）。
+    // 所以按定义自己算一遍：翻完单据列表，把 created_at 落在这一年的未收逐笔相加。
+    let ybSum = 0
+    for (let off = 0; ; off += 200) {
+      const pg = await call('/ar?status=open&limit=200&offset=' + off)
+      const rows = pg.d || []
+      for (const x of rows) {
+        if (String(x.created_at || '').slice(0, 10) <= YEAR + '-12-31') ybSum += Math.max(0, n0(x.price) - n0(x.paid) - n0(x.written_off))
+      }
+      if (rows.length < 200) break
+    }
+    near('应收：年度账（截至 12-31）/ 单据逐笔相加', r2(ybSum), ybb.ar_end, 1)
   }
   near('应付：应付汇总 / 分类卡合计', after.apOpen, after.apCatOpen)
   near('应付：应付汇总 / 科目余额表「应付未付」', after.apOpen, after.trial.ap)

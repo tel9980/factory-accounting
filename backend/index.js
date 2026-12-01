@@ -19528,6 +19528,11 @@ async function yearBook(db, y) {
   const y0 = y + '-01-01'
   const y1 = y + '-12-31'
   const prevY = String(num(y) - 1)
+  // 第 52 轮：本年还没过完时，年底应收/应付就是「现在」的数，用 paid 口径（与 /kpi 一致）；
+  // 已经过去的年份才按流水切到 12-31（流水没挂到单上时退回 paid）。
+  const yEnded = Number(y) < Number(todayIso().slice(0, 4))
+  const AR_SUB = yEnded ? '(CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END)' : 'COALESCE(t.paid,0)'
+  const WO_SUB = yEnded ? '(CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END)' : 'COALESCE(t.written_off,0)'
   const jobs = [
     // 接单额 / 成本 / 笔数，按月（第 12 轮 B2：REAL 裸 SUM 与 SUM_MONEY 整数分有微小差，年度口径统一用 SUM_MONEY）
     db.prepare(`SELECT month mk, ${SUM_MONEY('price')} inc, ${SUM_MONEY('COALESCE(cost,0)')} mat, COUNT(*) n
@@ -19554,13 +19559,18 @@ async function yearBook(db, y) {
     // 这种数据上如果只认流水，每张单都算「一分没收到」，年底应收会变成「全年开单总额」
     // （实测 20,262 单的库：8.02 亿 vs 实际 5.55 亿，虚高 2.47 亿），
     // 而年度结转又拿这个数当期初应收，次年期初和「家底」一起虚高。
-    // 所以：有流水就按流水（能精确切到 12-31 那一刻），没有流水就退回单据上的 paid。
-    db.prepare(`SELECT ${SUM_MONEY(`CASE WHEN t.price - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) > 0 THEN t.price - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) ELSE 0 END`)} AS v, COUNT(*) AS c
+    // 所以分两种年份：
+    //   · 已经过去的年份 —— 有流水就按流水（能精确切到 12-31 那一刻），没流水退回 paid；
+    //   · 本年 / 未来年 —— 这一年的「年底」还没到，年底数就是「现在」的数，
+    //     直接用单据上的 paid，和 /kpi、/ar-summary、/boss-board 同一个口径。
+    //     （否则本年也会走流水口径：流水不全时它比 paid 大一点，同一个「还没收回来的钱」
+    //      首页和年度页会差几百块 —— 全量回归里 test-crossmonth 造的跨年单就是这么暴露的。）
+    db.prepare(`SELECT ${SUM_MONEY(`CASE WHEN t.price - ${AR_SUB} - ${WO_SUB} > 0 THEN t.price - ${AR_SUB} - ${WO_SUB} ELSE 0 END`)} AS v, COUNT(*) AS c
       FROM orders t
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM ledger WHERE ref_type='order' AND direction='in' AND substr(created_at,1,10)<=? GROUP BY ref_id) p ON p.ref_id=t.id
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM writeoffs WHERE ref_type='order' AND substr(created_at,1,10)<=? GROUP BY ref_id) w ON w.ref_id=t.id
       WHERE substr(t.created_at,1,10)<=?`).bind(y1, y1, y1).first(),
-    db.prepare(`SELECT ${SUM_MONEY(`CASE WHEN t.amount - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) > 0 THEN t.amount - (CASE WHEN COALESCE(p.s,0) > 0 THEN p.s ELSE COALESCE(t.paid,0) END) - (CASE WHEN COALESCE(w.s,0) > 0 THEN w.s ELSE COALESCE(t.written_off,0) END) ELSE 0 END`)} AS v, COUNT(*) AS c
+    db.prepare(`SELECT ${SUM_MONEY(`CASE WHEN t.amount - ${AR_SUB} - ${WO_SUB} > 0 THEN t.amount - ${AR_SUB} - ${WO_SUB} ELSE 0 END`)} AS v, COUNT(*) AS c
       FROM payables t
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM ledger WHERE ref_type='payable' AND direction='out' AND substr(created_at,1,10)<=? GROUP BY ref_id) p ON p.ref_id=t.id
       LEFT JOIN (SELECT ref_id, ${SUM_MONEY('amount')} s FROM writeoffs WHERE ref_type='payable' AND substr(created_at,1,10)<=? GROUP BY ref_id) w ON w.ref_id=t.id
