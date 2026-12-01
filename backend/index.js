@@ -1122,7 +1122,9 @@ async function seedDemoBook(db) {
   // 不能因为有人点了「先看看演示」就把他的期初改成 5000。
   // 账套名同样用 INSERT OR IGNORE：老板已经改过名就保留他的。
   await db.batch([
-    db.prepare('UPDATE accounts SET opening=? WHERE id=? AND COALESCE(opening,0)=0').bind(5000, cash),
+    // 第 44 轮：期初 5000 时，演示账里现金账户一收一付下来是「−1,652 元」——新用户点「先看看演示」，
+    // 第一眼看到自己的现金是负数，会觉得这账算错了。抬到 12000，支出全部付完还剩 5,348。
+    db.prepare('UPDATE accounts SET opening=? WHERE id=? AND COALESCE(opening,0)=0').bind(12000, cash),
     db.prepare('UPDATE accounts SET opening=? WHERE id=? AND COALESCE(opening,0)=0').bind(50000, bank),
     db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('book_name', ?)").bind('演示账套（示例数据）')
   ]).catch(() => {})
