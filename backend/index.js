@@ -1074,7 +1074,7 @@ const DEMO_PERM_PATHS = /^\/(staff-users|staff-perms|party-staff|book-admin-key)
 async function isDemoDb(db, bookId) {
   if (!db) return false
   const seeded = await db.prepare("SELECT value FROM settings WHERE key='demo_seeded'").first().catch(() => null)
-  if (seeded && String(seeded.value) === '1') return true
+  if (seeded && String(seeded.value || '').trim()) return true
   const bn = await db.prepare("SELECT value FROM settings WHERE key='book_name'").first().catch(() => null)
   if (bn && String(bn.value || '').indexOf('演示账套') === 0 && (num(bookId) || 1) === 3) return true
   return false
@@ -1092,6 +1092,35 @@ function denyDemoPerm(c) {
 // 优先用环境变量 DEMO_KEY 覆盖；没有就用内置默认（拆成两段拼，源码里搜不到完整串）。
 const DEMO_KEY = (typeof DEMO_KEY_ENV === 'string' && DEMO_KEY_ENV.trim()) || ('demo-' + 'lo' + 'ok')
 
+// 第 51 轮：示例数据是有「版本」的。上一轮把示例数据从 2 个月铺到 12 个月，
+// 可是线上那本演示账早就打过 demo_seeded 标记，不重种就永远停在旧样子
+// （年度页 1–10 月全空、趋势图两根柱子）——新用户第一眼还是觉得这系统坏了。
+// 所以标记不再当布尔用，改成版本号：库里存的不是当前版本，就先清干净再重种。
+const DEMO_SEED_VER = '2'
+// 清空时留着的东西：口令、账套名、模块开关、演示入口（和 /book-reset 的 KEEP_SET 一致）。
+// 删错了的后果是「演示口令没了、老板进不来」，所以这份名单宁多勿少。
+const DEMO_KEEP_SET = ['access_key', 'recover_code', 'sign_secret', 'staff_key', 'staff_salt', 'book_name', 'super_key', 'demo_key', 'demo_builtin_off', 'modules_off']
+// 只在「这本账有 demo_seeded 标记」时才会被调用 —— 没标记又有单子，说明有人把第 3 本
+// 当二厂在用（里面有真账），那种情况一个字都不能动。
+async function wipeDemoData(db) {
+  const st = []
+  for (const t of BACKUP_TABLES) {
+    if (t === 'settings') continue
+    st.push(db.prepare('DELETE FROM ' + t))
+  }
+  // 这些不在备份清单里，但旧示例数据也写过（审计、日志、去重键），一起清掉免得串味
+  for (const t of ['attachments', 'audit_log', 'error_log', 'slow_log', 'op_dedupe', 'auth_fails', 'wx_users', 'month_report', 'staff_users', 'uploads', 'upload_parts']) {
+    st.push(db.prepare('DELETE FROM ' + t))
+  }
+  st.push(db.prepare('DELETE FROM settings WHERE key NOT IN (' + DEMO_KEEP_SET.map(() => '?').join(',') + ')').bind(...DEMO_KEEP_SET))
+  // 分批：一次一百多条语句在本地 sqlite 适配层会整批失败（上一轮种数据就是这么被吞掉的）
+  for (let i = 0; i < st.length; i += 40) await db.batch(st.slice(i, i + 40)).catch((e) => { console.error('demo wipe', e && e.message) })
+  // 清完必须验一遍：万一某一批没删掉（语句太多 / 锁冲突），接着重种就会变成两套示例数据
+  // 叠在一起 —— 单据翻倍、现金翻倍，比「停在旧版本」更糟。宁可不重种，也不能叠。
+  const left = await db.prepare('SELECT COUNT(*) AS c FROM orders').first().catch(() => null)
+  return num(left && left.c) === 0
+}
+
 // 演示账套的示例数据（只在第 3 本账里，且只种一次）。
 // 为什么要内置：微信审核 3.3「登录受限」——审核员拿不到口令进不去就驳回。
 // 光给一个只读口令还得老板自己去设、再去提审页面填，小白根本走不完这几步。
@@ -1101,9 +1130,17 @@ async function seedDemoBook(db) {
   const hasOrders = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='orders'").first().catch(() => null)
   if (!hasOrders) { const err = new Error('demo_no_schema'); err.code = 'demo_no_schema'; throw err }
   const flag = await db.prepare("SELECT value FROM settings WHERE key='demo_seeded'").first().catch(() => null)
-  if (flag && String(flag.value) === '1') return false
+  const fver = flag ? String(flag.value || '').trim() : ''
+  if (fver === DEMO_SEED_VER) return false
   const cnt = await db.prepare('SELECT COUNT(*) AS c FROM orders').first().catch(() => null)
-  if (num(cnt && cnt.c) > 0) return false
+  if (num(cnt && cnt.c) > 0) {
+    // 有单子又没标记：这本账里是真人记的账，绝不覆盖
+    if (!fver) return false
+    // 有标记但不是当前版本：上一版的示例数据，清掉重种（第 51 轮）
+    // 清不干净就别种 —— 叠成两套数据比停在旧版本更糟
+    const wiped = await wipeDemoData(db)
+    if (!wiped) { noteFail(new Error('demo wipe incomplete'), '演示账套清库'); return false }
+  }
   await ensureBaseTables(db).catch(() => {})
   await ensureExtraCols(db).catch(() => {})
   await ensureAccounts(db).catch(() => {})
@@ -1228,7 +1265,7 @@ async function seedDemoBook(db) {
   st2.push(db.prepare("INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at) VALUES ('硫酸','in',?,?,40,300,12000,'演示·硫酸厂',0,'进料','演示',?)").bind(day(m1, 3).slice(0, 10), m1, day(m1, 3)))
   st2.push(db.prepare("INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at) VALUES ('染料','in',?,?,50,270,13500,'演示·染料行',0,'进料','演示',?)").bind(day(m1, 4).slice(0, 10), m1, day(m1, 4)))
   for (let i = 0; i < st2.length; i += 40) await db.batch(st2.slice(i, i + 40)).catch((e) => { console.error('demo seed batch2', e && e.message) })
-  await db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('demo_seeded','1')").run().catch(() => {})
+  await db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('demo_seeded',?)").bind(DEMO_SEED_VER).run().catch(() => {})
   return true
 }
 
@@ -2047,7 +2084,7 @@ app.use('*', async (c, next) => {
     // 那演示就只能看，绝不能让人在「演示」名义下把真账删了。
     if (given === DEMO_KEY && dm !== 'GET' && dm !== 'OPTIONS' && path !== '/batch') {
       const seeded = await c.env.DB.prepare("SELECT value FROM settings WHERE key='demo_seeded'").first().catch(() => null)
-      if (!(seeded && String(seeded.value) === '1')) {
+      if (!(seeded && String(seeded.value || '').trim())) {
         return c.json({ code: 'demo_readonly', error: '这本账里有真实数据，演示模式只能看不能改（示例账套才会开放试记）' }, 403)
       }
     }
