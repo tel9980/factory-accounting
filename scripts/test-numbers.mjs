@@ -114,7 +114,7 @@ const snap = async () => {
     accTotal: r2(accounts.d && accounts.d.total_balance),
     mr: { cash: r2(MR.cash), ar: r2(MR.ar), ap: r2(MR.ap), debt: r2(MR.debt_left), nw: r2(MR.net_worth), advIn: r2(MR.adv_in), advOut: r2(MR.adv_out), inc: r2(MR.cash_in), out: r2(MR.cash_out) },
     rv: { cash: r2(cashRow.value), assets: bsFind(bs.assets, '资产合计'), liab: bsFind(bs.liabilities, '负债合计'), check: r2(bs.check) },
-    fl: { totalIn: r2(F.total_in), totalOut: r2(F.total_out), opIn: r2(F.op_in), opOut: r2(F.op_out), trIn: r2(F.transfer_in), trOut: r2(F.transfer_out), taxIn: r2(F.tax_in), taxOut: r2(F.tax_out), ncIn: r2(F.no_cash_in), ncOut: r2(F.no_cash_out), opText: F.op_text || '', ncText: F.no_cash_text || '' },
+    fl: { totalIn: r2(F.total_in), totalOut: r2(F.total_out), opIn: r2(F.op_in), opOut: r2(F.op_out), trIn: r2(F.transfer_in), trOut: r2(F.transfer_out), taxIn: r2(F.tax_in), taxOut: r2(F.tax_out), remitOut: r2(F.tax_remit_out), ncIn: r2(F.no_cash_in), ncOut: r2(F.no_cash_out), opText: F.op_text || '', ncText: F.no_cash_text || '' },
     tax: {
       sales: r2(T.sales_tax), buy: r2(T.buy_tax),
       noSales: r2(T.tax_no_sales), noBuy: r2(T.tax_no_buy),
@@ -169,7 +169,8 @@ const run = async () => {
   const after = await snap()
 
   console.log('\n【一】口径：税点不算收入、转账不算收支、现金全额进账')
-  diff('本月收入只多了货款 1000（不含代收税点）', after.inc, before.inc, 1000)
+  // 第 37 轮（老板口径）：另收的税**是收到的钱**，含在「本月收款」里；只是不算收入
+  diff('本月收款多了 1100（货款 1000 + 另收的税 100）', after.inc, before.inc, 1100)
   diff('本月支出只多了那笔支出 ' + EXP, after.out, before.out, EXP)
   diff('手头现金 = +1000 货款 +100 税点 −' + EXP + ' 支出（转账不增不减）', after.cash, before.cash, 1100 - EXP)
   diff('开单让应收多了 1000', mid.ar, before.ar, 1000)
@@ -207,14 +208,17 @@ const run = async () => {
   near('本月收款：首页 / 月报包总览', after.inc, after.mo.inc)
   near('本月收款：首页 / 科目余额表「本年逐月」', after.inc, after.trial.monthIn)
   near('本月收款：首页 / 年报当年 12 个月表', after.inc, after.yr.inc)
-  near('本月收款：首页 / 流水页「经营收款」', after.inc, after.fl.opIn)
+  // 第 37 轮：首页「本月收/付」= 真钱（含另收的税），但不算账套之间互转
+  near('本月收款：首页 / 流水页「经营收款 + 代收税点」', after.inc, r2(after.fl.opIn + after.fl.taxIn))
+  near('流水页「现金收款」= 首页 + 内部转账', after.fl.totalIn, r2(after.inc + after.fl.trIn))
   near('本月付款：首页 / 月度归档', after.out, after.mr.out)
   near('本月付款：首页 / 月报包总览', after.out, after.mo.out)
   near('本月付款：首页 / 科目余额表「本年逐月」', after.out, after.trial.monthOut)
-  near('本月付款：首页 / 流水页「经营付款」', after.out, after.fl.opOut)
+  near('本月付款：首页 / 流水页「经营付款 + 代付税点 + 上缴」', after.out, r2(after.fl.opOut + after.fl.taxOut + after.fl.remitOut))
+  near('流水页「现金付款」= 首页 + 内部转账', after.fl.totalOut, r2(after.out + after.fl.trOut))
 
   near('流水页：经营 + 转账 + 税点 = 现金合计（收）', r2(after.fl.opIn + after.fl.trIn + after.fl.taxIn), after.fl.totalIn)
-  near('流水页：经营 + 转账 + 税点 = 现金合计（付）', r2(after.fl.opOut + after.fl.trOut + after.fl.taxOut), after.fl.totalOut)
+  near('流水页：经营 + 转账 + 税点 + 上缴 = 现金合计（付）', r2(after.fl.opOut + after.fl.trOut + after.fl.taxOut + after.fl.remitOut), after.fl.totalOut)
   near('税金：按账户小计（销项）= 总销项', after.tax.byAccIn, after.tax.sales)
   near('税金：按账户小计（进项）= 总进项', after.tax.byAccOut, after.tax.buy)
   near('税金：净额 = 销项 − 进项', after.tax.net === undefined ? r2(after.tax.sales - after.tax.buy) : after.tax.net, r2(after.tax.sales - after.tax.buy))

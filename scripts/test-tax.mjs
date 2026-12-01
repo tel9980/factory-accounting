@@ -234,7 +234,9 @@ const main = async () => {
   if (!oD) no('税点测试的单没找到')
   else {
     eq('开单时算出的税点（1000×10%）', oD.tax_amt, 100)
-    const incBefore = Number(((await call('GET', '/dashboard')).d || {}).month_income || 0)
+    const dash0 = (await call('GET', '/dashboard')).d || {}
+    const incBefore = Number(dash0.month_income || 0)
+    const incBeforeOp = Number(dash0.month_income_op || 0)
     r = await call('POST', '/orders/' + oD.id + '/receive', { amount: 1000, tax_extra: 100, inv: 'yes', account_id: accA.id, client_id: 'tex-' + TAG })
     eq('货款+税点一起收的状态', r.status, 200)
     eq('返回里带出另收的税点', r.d && r.d.tax_extra, 100)
@@ -245,9 +247,11 @@ const main = async () => {
     const tRow = ((fr3.d && fr3.d.rows) || []).filter((x) => x.ref_type === 'tax_ar' && String(x.ref_id) === String(oD.id))[0]
     if (!tRow) no('税点那笔流水没记上')
     else eq('税点单独一笔 100', tRow.amount, 100)
-    // 代收的税点不算收入：收到 1100，收入只应该涨 1000
-    const incAfter = Number(((await call('GET', '/dashboard')).d || {}).month_income || 0)
-    eq('本月收入只涨货款 1000（税点不算收入）', r2(incAfter - incBefore), 1000)
+    // 第 37 轮（老板口径）：另收的税**是收到的钱**，所以要算进「本月收了多少」；
+    // 但它不是赚的，经营口径（_op）只涨货款 1000。
+    const dashAfter = (await call('GET', '/dashboard')).d || {}
+    eq('本月收款涨 1100（货款 1000 + 另收的税 100）', r2(Number(dashAfter.month_income || 0) - incBefore), 1100)
+    eq('经营收款只涨货款 1000（税不算收入）', r2(Number(dashAfter.month_income_op || 0) - Number(incBeforeOp || 0)), 1000)
   }
 
   // ── 9.7 上缴税金（第 36 轮）：交税是另外一条线，扣钱但不减利润
