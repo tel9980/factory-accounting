@@ -7,7 +7,11 @@
 // 那次真正的两个毛病：
 //   1. 整库包里带了 backups / backup_parts（本机快照）。12 行就 1.9MB，
 //      占整个包的 79% —— 厂里网慢，2.48MB 传不完，前端 20 秒超时直接掐断。
-//      现在这三张「只对这台机器有意义」的表不导出（EXPORT_LOCAL_SKIP）。
+//      现在这几张「只对这台机器有意义」的表不导出（EXPORT_LOCAL_SKIP）。
+//   1b. 第 36 轮补：uploads / upload_parts（切片上传的临时货，内容是原始 Excel 的 base64，
+//      TTL 120 分钟、传完就删）也在里面。实测一个库 14 行就 3.5MB，比整本账大 10 倍 ——
+//      不剔掉的话「包体 < 1.5MB」这条断言会被临时文件顶破，而且换机器恢复会把
+//      目标机器正在传的那次上传顶掉。
 //   2. 前端 20 秒超时对大包不够用。现在 /import-all /export-all 这些给 3 分钟。
 //
 // 断言：
@@ -67,9 +71,12 @@ const main = async () => {
   eq('包里没有 backups', tabs.includes('backups'), false)
   eq('包里没有 backup_parts', tabs.includes('backup_parts'), false)
   eq('包里没有 op_dedupe', tabs.includes('op_dedupe'), false)
+  eq('包里没有 uploads', tabs.includes('uploads'), false)
+  eq('包里没有 upload_parts', tabs.includes('upload_parts'), false)
   const skip = (ex.d && ex.d.local_skip) || []
-  eq('local_skip 说明剔除了 3 张', skip.length, 3)
+  eq('local_skip 说明剔除了 5 张', skip.length, 5)
   eq('local_skip 里有 backups', skip.includes('backups'), true)
+  eq('local_skip 里有 upload_parts', skip.includes('upload_parts'), true)
 
   const pkgText = JSON.stringify(ex.d)
   const mb = pkgText.length / 1048576

@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.3.8'
+const WEB_VER = '30.4.3'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -50,6 +50,7 @@ nav.tabs a.on{background:#e8f0fe;color:#1a56db;font-weight:600}
 select,input,button{font:inherit}
 select,input[type=text],input[type=date],input[type=number]{padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
 button{padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer}
+button.mini{padding:1px 7px;font-size:12px;line-height:1.5;border-radius:6px;color:#6b7280}
 button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
 button:hover{border-color:#c7ccd3}
 button.primary:hover{background:#1d4ed8}
@@ -185,6 +186,10 @@ const W_JS = `
     // 换到别的页就全丢了。现在两条路都去问一次 /me（很轻，一次请求），把身份补上。
     function mark(me){
       W.role=(me&&me.role)||'';
+      // 账套下拉只有老板能拿（/books-all 对员工/演示是 403）。在这里一次决定，
+      // 别让每个页面自己调 W.books —— 少一次请求，也不会在控制台留一条红色 403。
+      if(W.role==='owner') W.books(document.getElementById('wbk'));
+      else { var bs=document.getElementById('wbk'); if(bs) bs.style.display='none' }
       if(W.role==='demo'){
         var b=document.getElementById('wexp');
         if(b){b.disabled=true;b.title='演示账套不能导出（要导出请用自己的口令进来）';
@@ -230,6 +235,9 @@ const W_JS = `
   // 账套切换：只有老板能拿到列表，员工/老板视角口令会 403，静默隐藏
   W.books=function(sel){
     if(!sel)return;
+    // 没口令就别问：第一次进页面时口令还没输，这时候打 /books-all 只会换回一个 401，
+    // 控制台里多一条红字，看着像坏了。chars 同上，非老板也不问（/books-all 对他们 403）。
+    if(!W.key()){sel.style.display='none';return}
     W.api('/books-all').then(function(j){
       var list=(j&&j.books)||[];if(list.length<2){sel.style.display='none';return}
       var cur=W.book()||String(j.current||list[0].id);
@@ -312,6 +320,7 @@ const NAV_ITEMS = [
   { k: 'precheck', href: '/web/precheck', label: '结账前' },
   { k: 'acks', href: '/web/acks', label: '客户确认' },
   { k: 'matrix', href: '/web/matrix', label: '客户×月' },
+  { k: 'tax', href: '/web/tax', label: '税费台账' },
   { k: 'desk', href: '/desk', label: '看账台' },
   { k: 'pc', href: '/pc', label: '电脑填表' }
 ]
@@ -355,7 +364,6 @@ ${desc ? `<meta name="description" content="${esc(desc)}">` : ''}
 <script src="/static/w.js?v=${WEB_VER}"></script>
 <script>
 W.setNav(${JSON.stringify(active)});
-W.books(document.getElementById('wbk'));
 document.getElementById('wexp').onclick=W.exportXlsx;
 W.gate(function(){ if(window.PAGE_INIT) PAGE_INIT(); else location.reload() });
 ${script}
@@ -635,6 +643,137 @@ document.addEventListener('DOMContentLoaded',function(){
   return shell({ title: '客户确认', active: 'acks', body, script, desc: '哪家签了、哪家有异议、哪家没回音' })
 }
 
+// ---------------------------------------------------------------- 税费台账
+// 第 36 轮：这家厂的口径是「应收应付按实际入账，税另外走一条线」——
+// 收税点（tax_ar）、付税点（tax_ap）早就在单据里了，缺的是「上缴」这一环。
+// 以前上缴只能记成「支出·税金」：利润被扣、现金桥挂残差、税金台账不知道交过。
+// 这一页把三件事放在同一屏：该交多少（票面）/ 交了多少 / 还差多少，并且能直接记上缴。
+function taxPage() {
+  const body = `
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label>看哪个月 <input type="month" id="bm"></label>
+  <button type="button" class="primary" id="trgo">记一笔上缴</button>
+  <span class="hint" id="sum"></span>
+</div>
+<div class="card" style="display:none" id="trform">
+  <h2>记一笔上缴税金 <span class="sub">扣账户余额，但不进成本、不减利润</span></h2>
+  <div class="grid">
+    <label>交了多少 <input type="number" id="trAmt" step="0.01" placeholder="0.00"></label>
+    <label>什么税 <select id="trKind">
+      <option value="vat">增值税</option><option value="cit">所得税</option>
+      <option value="stamp">印花税</option><option value="surtax">附加税</option>
+      <option value="personal">个税</option><option value="other">其他税</option>
+    </select></label>
+    <label>哪天交的 <input type="date" id="trDate"></label>
+    <label>说明 <input type="text" id="trNote" maxlength="60" placeholder="比如 11 月增值税"></label>
+  </div>
+  <div class="rowbtns" style="margin-top:10px">
+    <button type="button" class="primary" id="trSave">记上</button>
+    <button type="button" id="trCancel">算了</button>
+  </div>
+  <div id="trMsg" class="note"></div>
+</div>
+`
+  const script = `
+function PAGE_INIT(){ load() }
+function money(n){ return W.money(n) }
+function load(){
+  var m=document.getElementById('bm').value||W.month();
+  var host=document.getElementById('app');
+  host.innerHTML='<div class="empty">算税金…</div>';
+  W.api('/tax-summary?month='+encodeURIComponent(m)).then(function(d){
+    var net=W.num(d.net), remit=W.num(d.remit), due=W.num(d.due);
+    var h='';
+    h+='<div class="line '+(due>0.005?'warn':'')+'">'+W.esc(d.text||'')+'</div>';
+    h+='<div class="grid">'+
+      kpi('这个月该交',W.money(net),'按票面：销项 − 进项',net>0?'warn':'')+
+      kpi('已经上缴',W.money(remit),(d.remit_count||0)+' 笔','ok')+
+      kpi('还差多少',W.money(due>0?due:0),due<-0.005?('交多了 '+W.money(-due)+'，能抵下个月'):(due>0.005?'还没交完':'交齐了'),due>0.005?'bad':'ok')+
+      '</div>';
+    // 代收 / 代付的税点：这些钱不是自己的收入，但确实是「另外收到的税」
+    h+='<div class="card"><h2>税点是另外收的、另外付的 <span class="sub">不算应收应付，也不算做生意的收入支出</span></h2>';
+    h+='<table class="t"><thead><tr><th>项目</th><th class="num">金额</th><th>说明</th></tr></thead><tbody>';
+    h+='<tr><td>另外收到的税点（销项）</td><td class="num">'+W.money(d.sales_tax)+'</td><td class="note">在单据上「收税点」记的，冲的是税金线，不冲客户的欠款</td></tr>';
+    h+='<tr><td>另外付出去的税点（进项）</td><td class="num">'+W.money(d.buy_tax)+'</td><td class="note">付给供应商的税点</td></tr>';
+    if(W.num(d.tax_no_buy)>0)h+='<tr><td>没票的进项（抵不了）</td><td class="num">'+W.money(d.tax_no_buy)+'</td><td class="note">没标票的税，不能抵</td></tr>';
+    if(W.num(d.tax_no_sales)>0)h+='<tr><td>没票的销项</td><td class="num">'+W.money(d.tax_no_sales)+'</td><td class="note">没票的收入也不算销项</td></tr>';
+    h+='</tbody></table></div>';
+    host.innerHTML=h;
+    document.getElementById('sum').textContent=m+'：该交 '+W.money(net)+'，已交 '+W.money(remit);
+    loadList(m);
+  }).catch(function(e){
+    host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
+  });
+}
+function kpi(k,v,n,cls){
+  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+v+'</div><div class="n">'+W.esc(n||'')+'</div></div>';
+}
+function loadList(m){
+  W.api('/tax-remit?month='+encodeURIComponent(m)).then(function(d){
+    var host=document.getElementById('app');
+    var div=document.createElement('div');
+    var h='<div class="card"><h2>上缴记录 <span class="sub">'+(d.count||0)+' 笔，共 '+W.money(d.amount)+'</span></h2>';
+    if(d.tip)h+='<div class="line warn" style="margin-bottom:10px">'+W.esc(d.tip)+'</div>';
+    var rows=d.rows||[];
+    if(!rows.length){h+='<div class="empty">这个月还没记过上缴</div></div>';div.innerHTML=h;host.appendChild(div);return}
+    h+='<table class="t"><thead><tr><th>日期</th><th class="num">金额</th><th>账户</th><th>说明</th><th>怎么记的</th></tr></thead><tbody>';
+    rows.forEach(function(r){
+      h+='<tr><td>'+W.esc(r.date)+'</td><td class="num">'+W.money(r.amount)+'</td><td>'+W.esc(r.account||'')+
+        '</td><td>'+W.esc(r.remark||'')+'</td><td>'+(r.old?'<span class="badge warn">老办法·支出</span>':'<span class="badge ok">上缴税金</span>');
+      if(!r.old)h+=' <button type="button" class="mini" data-del="'+W.num(r.id)+'">撤</button>';
+      h+='</td></tr>';
+    });
+    h+='</tbody></table></div>';
+    div.innerHTML=h;
+    host.appendChild(div);
+    var bs=div.querySelectorAll('[data-del]');
+    for(var i=0;i<bs.length;i++){
+      bs[i].onclick=function(){
+        var id=this.getAttribute('data-del');
+        if(!window.confirm('撤回这笔上缴？撤了以后这个月又会显示「还该交」。'))return;
+        var btn=this;btn.disabled=true;
+        W.req('/ledger/'+id,{method:'DELETE',headers:{'x-access-key':W.key(),'x-book':W.book()}}).then(function(r){
+          if(!r.ok)return r.text().then(function(t){throw new Error(t.slice(0,120))});
+          load();
+        }).catch(function(e){btn.disabled=false;window.alert('没撤掉：'+(e.message||''))});
+      };
+    }
+  }).catch(function(){});
+}
+document.addEventListener('DOMContentLoaded',function(){
+  var bm=document.getElementById('bm');
+  W.monthPick(bm,W.month(),function(){load()});
+  var f=document.getElementById('trform');
+  document.getElementById('trgo').onclick=function(){
+    f.style.display='block';
+    document.getElementById('trDate').value=new Date().toISOString().slice(0,10);
+    document.getElementById('trAmt').focus();
+  };
+  document.getElementById('trCancel').onclick=function(){f.style.display='none';document.getElementById('trMsg').textContent=''};
+  document.getElementById('trSave').onclick=function(){
+    var a=document.getElementById('trAmt').value;
+    var msg=document.getElementById('trMsg');
+    if(!a||!(Number(a)>0)){msg.textContent='金额要填大于 0 的数';return}
+    var btn=this; btn.disabled=true;
+    W.post('/tax-remit',{
+      amount:Number(a),
+      kind:document.getElementById('trKind').value,
+      date:document.getElementById('trDate').value,
+      remark:document.getElementById('trNote').value,
+      client_id:'tr-'+Date.now()+'-'+Math.random().toString(36).slice(2,8)
+    }).then(function(d){
+      btn.disabled=false;
+      msg.innerHTML='<b style="color:#0f9d58">'+W.esc(d.line||'记上了')+'</b>';
+      document.getElementById('trAmt').value='';document.getElementById('trNote').value='';
+      load();
+    }).catch(function(e){btn.disabled=false;msg.innerHTML='<b style="color:#dc2626">'+W.esc(e.message||'没记上')+'</b>'});
+  };
+  if(W.key())load();
+});
+`
+  return shell({ title: '税费台账', active: 'tax', body, script, desc: '该交多少税、交了多少、还差多少；税是另外一条线，不算应收应付' })
+}
+
 // ---------------------------------------------------------------- 客户×月矩阵
 function matrixPage() {
   const body = `
@@ -847,6 +986,7 @@ export function registerWeb(app) {
   app.get('/web/precheck', (c) => html(c, precheckPage()))
   app.get('/web/acks', (c) => html(c, acksPage()))
   app.get('/web/matrix', (c) => html(c, matrixPage()))
+  app.get('/web/tax', (c) => html(c, taxPage()))
   app.get('/web', (c) => c.redirect('/web/boss'))
   app.get('/offline', (c) => c.html(OFFLINE_HTML, 200, { 'Cache-Control': 'public, max-age=3600' }))
 

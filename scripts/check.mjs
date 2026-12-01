@@ -1206,8 +1206,10 @@ console.log('\n[4.10] SQL 排除口径')
 {
   // 全库「排除内部转账/税金往来」和「排除借支/转账」这两类口径，名单必须逐字一致。
   // 有人要是只改其中一处（比如给某个报表多排一个 ref_type、或漏一个），就会变成新名单 → 这里红。
+  // 第 36 轮：加了 'tax_remit'（上缴税金）—— 它也是「不是自己的经营收支」那一类，
+  // 必须跟代收代付税点排在一起，否则交税会被算进「本月花了多少」。
   const canonical = new Set([
-    "('transfer','tax_ar','tax_ap')",
+    "('transfer','tax_ar','tax_ap','tax_remit')",
     "('loan','transfer')",
   ])
   const drift = []

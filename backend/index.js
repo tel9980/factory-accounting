@@ -379,7 +379,10 @@ function chunkIds(ids, n = 90) {
 // 现金支出（真的从账户里出去了）
 // 第 10 轮 C8：现金口径排除的 ref_type 集合以前在 6 处手写同一串字面量，
 // 改一处忘一处就会出现「本月赚的」在不同页面口径不同。现在抽成常量，全部从它派生。
-const CASH_EXCLUDE = "ref_type NOT IN ('transfer','tax_ar','tax_ap')"
+// 第 36 轮：加了 'tax_remit'（上缴税金）。上缴是**交出去的税**，不是做生意花掉的成本，
+// 也不是一笔费用 —— 它要从账户里扣钱（cash=1），但绝不能算进「本月花了多少」和「本月赚了多少」。
+// 第 35 轮以前只能记成「支出·税金」，结果交 130 块税，利润直接少 130，老板以为生意变差了。
+const CASH_EXCLUDE = "ref_type NOT IN ('transfer','tax_ar','tax_ap','tax_remit')"
 const COST_EXP_REF = "('expense','fixed')"
 const CASH_EXP_WHERE = "direction='out' AND cash=1 AND ref_type IN ('expense','fixed')"
 // 成本口径：除了现金支出，还要算「报销冲借支」——员工先借钱买东西，报销时不再动现金、
@@ -1994,7 +1997,7 @@ app.use('*', async (c, next) => {
     const denyStaff = m === 'PATCH' || m === 'DELETE' ||
       // 这几条是「看得见金额的汇总」与「系统内部状态」，员工口令不该看：
       // 归档历史（家底/净资产的月月快照）、税金汇总、审计日志、回收站（都是别人的单据）。
-      (/^\/(party-staff|month-archives?|report-link|report-print|tax-summary|audit-logs|trash)$/.test(path) && m !== 'OPTIONS') ||
+      (/^\/(party-staff|month-archives?|report-link|report-print|tax-summary|tax-remit|audit-logs|trash)$/.test(path) && m !== 'OPTIONS') ||
       (/^\/(profit-compare|cash-bridge|aging|weekly-text|dunning-effect|backup|backup-list|backup-get|cloud-backup|restore|backup-to-notes)$/.test(path) && m !== 'OPTIONS') ||
       // 这几条以前漏在外面：/import-all 一句 confirm 就能逐表 DELETE 清空整库，/export-all 能把
       // 全量数据（含单据照片）拖走，/backup-restore 能把线上覆盖成任意一份旧备份，
@@ -9492,6 +9495,9 @@ ${FAVICON_LINK}
            /receive-batch、/pay-batch 早就有了（还带防连点、月结锁、>45 张自动分批），网页端一直没接。 -->
       <button class="btn sm gray" id="tabBR" onclick="tab('br')">🏦 整户收款</button>
       <button class="btn sm gray" id="tabBP" onclick="tab('bp')">🏦 整户付款</button>
+      <!-- 第 36 轮：这家厂税是另外一条线（另外收、另外付、另外上缴）。
+           以前交完税只能记成「支出·其他」，利润被扣一次、税金台账也不知道交过。 -->
+      <button class="btn sm gray" id="tabTX" onclick="tab('tx')">🧾 记上缴税金</button>
     </div>
     <div id="fRecv" class="form" style="display:none">
       <!-- 第 23 轮 C2：以前下拉只有「逾期最久的前 20 张」，客户刚转钱的那张单还没到期就找不到，
@@ -9553,6 +9559,19 @@ ${FAVICON_LINK}
       <label>备注<input id="bpNote" placeholder="选填"></label>
       <label>&nbsp;<button class="btn" onclick="doBatchPay(this)">整户付</button></label>
       <div class="tip2" id="bpTip" style="grid-column:1/-1"></div>
+    </div>
+    <div id="fTX" class="form" style="display:none">
+      <label>交了多少<input id="txAmt" inputmode="decimal" placeholder="比如 1300"></label>
+      <label>什么税<select id="txKind">
+        <option value="vat">增值税</option><option value="cit">所得税</option>
+        <option value="stamp">印花税</option><option value="surtax">附加税</option>
+        <option value="personal">个税</option><option value="other">其他税</option>
+      </select></label>
+      <label>从哪个账户出<select id="txAcc"></select></label>
+      <label>哪天交的<input id="txDate" type="date"></label>
+      <label>备注<input id="txNote" placeholder="选填，比如 11 月增值税"></label>
+      <label>&nbsp;<button class="btn" onclick="doTax(this)">记上缴</button></label>
+      <div class="tip2" id="txTip" style="grid-column:1/-1">交税不是做生意花掉的钱 —— 记在这里，利润不会被扣，但账户余额会减。</div>
     </div>
     <div class="tip2">记完上面的数字会自动跟着变。同一个按钮连点两下只会记一笔。</div>
   </div>
@@ -13105,9 +13124,11 @@ app.get('/tax-summary', async (c) => {
     // 税额只算「有票」的行：没票的支出本来就不能抵，把它的税额算进「进项」会让人以为能少交税，
     // 下面的文案却又写着「没票的支出不能抵税」，两句话互相打脸。
     one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COUNT(*) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='in' AND month=?"),
-    one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COUNT(*) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='out' AND month=?"),
+    // 第 36 轮：必须排除 ref_type='tax_remit'（上缴税金）。它的 direction 也是 out，
+    // 不排掉的话「进项税 ¥0（付 2 笔）」这种话就是假的 —— 那两笔是自己交的税，不是采购。
+    one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COUNT(*) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=?"),
     one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='in' AND month=? AND inv_state='no'"),
-    one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND month=? AND inv_state='no'")
+    one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=? AND inv_state='no'")
   ])
   const salesTax = round2(num(sin.t))
   const buyTax = round2(num(sout.t))
@@ -13120,7 +13141,7 @@ app.get('/tax-summary', async (c) => {
       COALESCE(SUM(CASE WHEN l.direction='in' AND COALESCE(l.inv_state,'')='yes' THEN l.tax ELSE 0 END),0) AS tax_in,
       COALESCE(SUM(CASE WHEN l.direction='out' AND COALESCE(l.inv_state,'')='yes' THEN l.tax ELSE 0 END),0) AS tax_out,
       SUM(CASE WHEN l.inv_state='no' THEN 1 ELSE 0 END) AS no_inv
-    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE l.month=? GROUP BY name ORDER BY name`).bind(m).all()).results || []
+    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE l.month=? AND l.ref_type<>'tax_remit' GROUP BY name ORDER BY name`).bind(m).all()).results || []
   // 没票的明细（最多 20 条）：这才是要盯的
   const noRows = (await db.prepare(`SELECT l.id, l.direction, l.amount, l.category, l.remark, COALESCE(a.name,'现金') AS account,
       substr(l.created_at,1,10) AS date, l.ref_type, l.ref_id
@@ -13129,9 +13150,21 @@ app.get('/tax-summary', async (c) => {
   const noOutAmt = round2(num(nout.a))
   const noInAmt = round2(num(nin.a))
   const net = round2(salesTax - buyTax)
+  // 第 36 轮：上缴税金是另一条线。以前「交了多少税」这个账本里根本没有 ——
+  // 交税只能记成「支出·税金」，利润被吃掉，而这里还在说「这个月大概要交 130」，
+  // 明明上午刚交过。现在把上缴单独取出来，算「还该交多少」。
+  const remitRow = (await db.prepare(`SELECT COUNT(*) AS n, COALESCE(${SUM_MONEY('amount')},0) AS a FROM ledger WHERE ref_type='tax_remit' AND direction='out' AND month=?`).bind(m).first()) || {}
+  const remit = round2(num(remitRow.a))
+  const remitCnt = num(remitRow.n)
+  const due = round2(net - remit)
   const parts = [`${m} 销项税 ¥${salesTax}（收 ${num(sin.n)} 笔）、进项税 ¥${buyTax}（付 ${num(sout.n)} 笔）`]
-  if (net > 0) parts.push(`这个月大概要交 ¥${net}`)
+  if (net > 0) parts.push(`按票面该交 ¥${net}`)
   else if (net < 0) parts.push(`进项比销项多 ¥${round2(-net)}，留到下个月抵`)
+  if (remit > 0) parts.push(`已经上缴 ¥${remit}（${remitCnt} 笔）`)
+  if (due > 0.005 && remit > 0) parts.push(`还差 ¥${due} 没交`)
+  else if (due > 0.005 && !remit) parts.push(`一分还没交`)
+  else if (due < -0.005) parts.push(`交多了 ¥${round2(-due)}（多交的能抵下个月）`)
+  else if (remit > 0) parts.push('刚好交齐')
   if (taxNoBuy > 0) parts.push(`另有 ¥${taxNoBuy} 是没票/没标票的税额，抵不了，没算进上面的进项`)
   if (taxNoSales > 0) parts.push(`另有 ¥${taxNoSales} 的收入没票/没标票，也不算销项`)
   if (num(nout.n)) parts.push(`⚠️ 没票的支出 ${num(nout.n)} 笔共 ¥${noOutAmt}（不能抵税）`)
@@ -13139,6 +13172,7 @@ app.get('/tax-summary', async (c) => {
   return c.json({
     ok: true, month: m,
     sales_tax: salesTax, buy_tax: buyTax, net,
+    remit, remit_count: remitCnt, due,
     tax_no_sales: taxNoSales, tax_no_buy: taxNoBuy,
     sales_amt: round2(num(sin.a)), buy_amt: round2(num(sout.a)),
     no_inv_in: { count: num(nin.n), amount: noInAmt },
@@ -13146,6 +13180,83 @@ app.get('/tax-summary', async (c) => {
     by_account: byAcc.map((r) => ({ name: r.name, in_amt: round2(num(r.in_amt)), out_amt: round2(num(r.out_amt)), tax_in: round2(num(r.tax_in)), tax_out: round2(num(r.tax_out)), no_inv: num(r.no_inv) })),
     rows: noRows.map((r) => ({ id: r.id, dir: r.direction, dir_text: r.direction === 'in' ? '收' : '付', amount: round2(num(r.amount)), category: r.category || '', remark: r.remark || '', account: r.account, date: r.date, ref_type: r.ref_type || '', ref_id: num(r.ref_id) })),
     text: parts.join('；')
+  })
+})
+
+// ===== 上缴税金（第 36 轮） =====
+// 为什么要一个单独的类型：这家厂是「应收应付按实际入账、税另外走一条线」。
+// 交税不是做生意花掉的钱 —— 它是把代收的税交上去（或者自己该交的增值税/所得税）。
+// 以前只能记成「支出·税金」：利润被扣一次、现金桥里又挂成残差、税金台账完全不知道交过。
+// 现在记成 ref_type='tax_remit'：扣账户余额（cash=1，钱真的出去了），
+// 但不进成本（CASH_EXCLUDE / COST_EXP_WHERE 都不认它），现金桥单列一行。
+const TAX_REMIT_KINDS = { vat: '增值税', cit: '所得税', stamp: '印花税', surtax: '附加税', personal: '个税', other: '其他税' }
+const TAX_REMIT_TEXT = (k) => TAX_REMIT_KINDS[String(k || '').trim()] || TAX_REMIT_KINDS.other
+
+app.post('/tax-remit', async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const db = c.env.DB
+  const cid = String(body.client_id || '')
+  if (await opSeen(db, cid, 'tax_remit')) return c.json({ ok: true, dup_ok: true })
+  const aRaw = numStrict(body.amount)
+  if (aRaw === null) return c.json({ error: '金额要填正常数字（比如 1300 或 1300.50）', code: 'bad_amount' }, 400)
+  const a = round2(aRaw)
+  if (a <= 0) return c.json({ error: '上缴金额必须大于 0' }, 400)
+  const badD = badDate(body.date)
+  if (badD) return c.json({ error: badDateMsg(badD), code: 'bad_date' }, 400)
+  const d = normDate(body.date)
+  const mm = (d || now()).slice(0, 7)
+  // 结账锁保护：已经归档的月份不许再往里塞流水，否则报表上有、明细里变了
+  if (await isMonthLocked(db, mm)) return c.json({ error: `${mm} 已结账锁定，先解锁再记这笔上缴` }, 403)
+  if (!(await opClaim(db, cid, 'tax_remit'))) return c.json({ ok: true, dup_ok: true })
+  const acc = num(body.account_id) || (await defaultAccountId(db))
+  const kindT = TAX_REMIT_TEXT(body.kind)
+  const note = String(body.remark || '').trim().slice(0, 60) || (kindT + '上缴')
+  const inv = invOf(body.inv)
+  let lid = 0
+  try {
+    // 流水只有一条（没有台账表要一起写），但仍然走 batch + 幂等标记同生共死：
+    // 以前别处踩过「流水写进去了、幂等标记没写」→ 重试再记一遍，现金少算。
+    const doneR = await db.batch([
+      db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, inv_state) VALUES ('out','tax_remit',0,?,'税金',?,?,1,?,?)")
+        .bind(a, note, acc, d, inv),
+      db.prepare('INSERT INTO op_dedupe (client_id, kind, ref_id, created_at) VALUES (?,?,0,?) ON CONFLICT(client_id) DO UPDATE SET kind=excluded.kind, ref_id=excluded.ref_id, created_at=excluded.created_at')
+        .bind(opKey(cid, 'tax_remit'), 'tax_remit', now())
+    ])
+    lid = (doneR && doneR[0] && doneR[0].meta && doneR[0].meta.last_row_id) || 0
+  } catch (e) { await opRelease(db, cid, 'tax_remit'); throw e }
+  await logAudit(db, '上缴税金', kindT, `${mm} 上缴${kindT} ¥${a}${note && note !== kindT + '上缴' ? '（' + note + '）' : ''}`, 'ledger:' + lid)
+  // 顺带把这个月的账面情况回给前端，省一次往返
+  const taxRow = (await db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN direction='in' AND COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS st,
+      COALESCE(SUM(CASE WHEN direction='out' AND COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS bt
+    FROM ledger WHERE month=?`).bind(mm).first()) || {}
+  const rm = (await db.prepare(`SELECT COALESCE(${SUM_MONEY('amount')},0) AS a FROM ledger WHERE ref_type='tax_remit' AND direction='out' AND month=?`).bind(mm).first()) || {}
+  const netNow = round2(num(taxRow.st) - num(taxRow.bt))
+  const remitNow = round2(num(rm.a))
+  const dueNow = round2(netNow - remitNow)
+  return c.json({
+    ok: true, id: lid, month: mm, amount: a, kind: kindT,
+    line: `记上了：${mm.slice(5)}月 ${kindT}上缴 ¥${a}。这个月按票面该交 ¥${netNow}，已经交了 ¥${remitNow}，` +
+      (dueNow > 0.005 ? `还差 ¥${dueNow}。` : dueNow < -0.005 ? `交多了 ¥${round2(-dueNow)}。` : '刚好交齐。')
+  })
+})
+
+// 上缴记录（列表用；老账里那些记成「支出·税金」的也一并列出来，好知道自己以前记在哪）
+app.get('/tax-remit', async (c) => {
+  const db = c.env.DB
+  const m = String(c.req.query('month') || '').slice(0, 7) || month()
+  const rows = (await db.prepare(`SELECT l.id, l.amount, l.remark, substr(l.created_at,1,10) AS date,
+      COALESCE(a.name,'现金') AS account, l.ref_type
+    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id
+    WHERE l.month=? AND l.direction='out' AND (l.ref_type='tax_remit' OR (l.ref_type='expense' AND COALESCE(NULLIF(TRIM(l.category),''),'')='税金'))
+    ORDER BY l.created_at DESC, l.id DESC LIMIT 100`).bind(m).all()).results || []
+  const old = rows.filter((r) => r.ref_type === 'expense')
+  return c.json({
+    ok: true, month: m, count: rows.length,
+    amount: round2(rows.reduce((a2, r) => a2 + num(r.amount), 0)),
+    rows: rows.map((r) => ({ id: num(r.id), amount: round2(num(r.amount)), remark: r.remark || '', date: String(r.date || ''), account: r.account, old: r.ref_type === 'expense' })),
+    old_count: old.length,
+    tip: old.length ? `有 ${old.length} 笔是按老办法记的（支出·税金），它们算进了本月的花销 —— 想让利润不被税扣，删掉重记成「上缴税金」` : ''
   })
 })
 
@@ -15257,7 +15368,7 @@ app.get('/cash-bridge', async (c) => {
   const q1 = async (sql, ...b) => num(((await db.prepare(sql).bind(...b).first()) || {}).v)
   const WOC = 'COALESCE(month,substr(created_at,1,7))=?'
   const [collected, orderOff, orderRefund, woAr, paidPayable, payableOff, supplierRefund, woAp,
-    debtIn, debtRepay, advIn, advOut, prepaidOut, disposeIn, otherIn, loanOut, loanBack, taxIn, taxOut,
+    debtIn, debtRepay, advIn, advOut, prepaidOut, disposeIn, otherIn, loanOut, loanBack, taxIn, taxOut, taxRemit,
     cashIn, cashOut, noncashExp, uncov] = await Promise.all([
     // 客户往来：本月真收到的钱 / 用预收抵扣（不动现金）/ 退款给客户
     // 注意：每一条都必须把 cash 写清楚。「预收/预付抵扣」写的是 cash=0 的流水，
@@ -15288,6 +15399,8 @@ app.get('/cash-bridge', async (c) => {
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='in' AND cash=1 AND ref_type='loan_return' AND month=?`, m),
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='in' AND cash=1 AND ref_type='tax_ar' AND month=?`, m),
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ref_type='tax_ap' AND month=?`, m),
+    // 上缴税金：真金白银交出去了，但它不是做生意花的钱（否则跟「支出·税金」一样把利润吃掉）
+    q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ref_type='tax_remit' AND month=?`, m),
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`, m),
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`, m),
     // 第 21 轮 A2（真 bug）：报销冲借支记的是 cash=0 的 expense —— 它进了利润（COST_EXP_WHERE 认它），
@@ -15312,7 +15425,7 @@ app.get('/cash-bridge', async (c) => {
   // 上面每一行各自认领的 ref_type（这张名单是「一行一类」的唯一事实源：兜底行按它剔，
   // 以后新增写 ledger 的类别只要在这里登记 + 加一行，就不会变成残差）。
   const BRIDGE_COVERED = new Set(['order', 'payable', 'advance', 'prepaid', 'expense', 'fixed',
-    'debt', 'loan', 'loan_return', 'dispose', 'tax_ar', 'tax_ap', 'transfer'])
+    'debt', 'loan', 'loan_return', 'dispose', 'tax_ar', 'tax_ap', 'tax_remit', 'transfer'])
   const uncovRows = ((uncov && uncov.results) || []).filter((x) => !BRIDGE_COVERED.has(String(x.ref_type || '')))
   const otherCash = round2(uncovRows.reduce((a, x) => a + (x.direction === 'in' ? num(x.s) : -num(x.s)), 0))
   const rows = [
@@ -15333,6 +15446,7 @@ app.get('/cash-bridge', async (c) => {
     { k: 'dispose', label: '卖设备收到的钱', amount: disposeIn, note: disposeIn > 0 ? `处置设备收回 ¥${disposeIn}，不算做生意的收入` : '' },
     { k: 'other_in', label: '其他现金收入（银行对账认领的）', amount: otherIn, note: otherIn > 0 ? `银行流水认领成收入 ¥${otherIn}（没挂在单子上，所以不在净利里）` : '' },
     { k: 'tax', label: '代收/代付的税点', amount: round2(taxIn - taxOut), note: taxIn || taxOut ? `代收 ¥${taxIn}、代付 ¥${taxOut}，都不是自己的收入支出` : '' },
+    { k: 'tax_remit', label: '上缴税金', amount: round2(-taxRemit), note: taxRemit > 0 ? `本月交给税务 ¥${taxRemit}；这是把代收的税交上去，不是做生意的成本，所以单列一行、不进利润` : '' },
     { k: 'loan', label: '员工借支净变化（借出记负）', amount: round2(loanBack - loanOut), note: `借出 ¥${loanOut}、退回 ¥${loanBack}` },
     { k: 'other', label: '账本里有、上面几行没归类', amount: otherCash, note: uncovRows.length ? uncovRows.map((x) => `${x.ref_type || '(空类别)'}${x.direction === 'in' ? '收' : '付'} ¥${round2(num(x.s))}×${num(x.n)}笔`).join('、') : '' },
     // 核销不再是这一行扣：坏账核销已经是「净利」里的一笔损失，应收变动那一行又会把它加回来 ——
@@ -18474,7 +18588,7 @@ const ARCHIVE_KINDS = [
 // 科目名：流水上有分类就用分类，没有就按业务类型给一个中文名（老板看不懂 ref_type）
 const SUBJ_TEXT = {
   order: '货款', payable: '采购', expense: '支出', fixed: '固定支出', loan: '借支', loan_return: '借支退回',
-  advance: '预收预付', tax_ar: '税金', tax_ap: '税金', transfer: '内部转账', amort: '摊销', dep: '折旧',
+  advance: '预收预付', tax_ar: '税金', tax_ap: '税金', tax_remit: '税金上缴', transfer: '内部转账', amort: '摊销', dep: '折旧',
   accrual: '预提', debt_int: '利息', prepaid: '预付待摊'
 }
 const subjName = (k) => SUBJ_TEXT[String(k || '')] || String(k || '其他')
@@ -20261,7 +20375,11 @@ async function tableList(db) {
 // 换机器恢复过去没有意义，还会盖掉目标机器自己的备份位；
 // op_dedupe 是「这台机器最近处理过哪些 client_id」的幂等键，跟着搬家会误判成重复提交。
 // 这三张表不带，包从 2.48MB 降到 0.5MB 左右 —— 厂里网慢，少 2MB 就是能传完和传不完的区别。
-const EXPORT_LOCAL_SKIP = new Set(['backups', 'backup_parts', 'op_dedupe'])
+// 第 36 轮补：uploads / upload_parts 也剔掉了。它们是「切片上传还没拼完的临时货」——
+// 内容是原始 Excel 的 base64，TTL 只有 120 分钟（UPLOAD_TTL_MIN），传完就删（uploadDrop）。
+// 实测一个回归库里 14 行 = 3.5MB，比整本账大 10 倍；跟着包搬过去毫无意义，
+// 还会把目标机器正在传的那次上传顶掉。
+const EXPORT_LOCAL_SKIP = new Set(['backups', 'backup_parts', 'op_dedupe', 'uploads', 'upload_parts'])
 async function dumpAll(db) {
   const allTabs = await tableList(db)
   const tabs = allTabs.filter((t) => !EXPORT_LOCAL_SKIP.has(t))
@@ -21692,7 +21810,9 @@ app.delete('/payables/:id', async (c) => {
 app.delete('/ledger/:id', async (c) => {
   const id = c.req.param('id')
   const db = c.env.DB
-  const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND ref_type IN ('expense','fixed')").bind(id).first()
+  // 第 36 轮：上缴税金（tax_remit）也要能删 —— 记错了得能撤。
+  // 但它不是「支出」：删掉只影响税金线的「已上缴」，不影响利润（本来就没进成本）。
+  const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND ref_type IN ('expense','fixed','tax_remit')").bind(id).first()
   if (!l) return c.json({ error: '支出记录不存在' }, 404)
   if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return c.json({ error: '该支出所在月份已结账锁定' }, 403)
   const b = uid()
@@ -21701,12 +21821,16 @@ app.delete('/ledger/:id', async (c) => {
   // 否则员工的欠款永远虚高，离职结清时对不上。
   const isLoanExp = num(l.cash) === 0 && String(l.ref_type || '') === 'expense' && num(l.ref_id) > 0
   const loan = isLoanExp ? await db.prepare('SELECT * FROM loans WHERE id=?').bind(num(l.ref_id)).first().catch(() => null) : null
-  const stDel = [db.prepare("DELETE FROM ledger WHERE id=? AND ref_type IN ('expense','fixed')").bind(id)]
+  const stDel = [db.prepare("DELETE FROM ledger WHERE id=? AND ref_type IN ('expense','fixed','tax_remit')").bind(id)]
   // 第 16 轮 A6（顺手抓到的）：这里要退的是「那笔借支」的 used，主键是 ref_id。
   // 原来绑的是流水行自己的 id —— 十次里九次退到另一笔借支上（或者什么都没退）。
   if (loan) stDel.push(db.prepare('UPDATE loans SET used = MAX(0, COALESCE(used,0) - ?) WHERE id=?').bind(num(l.amount), num(l.ref_id)))
   await db.batch(stDel)
-  await logAudit(db, '删除支出', l.category || '其他', `${l.category || '其他'} ¥${l.amount}${loan ? '（同时把这笔报销冲掉的借支退回去了）' : ''}`)
+  if (l.ref_type === 'tax_remit') {
+    await logAudit(db, '删除上缴', l.category || '税金', `上缴税金 ¥${l.amount}（${l.remark || ''}）已撤回，这个月又变回「还该交」`)
+  } else {
+    await logAudit(db, '删除支出', l.category || '其他', `${l.category || '其他'} ¥${l.amount}${loan ? '（同时把这笔报销冲掉的借支退回去了）' : ''}`)
+  }
   return c.json({ ok: true })
 })
 
@@ -22035,7 +22159,7 @@ app.get('/flows', async (c) => {
     COALESCE(l.cash,1) AS cash, COALESCE(SUM(l.amount),0) AS s, COUNT(*) AS n
     FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE ${where} GROUP BY l.direction, c, rt, cash`
   const agg = lim <= 20 ? [] : (((await (b.length ? db.prepare(aggSql).bind(...b) : db.prepare(aggSql)).all()).results) || [])
-  const catOf = (rt) => (rt === 'order' ? '货款' : rt === 'payable' ? '货款' : rt === 'advance' ? '预收预付' : rt === 'loan' ? '借支' : rt === 'debt' ? '借款' : (rt === 'tax_ar' || rt === 'tax_ap') ? '税金' : '未分类')
+  const catOf = (rt) => (rt === 'order' ? '货款' : rt === 'payable' ? '货款' : rt === 'advance' ? '预收预付' : rt === 'loan' ? '借支' : rt === 'debt' ? '借款' : (rt === 'tax_ar' || rt === 'tax_ap' || rt === 'tax_remit') ? '税金' : '未分类')
   let ti = 0
   let to = 0
   let totalN = 0
@@ -22048,6 +22172,7 @@ app.get('/flows', async (c) => {
   let trOut = 0
   let taxIn = 0
   let taxOut = 0
+  let remitOut = 0
   let ncIn = 0
   let ncOut = 0
   const cats = {}
@@ -22070,6 +22195,7 @@ app.get('/flows', async (c) => {
       to = round2(to + amt)
       if (rt === 'transfer') trOut = round2(trOut + amt)
       else if (rt === 'tax_ap') taxOut = round2(taxOut + amt)
+      else if (rt === 'tax_remit') remitOut = round2(remitOut + amt)
       else opOut = round2(opOut + amt)
     }
     const k = (r.d === 'in' ? '收·' : '付·') + (r.c || catOf(r.rt))
@@ -22079,13 +22205,13 @@ app.get('/flows', async (c) => {
   return c.json({
     ok: true, month: m, kw, dir, count: rows.length, total_count: totalN, truncated, rows,
     total_in: ti, total_out: to, net: round2(ti - to),
-    op_in: opIn, op_out: opOut, transfer_in: trIn, transfer_out: trOut, tax_in: taxIn, tax_out: taxOut,
+    op_in: opIn, op_out: opOut, transfer_in: trIn, transfer_out: trOut, tax_in: taxIn, tax_out: taxOut, tax_remit_out: remitOut,
     no_cash_in: ncIn, no_cash_out: ncOut,
     by_cat: Object.keys(cats).map((k) => ({ name: k, amount: cats[k] })).sort((a, b2) => b2.amount - a.amount),
     tip: rows.length ? (truncated ? `列表只显示最近 300 笔，上面的合计是按 ${totalN} 笔全算的` : '') : '这个范围没有流水，换个月份或清空关键词',
     // 给页面一句人话解释两个合计为什么不一样
-    op_text: (trIn || trOut || taxIn || taxOut)
-      ? `其中内部转账 收 ${trIn} · 付 ${trOut}${(taxIn || taxOut) ? `，代收/代付税点 ${round2(taxIn - taxOut)}` : ''}；去掉这两类，经营收款 ${opIn}、经营付款 ${opOut}（首页的「本月收/付」就是这个口径）`
+    op_text: (trIn || trOut || taxIn || taxOut || remitOut)
+      ? `其中内部转账 收 ${trIn} · 付 ${trOut}${(taxIn || taxOut) ? `，代收/代付税点 ${round2(taxIn - taxOut)}` : ''}${remitOut ? `，上缴税金 ${remitOut}` : ''}；去掉这几类，经营收款 ${opIn}、经营付款 ${opOut}（首页的「本月收/付」就是这个口径）`
       : '',
     // 不动现金的分录：摊销、折旧、预收款抵扣、报销冲借支 —— 它们只在账本上记账，钱没进出
     no_cash_text: (ncIn || ncOut)

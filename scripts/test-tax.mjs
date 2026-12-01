@@ -233,6 +233,72 @@ const main = async () => {
     eq('本月收入只涨货款 1000（税点不算收入）', r2(incAfter - incBefore), 1000)
   }
 
+  // ── 9.7 上缴税金（第 36 轮）：交税是另外一条线，扣钱但不减利润
+  //        以前只能记成「支出·税金」：利润被扣一次、现金桥挂成残差、税金台账不知道交过。
+  {
+    const before = (await call('GET', '/tax-summary?month=' + MONTH)).d || {}
+    const kBefore = Number(((await call('GET', '/kpi?month=' + MONTH)).d || {}).profit || 0)
+    // 先记一笔给个能跟「该交多少」对上的税（用刚才 9.5 收到的那 100 税点）
+    const baseDue = Number(before.due || 0)
+    const remitAmt = 60
+    r = await call('POST', '/tax-remit', { amount: remitAmt, kind: 'vat', date: TODAY, remark: '回归上缴', client_id: 'remit-' + TAG })
+    eq('记上缴状态', r.status, 200)
+    eq('记上缴回 ok', r.d && r.d.ok, true)
+    const after = (await call('GET', '/tax-summary?month=' + MONTH)).d || {}
+    eq('已上缴增量 = 60', r2(Number(after.remit || 0) - Number(before.remit || 0)), remitAmt)
+    eq('该交的净额没被上缴改掉', r2(Number(after.net || 0) - Number(before.net || 0)), 0)
+    eq('还差多少 = 该交 − 已缴', r2(Number(after.due || 0) - Number(before.due || 0)), -remitAmt)
+    // 关键断言：上缴不能减利润（不然老板会以为做生意亏了）
+    const kAfter = Number(((await call('GET', '/kpi?month=' + MONTH)).d || {}).profit || 0)
+    eq('上缴税金不动利润', r2(kAfter - kBefore), 0)
+    // 现金桥必须能对上：上缴单列一行，残差不能因为这笔变大
+    const cb = (await call('GET', '/cash-bridge?month=' + MONTH)).d || {}
+    const cbBase = (await call('GET', '/cash-bridge?month=' + MONTH)).d || {}
+    const trRow = ((cb.rows || []).filter((x) => x.k === 'tax_remit'))[0]
+    if (!trRow) no('现金桥里没有「上缴税金」这一行')
+    else ok('现金桥单列上缴税金（' + trRow.amount + '）')
+    // 流水里单独归到税金，不算经营支出
+    const fl = (await call('GET', '/flows?month=' + MONTH)).d || {}
+    eq('流水里上缴税金 ≥ 60', Number(fl.tax_remit_out || 0) >= remitAmt, true)
+    // 上缴列表能查到这一笔
+    const tl = (await call('GET', '/tax-remit?month=' + MONTH)).d || {}
+    eq('上缴列表 ok', tl.ok, true)
+    eq('上缴列表里有这一笔', ((tl.rows || []).filter((x) => x.remark === '回归上缴')).length, 1)
+    // 幂等：同一个 client_id 再来一次不能记第二笔
+    r = await call('POST', '/tax-remit', { amount: remitAmt, kind: 'vat', date: TODAY, remark: '回归上缴', client_id: 'remit-' + TAG })
+    eq('同 client_id 重发是 dup_ok', r.d && r.d.dup_ok, true)
+    const tl2 = (await call('GET', '/tax-remit?month=' + MONTH)).d || {}
+    eq('重发之后还是 1 笔', ((tl2.rows || []).filter((x) => x.remark === '回归上缴')).length, 1)
+    // 坏参数
+    r = await call('POST', '/tax-remit', { amount: -1, date: TODAY })
+    eq('负数金额被拒', r.status, 400)
+    r = await call('POST', '/tax-remit', { amount: 10, date: '2026-02-30' })
+    eq('不存在的日期被拒', r.status, 400)
+    eq('日期错带 code', r.d && r.d.code, 'bad_date')
+    // 撤回：删掉这条上缴，已缴要退回去，利润仍然不动
+    const row = ((tl.rows || []).filter((x) => x.remark === '回归上缴'))[0]
+    if (!row) no('找不到刚记的上缴，撤回测不了')
+    else {
+      r = await call('DELETE', '/ledger/' + row.id)
+      eq('撤回上缴状态', r.status, 200)
+      const after3 = (await call('GET', '/tax-summary?month=' + MONTH)).d || {}
+      eq('撤回后已缴退回去', r2(Number(after3.remit || 0) - Number(before.remit || 0)), 0)
+      const k3 = Number(((await call('GET', '/kpi?month=' + MONTH)).d || {}).profit || 0)
+      eq('撤回上缴也不动利润', r2(k3 - kBefore), 0)
+      eq('该交的净额还是没变', r2(Number(after3.net || 0) - Number(before.net || 0)), 0)
+    }
+    // 老账里记成「支出·税金」的，列表要标出来（不然老板以为以前没交过）
+    await call('POST', '/expenses', { amount: 33, category: '税金', remark: '老办法交税' + TAG, date: TODAY, confirm_dup: true, client_id: 'oldexp-' + TAG })
+    const tl3 = (await call('GET', '/tax-remit?month=' + MONTH)).d || {}
+    const oldRow = ((tl3.rows || []).filter((x) => x.old))[0]
+    if (!oldRow) no('老办法记的税金没在列表里标出来')
+    else ok('老办法记的税金标成 old（' + oldRow.amount + '）')
+    if (!(Number(tl3.old_count) >= 1)) no('old_count 没统计到')
+    else ok('old_count = ' + tl3.old_count)
+    if (!tl3.tip) no('有老账时应该给一句提示')
+    else ok('给了提示：' + String(tl3.tip).slice(0, 40))
+  }
+
   // ── 10. 删单连带删税金流水（否则流水里留孤儿）
   if (o) {
     r = await call('GET', '/flows')
