@@ -50,11 +50,11 @@ nav.tabs a.on{background:#e8f0fe;color:#1a56db;font-weight:600}
 select,input,button{font:inherit}
 select,input[type=text],input[type=date],input[type=number]{padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
 button{padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer}
-button.mini{padding:1px 7px;font-size:12px;line-height:1.5;border-radius:6px;color:#6b7280}
+button.mini{padding:6px 10px;font-size:12px;line-height:1.5;border-radius:6px;color:#6b7280;min-height:34px}
 button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
 button:hover{border-color:#c7ccd3}
 button.primary:hover{background:#1d4ed8}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px;overflow-x:auto;-webkit-overflow-scrolling:touch}
 .card h2{margin:0 0 10px;font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .card h2 .sub{font-weight:400;color:var(--dim);font-size:13px}
 .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
@@ -571,10 +571,14 @@ function load(){
   W.api('/close-precheck?month='+encodeURIComponent(m)).then(function(d){
     var h='';
     var ok=!!d.can_close;
-    h+='<div class="card" style="border-left:4px solid '+(ok?'#0f9d58':'#dc2626')+'">'+
-      '<div class="verdict"><b style="font-size:17px;color:'+(ok?'#0f9d58':'#dc2626')+'">'+
-      (ok?'✔ 可以结账':'✘ 还不能结')+'</b>'+
-      '<div class="note" style="font-size:14px;color:#1f2329;margin-top:6px">'+W.esc(d.text||'')+'</div></div></div>';
+    var locked=!!d.locked;
+    // 已结账的月份：说「已经结完了」，不再拿红字说「还不能结」（那时候这句话没意义）。
+    var head=locked?['✔ '+m+' 已经结账了','#0f9d58','#0f9d58']
+      :(ok?['✔ 可以结账','#0f9d58','#0f9d58']:['✘ 还不能结','#dc2626','#dc2626']);
+    h+='<div class="card" style="border-left:4px solid '+head[1]+'">'+
+      '<div class="verdict"><b style="font-size:17px;color:'+head[2]+'">'+head[0]+'</b>'+
+      '<div class="note" style="font-size:14px;color:#1f2329;margin-top:6px">'+
+      (locked?'这个月的账已经锁了：记单、改单、收付款都停了，数字定在这儿。要改的话按下面「解锁」走。':W.esc(d.text||''))+'</div></div></div>';
     var items=(d.items||[]);
     var order={bad:0,warn:1,ok:2};
     items=items.slice().sort(function(a,b){return (order[a.tone]||9)-(order[b.tone]||9)});
@@ -589,14 +593,14 @@ function load(){
     h+='</tbody></table></div>';
     var li=d.lock_info||{};
     if(li.blocked){
-      h+='<div class="card"><h2>结账之后会怎样</h2>'+
+      h+='<div class="card"><h2>'+(locked?'结了账，现在这些动不了':'结账之后会怎样')+'</h2>'+
         '<p style="margin:0 0 6px"><b>会锁住：</b>'+W.esc(li.blocked)+'</p>'+
         '<p style="margin:0 0 6px"><b>还能做：</b>'+W.esc(li.allowed||'')+'</p>'+
         (li.unlock?'<p class="note">'+W.esc(li.unlock)+'</p>':'')+'</div>';
     }
-    h+='<div class="rowbtns"><a href="/pc"><button type="button">去电脑填表结账</button></a></div>';
+    h+='<div class="rowbtns"><a href="/pc"><button type="button">'+(locked?'去解锁 / 重结':'去电脑填表结账')+'</button></a></div>';
     host.innerHTML=h;
-    document.getElementById('sum').textContent=m+'：'+(ok?'可以结账':'还有 '+(d.blockers||[]).length+' 项挡住');
+    document.getElementById('sum').textContent=m+'：'+(locked?'已结账':(ok?'可以结账':'还有 '+(d.blockers||[]).length+' 项挡住'));
   }).catch(function(e){
     host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
   });

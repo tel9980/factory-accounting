@@ -5336,7 +5336,10 @@ async function closePrecheck(db, mm) {
       : '该做的都做了，可以放心结账')
     : ('处理完这 ' + badItems.length + ' 项就能结账：\n' + badItems.map(lineOf).join('\n')
       + (warnItems.length ? '\n另外这几项顺手做（不拦结账）：\n' + warnItems.map(lineOf).join('\n') : ''))
-  return { month: mm, items, blockers, warns, can_close: blockers.length === 0, lock_info: LOCK_INFO, text }
+  // 第 39 轮：已结账的月份再打开这一页，原来还是红字「✘ 还不能结」，
+  // 下面却写着「结账之后会怎样」——时态和状态都是错的，也看不出这个月其实已经结完了。
+  const locked = await isMonthLocked(db, mm)
+  return { month: mm, items, blockers, warns, can_close: blockers.length === 0, locked, lock_info: LOCK_INFO, text }
 }
 
 app.get('/close-precheck', async (c) => {
@@ -9744,7 +9747,7 @@ ${FAVICON_LINK}
   <a href="/desk" style="margin-left:6px">📊 电脑看账台</a>
   <!-- 第 19 轮 C11：以前这页没有「退出」—— 公用电脑上记过口令就一直在，
        下一个人打开就能导全量数据。 -->
-  <button onclick="logoutPc()" style="margin-left:10px;padding:4px 10px;font-size:13px">退出（清掉这台电脑上的口令）</button></div>
+  <button onclick="logoutPc()" style="margin-left:10px;padding:7px 12px;font-size:13px;min-height:34px">退出（清掉这台电脑上的口令）</button></div>
 
 <div class="card">
   <h2>1. 口令</h2>
