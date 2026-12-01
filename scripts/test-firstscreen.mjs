@@ -34,6 +34,8 @@ let page = null
 const storage = { ak: 'test-key', book: 1 }
 const wx = {
   getStorageSync: (k) => (k in storage ? storage[k] : ''),
+  // 真机有 wx.nextTick（2.2.3+），桩也得有，否则「渲染后再做的事」在桩里直接抛错
+  nextTick: (fn) => setTimeout(fn, 0),
   setStorageSync: (k, v) => { storage[k] = v },
   request: () => {},
   showToast: () => {},
@@ -114,6 +116,9 @@ storage.tax_kind_ap = '含税'
 ctx._taxInit = false
 ctx.setData({ o_tax_kind: '', p_tax_kind: '' })
 ctx.onShow()
+// 第 53 轮：这三件事（大字号 / 含税口径 / 上次分类）只影响表单默认值，挪到 nextTick 里做了，
+// 所以这里要让出一个宏任务再看 data —— 挪走是故意的（onShow 195ms 里有一部分就是它们）。
+await new Promise((r) => setTimeout(r, 10))
 ok(ctx.data.o_tax_kind === '不含税', `上次选的应收口径没带出来：${ctx.data.o_tax_kind}`)
 ok(ctx.data.p_tax_kind === '含税', `上次选的应付口径没带出来：${ctx.data.p_tax_kind}`)
 ctx.pickOTax({ currentTarget: { dataset: { k: '含税' } } })

@@ -1124,7 +1124,9 @@ Page({
     const wantTax = this._taxInit ? null : (this._taxInit = true, { ar: wx.getStorageSync('tax_kind_ar'), ap: wx.getStorageSync('tax_kind_ap') })
     const wantCat = this._catInit ? null : (this._catInit = true, wx.getStorageSync('last_cat'))
     if (wantBig !== null || wantTax || wantCat !== null) {
-      wx.nextTick(() => {
+      // wx.nextTick 是 2.2.3 起才有的；老基础库（和测试桩）没有，兜底用 setTimeout
+      const soon = typeof wx.nextTick === 'function' ? wx.nextTick : (fn) => setTimeout(fn, 0)
+      soon(() => {
         if (wantBig !== null && wantBig !== !!this.data.big) this.setData({ big: wantBig })
         if (wantTax) {
           const d = {}
