@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.2'
+const WEB_VER = '30.8.4'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -227,11 +227,14 @@ const W_JS = `
       // 第 45 轮真机抓到的：这条「已经记住口令」的分支以前只调 mark() 就 return，
       // 从不调 onok —— 于是「输过一次口令以后，刷新任何 /web/* 页面都是空白」，
       // 只有第一次输口令那一次（走 go()）才正常。加载数据的入口全在 onok 里。
+      // 第 46 轮：以前是「等 /me 回来 → 再 onok → 页面才开始拉数据」，
+      // 弱网下一趟往返 400ms 全白等。身份只影响导航显隐和演示条，
+      // 不影响页面数据，所以两边同时发。
       fetch('/me',{headers:{'x-access-key':W.key()}}).then(function(r){
         if(!r.ok)return {};
         return r.json().catch(function(){return {}});
-      }).then(function(me){ mark(me); onok&&onok() })
-        .catch(function(){ onok&&onok() });
+      }).then(mark).catch(function(){});
+      onok&&onok();
       return;
     }
     host.style.display='block';
@@ -852,50 +855,70 @@ function matrixPage() {
 `
   const script = `
 function PAGE_INIT(){ load() }
+// 第 46 轮：251 家 × 12 格 = 3012 个单元格，手机上一口气铺完要两秒多。
+// 先画前 60 家（按金额排，最该看的都在前面），剩下的点一下再铺。
+var MX_ROWS=60, MX_ROWS2=[], MX_MONTHS=[], MX_MAX=1, MX_TOT=[], MX_GRAND=0, MX_LEFT=0;
 function load(){
-  var y=document.getElementById('by').value||String(new Date().getFullYear());
+  var y=document.getElementById('by').value||String(W.month()).slice(0,4);
   var t=document.getElementById('bt').value||'ar';
   var host=document.getElementById('app');
   host.innerHTML='<div class="empty">加载中…</div>';
   W.api('/party-month-matrix?year='+encodeURIComponent(y)+'&type='+t).then(function(d){
     document.getElementById('sum').textContent=d.summary||'';
-    var months=d.months||[],rows=d.rows||[];
+    var rows=d.rows||[];
     if(!rows.length){host.innerHTML='<div class="card"><div class="empty">这一年还没有单据。</div></div>';return}
+    MX_ROWS2=rows; MX_MONTHS=d.months||[];
     var max=0;
     rows.forEach(function(r){(r.cells||[]).forEach(function(c){if(c.amt>max)max=c.amt})});
-    if(!max)max=1;
-    var h='<div class="card"><h2>哪个月给谁做了多少 <span class="sub">颜色越深做得越多，空白的格子是这月没做</span></h2>';
-    h+='<div class="scroll"><table class="t heat" style="font-size:13px"><thead><tr><th style="position:sticky;left:0;background:#f8fafc;z-index:2">单位</th>';
-    months.forEach(function(m){h+='<th class="num" style="text-align:right;padding:5px 7px">'+m.slice(5)+'月</th>'});
-    h+='<th class="num">合计</th><th class="num">空</th></tr></thead><tbody>';
-    rows.forEach(function(r){
-      h+='<tr><td style="position:sticky;left:0;background:#fff;z-index:1;white-space:nowrap">'+W.esc(r.party||'')+'</td>';
-      (r.cells||[]).forEach(function(c,ci){
-        var a=c.amt>0?Math.min(0.92,0.10+0.82*Math.sqrt(c.amt/max)):0;
-        var bg=c.amt>0?'rgba(37,99,235,'+a.toFixed(3)+')':'transparent';
-        var col=a>0.55?'#fff':(c.amt>0?'#1f2329':'#c3c8cf');
-        h+='<td class="h'+(c.amt>0?'':' z')+'" style="background:'+bg+';color:'+col+'" title="'+W.esc(r.party+' '+(months[ci]||'')+' '+W.money(c.amt)+'（'+c.cnt+' 单）')+'">'+
-          (c.amt>0?W.wan(c.amt):'·')+'</td>';
-      });
-      h+='<td class="num"><b>'+W.money0(r.total)+'</b></td><td class="num note">'+(r.blank||0)+'</td></tr>';
-    });
-    var tot=(d.totals&&d.totals.months)||[];
-    h+='<tr><td style="position:sticky;left:0;background:#f8fafc"><b>合计</b></td>';
-    tot.forEach(function(x){h+='<td class="h" style="background:#f8fafc"><b>'+(x>0?W.wan(x):'·')+'</b></td>'});
-    h+='<td class="num"><b>'+W.money0((d.totals&&d.totals.grand)||0)+'</b></td><td></td></tr>';
-    h+='</tbody></table></div>';
-    if(d.more)h+='<p class="note">还有 '+d.more+' 家没显示（按金额排，只显示前面这些）。</p>';
-    h+='</div>';
-    host.innerHTML=h;
+    MX_MAX=max||1;
+    MX_TOT=(d.totals&&d.totals.months)||[];
+    MX_GRAND=(d.totals&&d.totals.grand)||0;
+    MX_LEFT=d.more||0;
+    drawHeat(MX_ROWS);
   }).catch(function(e){
     host.innerHTML='<div class="card"><div class="empty">'+(e.auth?'口令不对或已失效，刷新重输':'加载失败：'+W.esc(e.message))+'</div></div>';
   });
 }
+function drawHeat(n){
+  var rows=MX_ROWS2.slice(0, n), months=MX_MONTHS, max=MX_MAX;
+  var host=document.getElementById('app');
+  var h='<div class="card"><h2>哪个月给谁做了多少 <span class="sub">颜色越深做得越多，空白的格子是这月没做</span></h2>';
+  h+='<div class="scroll"><table class="t heat" style="font-size:13px"><thead><tr><th style="position:sticky;left:0;background:#f8fafc;z-index:2">单位</th>';
+  months.forEach(function(m){h+='<th class="num" style="text-align:right;padding:5px 7px">'+m.slice(5)+'月</th>'});
+  h+='<th class="num">合计</th><th class="num">空</th></tr></thead><tbody>';
+  rows.forEach(function(r){
+    h+='<tr><td style="position:sticky;left:0;background:#fff;z-index:1;white-space:nowrap">'+W.esc(r.party||'')+'</td>';
+    (r.cells||[]).forEach(function(c,ci){
+      var a=c.amt>0?Math.min(0.92,0.10+0.82*Math.sqrt(c.amt/max)):0;
+      var bg=c.amt>0?'rgba(37,99,235,'+a.toFixed(3)+')':'transparent';
+      var col=a>0.55?'#fff':(c.amt>0?'#1f2329':'#c3c8cf');
+      h+='<td class="h'+(c.amt>0?'':' z')+'" style="background:'+bg+';color:'+col+'" title="'+W.esc(r.party+' '+(months[ci]||'')+' '+W.money(c.amt)+'（'+c.cnt+' 单）')+'">'+
+        (c.amt>0?W.wan(c.amt):'·')+'</td>';
+    });
+    h+='<td class="num"><b>'+W.money0(r.total)+'</b></td><td class="num note">'+(r.blank||0)+'</td></tr>';
+  });
+  h+='<tr><td style="position:sticky;left:0;background:#f8fafc"><b>合计</b></td>';
+  MX_TOT.forEach(function(x){h+='<td class="h" style="background:#f8fafc"><b>'+(x>0?W.wan(x):'·')+'</b></td>'});
+  h+='<td class="num"><b>'+W.money0(MX_GRAND)+'</b></td><td></td></tr>';
+  h+='</tbody></table></div>';
+  var rest=MX_ROWS2.length-rows.length;
+  if(rest>0){
+    h+='<p class="note" style="margin-top:8px"><button type="button" id="mxMore">还有 '+rest+' 家没铺出来，点这里全部显示</button>　'+
+       '<span>按金额从多到少排，最该看的都在上面。</span></p>';
+  } else if(MX_LEFT>0){
+    h+='<p class="note">还有 '+MX_LEFT+' 家没显示（这家账套客户太多，只取金额前面的那些）。</p>';
+  }
+  h+='</div>';
+  host.innerHTML=h;
+  var btn=document.getElementById('mxMore');
+  if(btn) btn.onclick=function(){ drawHeat(MX_ROWS2.length) };
+}
 document.addEventListener('DOMContentLoaded',function(){
   var y=document.getElementById('by');
-  y.value=String(new Date().getFullYear());
-  y.onchange=load;document.getElementById('bt').onchange=load;
-  if(W.key())load();
+  if(y&&!y.value) y.value=String(W.month()).slice(0,4);
+  if(y) y.onchange=load;
+  var t=document.getElementById('bt');
+  if(t) t.onchange=load;
 });
 `
   return shell({ title: '客户×月', active: 'matrix', body, script, desc: '哪个月给谁做了多少，谁断了' })
