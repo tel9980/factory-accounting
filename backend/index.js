@@ -4344,9 +4344,13 @@ async function statementSheetData(db, party, type, from, to, preTitle) {
   // 第 19 轮 D17：批量打 20 家时抬头被重复查 20 次。传进来就复用。
   const t = preTitle || await getTitle(db)
   const prof = await db.prepare('SELECT * FROM party_profiles WHERE party=?').bind(party).first().catch(() => null)
+  // 第 48 轮：这里原本是 customer=? 精确匹配。可库里同一个客户常有好几种写法
+  //（尾随空格、全角空格、带「(新)」后缀），精确匹配只会拿到其中一种，对账单就少列一半单子。
+  // 全站汇总口径早就统一用 PKEY 归一化了（backend/index.js 的 partyKey），对账单漏了这一步。
+  const pKey = partyKey(party)
   const docs = type === 'ar'
-    ? await q('SELECT * FROM orders WHERE customer=? ORDER BY id', party)
-    : await q('SELECT * FROM payables WHERE supplier=? ORDER BY id', party)
+    ? await q(`SELECT * FROM orders WHERE ${PKEY('customer')}=? ORDER BY id`, pKey)
+    : await q(`SELECT * FROM payables WHERE ${PKEY('supplier')}=? ORDER BY id`, pKey)
   const ids = docs.map((d) => d.id)
   let pays = []
   for (const part of chunkIds(ids)) {
@@ -4357,6 +4361,11 @@ async function statementSheetData(db, party, type, from, to, preTitle) {
   const totalOf = (d) => num(type === 'ar' ? d.price : d.amount)
   const woOf = (d) => num(d.written_off)
   const paidIn = (d, a, b) => pays.filter((p) => p.ref_id === d.id && (p.created_at || '').slice(0, 10) >= a && (p.created_at || '').slice(0, 10) <= b).reduce((x, p) => x + num(p.amount), 0)
+  // 第 48 轮：从 Excel / 老系统导进来的账，orders.paid 有数但 ledger 里没有对应收款行。
+  // 这时只按 ledger 累加会把「已收」算成 0，期初应收虚高成整张单的金额（实测 794 万 vs 实际 370 万）。
+  // 有流水就信流水（能按日期切），没流水就退回单据上的累计已付。
+  const hasLed = (d) => pays.some((p) => p.ref_id === d.id)
+  const paidBefore = (d, upto) => (hasLed(d) ? paidIn(d, '0000-00-00', upto) : Math.max(0, num(d.paid) - paidIn(d, addDaysIso(from, 0), to)))
 
   let opening = 0
   let added = 0
@@ -4366,7 +4375,7 @@ async function statementSheetData(db, party, type, from, to, preTitle) {
   for (const d of docs) {
     const d0 = (d.created_at || '').slice(0, 10)
     if (d0 < from) {
-      opening += Math.max(0, totalOf(d) - woOf(d) - paidIn(d, '0000-00-00', addDaysIso(from, -1)))
+      opening += Math.max(0, totalOf(d) - woOf(d) - paidBefore(d, addDaysIso(from, -1)))
       continue
     }
     if (d0 > to) continue
@@ -4374,16 +4383,53 @@ async function statementSheetData(db, party, type, from, to, preTitle) {
     added += totalOf(d)
     got += rec
     woff += woOf(d)
-    rows.push({ id: d.id, date: d0, due: String(d.due_date || '').slice(0, 10), item: (type === 'ar' ? d.item_name : d.remark) || '', total: totalOf(d), rec, wo: woOf(d), left: Math.max(0, totalOf(d) - woOf(d) - rec - paidIn(d, '0000-00-00', addDaysIso(from, -1))) })
+    rows.push({ id: d.id, date: d0, due: String(d.due_date || '').slice(0, 10), item: (type === 'ar' ? d.item_name : d.remark) || '', total: totalOf(d), rec, wo: woOf(d), left: Math.max(0, totalOf(d) - woOf(d) - (hasLed(d) ? paidIn(d, '0000-00-00', to) : num(d.paid))) })
   }
-  const closing = opening + added - got - woff
+  // 第 48 轮：期末应收直接按「这个客户现在到底欠多少」算（= 每张单 price-已付-核销 的正数部分），
+  // 而不是 opening + added - got - woff 顺推。顺推只能覆盖 created_at 落在账期内的单，
+  // 账期之外的单（账期后新建的、账期前挂着没进的）会被整段漏掉 —— 实测恒达 324 单里 104 单
+  // 在账期后，期末少算 168 万，与「客户×月」上的未收、客户卡上的欠款对不上。
+  const openNow = round2(docs.reduce((x, d) => x + Math.max(0, totalOf(d) - woOf(d) - num(d.paid)), 0))
+  const closing = openNow
+  const openingB = round2(closing - added + got + woff)
   const money = fmtMoney // 第 18 轮 C2：统一用全局 fmtMoney（千分位）
   const esc = escHtml // 第 18 轮 C2：统一用全局 escHtml
   // 第 19 轮 B1：客户最常问的三件事 ——「我还欠多少」（有）、「这几张单什么时候结」（以前没有）、
   // 「第几号单算错了」（以前没有，只有行号）。现在加「单号」和「应结日」两列：
   // 单号手机上必须留着（客户指着它说「这张不对」），应结日手机藏起来省地方。
   // 金额列一列都不许藏（藏了等于藏账）。
-  const body = rows.map((r) => `<tr><td>#${esc(String(r.id))}</td><td>${esc(r.date)}</td><td class="m-hide">${esc(r.due || '—')}</td><td>${esc(r.item || '—')}</td><td class="n">${money(r.total)}</td><td class="n">${money(r.rec)}</td><td class="n m-hide">${money(r.wo)}</td><td class="n b">${money(r.left)}</td></tr>`).join('')
+  // 第 48 轮（打印真机发现）：账期是「本月 1 号到今天」时，11 月就结了账的客户在 12 月打开，
+  // 明细表是「本期没有发生」，底下却写着「期末应收 7,946,222.61」—— 客户第一反应是
+  //「我欠你七百多万，怎么一笔都不列，这单我不敢签」。本期没发生但还有欠款时，把欠的那些单补上。
+  let histRows = [], histT = 0, histN = 0, histAll = 0, histMore = false
+  if (!rows.length && closing > 0.005) {
+    const hTbl = type === 'ar' ? 'orders' : 'payables'
+    const hCol = type === 'ar' ? 'customer' : 'supplier'
+    const hAmt = type === 'ar' ? 'price' : 'amount'
+    const hItem = type === 'ar' ? "COALESCE(item_name,'')" : "COALESCE(category,'')"
+    try {
+      histRows = await q(
+        `SELECT id, substr(created_at,1,10) AS d, substr(COALESCE(NULLIF(due_date,''),''),1,10) AS due, ${hItem} AS item,
+                ${hAmt} AS amount, COALESCE(paid,0) AS paid, COALESCE(written_off,0) AS wo
+         FROM ${hTbl} WHERE ${PKEY(hCol)}=? AND ${hAmt} - COALESCE(paid,0) - COALESCE(written_off,0) > 0.005
+         ORDER BY COALESCE(NULLIF(due_date,''),created_at) ASC LIMIT 31`,
+        partyKey(party))
+      if (histRows.length > 30) { histRows = histRows.slice(0, 30); histMore = true }
+      histT = round2(histRows.reduce((x, r) => x + (num(r.amount) - num(r.paid) - num(r.wo)), 0))
+      const cntRow = await q(`SELECT COUNT(*) AS n, ${SUM_MONEY(hAmt + ' - COALESCE(paid,0) - COALESCE(written_off,0)')} AS t
+         FROM ${hTbl} WHERE ${PKEY(hCol)}=? AND ${hAmt} - COALESCE(paid,0) - COALESCE(written_off,0) > 0.005`, partyKey(party)).catch(() => [])
+      histN = (cntRow[0] && num(cntRow[0].n)) || histRows.length
+      histAll = round2((cntRow[0] && num(cntRow[0].t)) || histT)
+    } catch (e) { histRows = []; histT = 0 }
+  }
+  const histBody = histRows.map((r) => `<tr><td>#${esc(String(r.id))}</td><td style="white-space:nowrap">${esc(r.d)}</td><td class="m-hide" style="white-space:nowrap">${esc(r.due || '—')}</td><td>${esc(r.item || '—')}</td><td class="n">${money(num(r.amount))}</td><td class="n">${money(num(r.paid))}</td><td class="n m-hide">${money(num(r.wo))}</td><td class="n b">${money(num(r.amount) - num(r.paid) - num(r.wo))}</td></tr>`).join('')
+  const histBlock = histBody ? `<h2 style="font-size:14px;margin:16px 0 6px">还欠的这些单（${histN} 笔，合计 ${money(histAll)}）</h2>
+<div style="font-size:12px;color:#666;margin-bottom:6px">本期没有新的发生，下面是到目前为止还没结清的${type === 'ar' ? '应收' : '应付'}，按应结日从早到晚排。</div>
+<table>
+<thead><tr><th class="w70">单号</th><th class="w92">日期</th><th class="w70 m-hide">应结日</th><th>项目/备注</th><th class="w88">金额</th><th class="w88">已${type === 'ar' ? '收' : '付'}</th><th class="w70 m-hide">核销</th><th class="w88">未结</th></tr></thead>
+<tbody>${histBody}</tbody>
+</table>${histMore ? `<div style="font-size:12px;color:#666;margin-top:6px">上面只列了最早的 30 笔，还有 ${histN - 30} 笔合计 ${money(round2(histAll - histT))}。要看全部，让老板在电脑上打开「客户×月」按这家筛一下。</div>` : ''}` : ''
+  const body = rows.map((r) => `<tr><td>#${esc(String(r.id))}</td><td style="white-space:nowrap">${esc(r.date)}</td><td class="m-hide" style="white-space:nowrap">${esc(r.due || '—')}</td><td>${esc(r.item || '—')}</td><td class="n">${money(r.total)}</td><td class="n">${money(r.rec)}</td><td class="n m-hide">${money(r.wo)}</td><td class="n b">${money(r.left)}</td></tr>`).join('')
   const label = type === 'ar' ? '应收账款对账单' : '应付账款对账单'
   const who = type === 'ar' ? '客户' : '供应商'
   const pageBody = `
@@ -4397,12 +4443,13 @@ ${prof && (prof.phone || prof.addr || prof.note) ? `<div class="meta2">${prof.ph
 <tbody>${body || '<tr><td colspan="8" style="text-align:center;color:#888">本期没有发生</td></tr>'}</tbody>
 </table>
 <div class="sum"><table>
-<tr><td>期初${type === 'ar' ? '应收' : '应付'}</td><td class="n">${money(opening)}</td></tr>
+<tr><td>期初${type === 'ar' ? '应收' : '应付'}</td><td class="n">${money(openingB)}</td></tr>
 <tr><td>本期新增</td><td class="n">${money(added)}</td></tr>
 <tr><td>本期${type === 'ar' ? '已收' : '已付'}</td><td class="n">${got > 0.005 ? '-' + money(got) : money(0)}</td></tr>
 <tr><td>本期核销/豁免</td><td class="n">${woff > 0.005 ? '-' + money(woff) : money(0)}</td></tr>
 <tr><td><b>期末${type === 'ar' ? '应收' : '应付'}</b></td><td class="n big">${money(closing)}</td></tr>
 </table></div>
+${histBlock}
 ${t.note ? '<div style="font-size:12.5px;color:#555;margin-top:10px">备注：' + esc(t.note) + '</div>' : ''}
 ${t.bank ? '<div style="font-size:12.5px;color:#333;margin-top:6px">收款信息：' + esc(maskBankTail(t.bank)) + '</div>' : ''}
 `

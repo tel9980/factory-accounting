@@ -228,6 +228,25 @@ console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不�
   const tamperedA = ua.replace(/from=\d{4}-\d{2}-\d{2}/, 'from=2000-01-01')
   const pa2 = await page(tamperedA)
   isTrue('all=1 改账期 → 失效页', /name="fa-error"/.test(pa2.text))
+
+  // 第 48 轮（真 bug）：期初应收曾经虚高、期末又会漏掉账期之外的单。
+  // ① 从 Excel / 老系统导进来的账，paid 有数但 ledger 里没有对应收款行，只按 ledger 累加
+  //    会把「已收」算成 0，期初变成整张单的金额（实测 794 万 vs 实际 370 万）。
+  // ② 期末原来按 opening+added-got-woff 顺推，只覆盖 created_at 落在账期内的单，
+  //    账期之外的一律漏（实测一个客户 324 单里 104 单在账期后，期末少算 168 万）。
+  // 现在期末直接取「这个客户现在到底欠多少」，必须与客户卡上的欠款一致。
+  const mSum = (x) => { const v = Number(String(x || '').replace(/[^\d.-]/g, '')); return isNaN(v) ? 0 : v }
+  const pick = (re) => { const m = pa.text.match(re); return m ? m[1] : '' }
+  const vOpen = mSum(pick(/期初应收<\/td><td class="n">([^<]+)/))
+  const vAdd = mSum(pick(/本期新增<\/td><td class="n">([^<]+)/))
+  const vGot = mSum(pick(/本期已收<\/td><td class="n">([^<]+)/))
+  const vWo = mSum(pick(/本期核销\/豁免<\/td><td class="n">([^<]+)/))
+  const vClose = mSum(pick(/期末应收<\/b><\/td><td class="n big">([^<]+)/))
+  isTrue('对账单五个数加减对得上（期初+新增+已收+核销=期末）', Math.abs(vOpen + vAdd + vGot + vWo - vClose) < 0.02)
+  const pc1 = await call('GET', '/party-capital?months=12')
+  const rowCap = ((pc1.d && pc1.d.rows) || []).find((r) => String(r.party || '').replace(/[\s\u3000\u00a0]+/g, '') === CUST.replace(/[\s\u3000\u00a0]+/g, ''))
+  isTrue('对账单期末应收 = 客户卡上的欠款（两个页面一个数）', !!rowCap && Math.abs(vClose - Number(rowCap.unpaid)) < 0.02)
+  isTrue('期初应收不是「整张单金额」（历史已收要扣掉）', vOpen <= vClose + 0.02 || Math.abs(vOpen - vClose) < 0.02)
 }
 
 // ── 6. 客户进度页：汇总按全部单据算，不按列表 40 单算 ──
