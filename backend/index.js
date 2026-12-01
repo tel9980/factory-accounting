@@ -12570,7 +12570,8 @@ app.get('/party-month-matrix', async (c) => {
       const cell = o.cells[m] || { amt: 0, cnt: 0 }
       if (!(cell.amt > 0)) blank++
       monthTot[i] += cell.amt
-      return { m: m, amt: round2(cell.amt), cnt: cell.cnt, blank: !(cell.amt > 0) }
+      // 第 45 轮：m 每行都一样、blank 可由 amt 推出 —— 都去掉，2 万单库 176KB → 约 85KB
+      return { amt: round2(cell.amt), cnt: cell.cnt }
     })
     return { party: o.p, cells: cells, total: round2(o.total), cnt: o.cnt, blank: blank }
   })

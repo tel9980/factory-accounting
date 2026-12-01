@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.0'
+const WEB_VER = '30.8.2'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -224,10 +224,14 @@ const W_JS = `
     }
     if(W.key()){
       host.style.display='none';
+      // 第 45 轮真机抓到的：这条「已经记住口令」的分支以前只调 mark() 就 return，
+      // 从不调 onok —— 于是「输过一次口令以后，刷新任何 /web/* 页面都是空白」，
+      // 只有第一次输口令那一次（走 go()）才正常。加载数据的入口全在 onok 里。
       fetch('/me',{headers:{'x-access-key':W.key()}}).then(function(r){
         if(!r.ok)return {};
         return r.json().catch(function(){return {}});
-      }).then(mark).catch(function(){});
+      }).then(function(me){ mark(me); onok&&onok() })
+        .catch(function(){ onok&&onok() });
       return;
     }
     host.style.display='block';
@@ -866,11 +870,11 @@ function load(){
     h+='<th class="num">合计</th><th class="num">空</th></tr></thead><tbody>';
     rows.forEach(function(r){
       h+='<tr><td style="position:sticky;left:0;background:#fff;z-index:1;white-space:nowrap">'+W.esc(r.party||'')+'</td>';
-      (r.cells||[]).forEach(function(c){
+      (r.cells||[]).forEach(function(c,ci){
         var a=c.amt>0?Math.min(0.92,0.10+0.82*Math.sqrt(c.amt/max)):0;
         var bg=c.amt>0?'rgba(37,99,235,'+a.toFixed(3)+')':'transparent';
         var col=a>0.55?'#fff':(c.amt>0?'#1f2329':'#c3c8cf');
-        h+='<td class="h'+(c.amt>0?'':' z')+'" style="background:'+bg+';color:'+col+'" title="'+W.esc(r.party+' '+c.m+' '+W.money(c.amt)+'（'+c.cnt+' 单）')+'">'+
+        h+='<td class="h'+(c.amt>0?'':' z')+'" style="background:'+bg+';color:'+col+'" title="'+W.esc(r.party+' '+(months[ci]||'')+' '+W.money(c.amt)+'（'+c.cnt+' 单）')+'">'+
           (c.amt>0?W.wan(c.amt):'·')+'</td>';
       });
       h+='<td class="num"><b>'+W.money0(r.total)+'</b></td><td class="num note">'+(r.blank||0)+'</td></tr>';

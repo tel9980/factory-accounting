@@ -126,7 +126,13 @@ const rowB = (mx.d.rows || []).find((r) => r.party === B)
 yes('矩阵里有甲', !!rowA)
 eq('甲全年合计 15300', rowA && rowA.total, 15300)
 eq('甲空 9 格（12 - 3）', rowA && rowA.blank, 9)
-const cellOf = (row, ym) => (row.cells || []).find((c) => c.m === ym)
+// 第 45 轮：接口把冗余的 m 去掉了（每行 12 个格子就是 12 个月，按位置对应），
+// 这里改成「先找这个月在全年的位置，再按位置取格子」。
+const MXMONTHS = mx.d.months || []
+const cellOf = (row, ym) => {
+  const i = MXMONTHS.indexOf(ym)
+  return i >= 0 ? (row.cells || [])[i] : undefined
+}
 eq('甲 ' + P2 + ' 金额', cellOf(rowA, P2).amt, 5200)
 eq('甲 ' + MONTH + ' 金额', cellOf(rowA, MONTH).amt, 5000)
 eq('乙空 10 格', rowB && rowB.blank, 10)
@@ -136,7 +142,7 @@ const sumMonths = (mx.d.totals.months || []).reduce((a, x) => a + x, 0)
 yes('每月合计之和 = 总计', Math.abs(sumMonths - mx.d.totals.grand) < 0.01)
 eq('家数回显', mx.d.totals.parties, (mx.d.rows || []).length)
 yes('按金额从大到小排', (mx.d.rows || []).length < 2 || mx.d.rows[0].total >= mx.d.rows[1].total)
-yes('单元格带「空」标记', (rowA.cells || []).filter((c) => c.blank).length === 9)
+yes('空着的月份能被认出来（amt 为 0）', (rowA.cells || []).filter((c) => !(c.amt > 0)).length === 9)
 yes('summary 带年份与家数', new RegExp(YEAR).test(mx.d.summary || '') && /家客户/.test(mx.d.summary || ''), mx.d.summary)
 
 console.log('\n=== ③ 空月份不炸 ===')
