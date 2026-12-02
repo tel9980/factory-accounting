@@ -33,11 +33,29 @@ function harnessFromScratch() {
 }
 
 const KEY = '8888'
-const PORT = 8944
+// 端口不能写死。
+// 以前写死 8944：上一轮刚被杀掉的子服务还没完全松开这个端口，下一轮就起不来，
+// 于是出现「单跑一百次全绿，塞进 run-all 就红」（第 57 轮连红两次，一次是
+// 「other side closed」、一次是「等了 90s 还没起来」，都是这一个原因）。
+// 现在每次先问系统要一个空闲端口，用完就还。
+const PORT = await freePort()
 const DIR = path.join(os.tmpdir(), 'fa-book4-' + Date.now().toString(36))
 const { ok, no, yes, finish } = H
 
 const sleep = (ms) => new Promise((s) => setTimeout(s, ms))
+
+// 向系统要一个当前空闲的端口：绑到 0，读回系统分配的那个，然后立刻释放。
+async function freePort() {
+  const net = await import('node:net')
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer()
+    srv.once('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port
+      srv.close(() => resolve(p))
+    })
+  })
+}
 
 async function waitUp(base) {
   for (let i = 0; i < 90; i++) {
@@ -57,13 +75,42 @@ async function api(base, method, p, body, book) {
 }
 
 let child = null
+// 子服务的输出必须留下来。
+// 以前是 stdio:'ignore' —— 子服务一旦崩掉，测试只看到一句
+// 「TypeError: fetch failed … other side closed」，完全不知道为什么，
+// 只能反复重跑碰运气（第 57 轮真撞到过一次，查了半小时才发现是子进程死了）。
+let childLog = ''
 const run = async () => {
   fs.mkdirSync(DIR, { recursive: true })
   child = spawn('node', ['server/main.mjs', '--port', String(PORT), '--data', DIR, '--no-open', '--no-cron'], {
-    cwd: process.cwd(), stdio: 'ignore',
+    cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
   })
+  const keep = (b) => { childLog = (childLog + String(b)).slice(-8000) }
+  child.stdout.on('data', keep)
+  child.stderr.on('data', keep)
+  child.on('exit', (code, sig) => { if (code !== 0 && code !== null) keep(`\n[子服务退出] code=${code} signal=${sig}\n`) })
   const base = `http://127.0.0.1:${PORT}`
-  yes('本机版服务能起来（9 本建库）', await waitUp(base), '等了 90s 还没起来')
+  const up = await waitUp(base)
+  yes('本机版服务能起来（9 本建库）', up, '等了 90s 还没起来')
+  if (!up) {
+    // 起不来一定要把子服务的输出打出来：常见就三种 —— 端口被占、建库报错、被信号杀掉。
+    // 不打印的话只知道「没起来」，等于什么都没查到。
+    console.log('\n── 子服务输出（起不来就是这里的原因）──')
+    const tail = childLog.trim()
+    if (tail) {
+      console.log(tail.split('\n').slice(-25).join('\n'))
+    } else {
+      console.log('(子服务一个字都没输出)')
+      console.log('  ↑ 一个字都没有，基本不是代码问题：多半是进程/线程配额满了（EAGAIN），')
+      console.log('    node 连报错都打不出来。查一下：')
+      console.log('    cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max')
+      console.log('    有泄漏的 node server/main.mjs 就杀掉，再跑一次。')
+    }
+    console.log('── 完 ──\n')
+    cleanup()
+    finish('第 4 本账演练')
+    return
+  }
 
   // 0) 还没设口令的时候，演示账套必须能进 —— 微信审核不许「必须先设口令才能看到任何东西」。
   // 这一条以前是坏的：中间件的 no_key 守卫把演示口令一起挡在外面，审核员头一次打开
@@ -111,4 +158,12 @@ function cleanup() {
   try { fs.rmSync(DIR, { recursive: true, force: true }) } catch (e) {}
 }
 
-run().catch((e) => { console.error(e); cleanup(); process.exit(1) })
+run().catch((e) => {
+  console.error(e)
+  if (childLog.trim()) {
+    console.error('\n── 子服务最后的输出（崩了就是在这里）──')
+    console.error(childLog.trim().split('\n').slice(-25).join('\n'))
+  }
+  cleanup()
+  process.exit(1)
+})

@@ -19,6 +19,19 @@ import { LocalD1, ensureSchema } from './d1.mjs'
 import { BOOKS, bookBindingOf, bookFileOf } from './books.mjs'
 import worker from '../backend/index.js'
 
+// ── 兜底：一个请求里冒出来的异常，不许把整个服务带走 ──
+// 以前没有这两行。Node 24 里未处理的 Promise 拒绝默认**直接退出进程**，
+// 症状是「刚才还好好用着，突然整站打不开」，而用户/老板看不到任何报错 ——
+// 本机版是双击启动的一个窗口，窗口一关数据就再也打不开了。
+// 第 57 轮 test-book4 撞到过：子服务在处理 /auth/setup 时连接被关，测试只看到
+// 「other side closed」，完全查不出原因。宁可留下一个记了日志的活服务，也不要静默退出。
+process.on('uncaughtException', (e) => {
+  console.error('\n[未捕获异常] 服务继续跑：' + String((e && (e.stack || e.message)) || e) + '\n')
+})
+process.on('unhandledRejection', (e) => {
+  console.error('\n[未处理的 Promise 拒绝] 服务继续跑：' + String((e && (e.stack || e.message)) || e) + '\n')
+})
+
 // 版本号：打 exe / 镜像时由构建脚本用 esbuild --define 写死（__FA_VERSION__），
 // 直跑或容器里也可以用环境变量覆盖。
 const APP_VERSION = process.env.FACTORY_VERSION || (typeof __FA_VERSION__ !== 'undefined' ? __FA_VERSION__ : 'local')

@@ -135,6 +135,12 @@ const TZ_MS = 8 * 3600 * 1000
 const now = () => new Date(Date.now() + TZ_MS).toISOString()
 const todayIso = () => now().slice(0, 10)
 const month = () => now().slice(0, 7)
+// 月份只认 2026-01 … 2026-12 这 12 个。
+// 第 57 轮全接口扫出来的：以前全仓都用 RE_YM 校验「格式」，于是 '2026-13' 能过，
+// 再交给 monthAdd 就是 new Date('2026-13-01') → Invalid Date → RangeError: Invalid time value，
+// /month-brief、/dunning-report、/expense-compare 三个报表直接 500（用户只看到「服务器出了点问题」）。
+// 现在统一用这个常量：13 月/00 月一律当「没填」，各接口按原逻辑退回本月或回 400。
+const RE_YM = /^\d{4}-(0[1-9]|1[0-2])$/
 // 数字归一：非数字/Infinity/1e309 归 d；超过 1e12 的「天文数字」也当脏数据归 d，
 // 防止批量导入把 1e300 这种数写进金额字段（SQLite REAL 能存，但界面和合计全乱）。
 // 金额解析：老板手输的是「1,200」「1 200 元」「￥1200」，以前 Number('1,200') 给的是 NaN → 0，
@@ -1663,7 +1669,7 @@ app.get('/account-recon', async (c) => {
   let date = String(c.req.query('date') || today).slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = today
   let month = String(c.req.query('month') || curM).slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(month)) month = curM
+  if (!RE_YM.test(month)) month = curM
   const from = mode === 'day' ? date : month + '-01'
   const to = mode === 'day' ? date : month + '-31'
   const label = mode === 'day' ? date : month
@@ -2549,7 +2555,7 @@ async function matTable(db) {
 app.get('/materials', async (c) => {
   const db = c.env.DB
   await matTable(db)
-  const m = /^\d{4}-\d{2}$/.test(String(c.req.query('month') || '')) ? String(c.req.query('month')).slice(0, 7) : now().slice(0, 7)
+  const m = RE_YM.test(String(c.req.query('month') || '')) ? String(c.req.query('month')).slice(0, 7) : now().slice(0, 7)
   const kinds = await db.prepare('SELECT id, name, unit, min_qty, note, active FROM materials ORDER BY name LIMIT 300').all().catch(() => ({ results: [] }))
   const agg = await db.prepare(`SELECT material,
       SUM(CASE WHEN kind='in' THEN qty ELSE 0 END) AS in_qty,
@@ -2637,7 +2643,7 @@ app.get('/material-moves', async (c) => {
   const conds = []
   const b = []
   if (mat) { conds.push('material=?'); b.push(mat) }
-  if (/^\d{4}-\d{2}$/.test(m)) { conds.push('month=?'); b.push(m) }
+  if (RE_YM.test(m)) { conds.push('month=?'); b.push(m) }
   const q = await db.prepare(`SELECT * FROM material_moves ${conds.length ? 'WHERE ' + conds.join(' AND ') : ''} ORDER BY date DESC, id DESC LIMIT 300`).bind(...b).all()
   const rows = ((q && q.results) || []).map((r) => ({
     id: r.id, material: r.material, kind: r.kind, kind_text: r.kind === 'out' ? '领用' : '进货',
@@ -2835,7 +2841,7 @@ app.get('/outsource-book', async (c) => {
   const status = String(c.req.query('status') || '')
   const conds = []
   const b = []
-  if (/^\d{4}-\d{2}$/.test(month)) { conds.push('substr(COALESCE(sent_date,created_at),1,7) = ?'); b.push(month) }
+  if (RE_YM.test(month)) { conds.push('substr(COALESCE(sent_date,created_at),1,7) = ?'); b.push(month) }
   if (status && OS_STATUS[status]) { conds.push('status = ?'); b.push(status) }
   const where = conds.length ? 'WHERE ' + conds.join(' AND ') : ''
   const q = await db.prepare(`SELECT o.*, (SELECT c.customer FROM orders c WHERE c.id=o.order_id) AS customer
@@ -3455,7 +3461,7 @@ app.post('/payroll/pay', async (c) => {
   // 第 16 轮 B9：月份必填。以前缺省用「今天」—— 前端没选月份时就默默把工资记进本月，
   // 跟屏幕上那张工资表的月份不是一个，两边都对不上还查不出原因。
   const mmRaw = String(body.month || '').trim()
-  if (!/^\d{4}-\d{2}$/.test(mmRaw)) return c.json({ error: '发哪个月的工资？要写成 YYYY-MM（比如 2026-11）', code: 'bad_month' }, 400)
+  if (!RE_YM.test(mmRaw)) return c.json({ error: '发哪个月的工资？要写成 YYYY-MM（比如 2026-11）', code: 'bad_month' }, 400)
   const mm = mmRaw
   if (await isMonthLocked(db, mm)) return c.json({ error: `${mm} 已结账锁定，先解锁再发工资` }, 403)
   const workers = Array.isArray(body.workers) && body.workers.length ? body.workers.map(String) : (body.worker ? [String(body.worker)] : [])
@@ -3807,7 +3813,7 @@ app.get('/statement-batch', async (c) => {
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const db = c.env.DB
   const type = String(c.req.query('type') || 'ar') === 'ap' ? 'ap' : 'ar'
-  const month = /^\d{4}-\d{2}$/.test(String(c.req.query('month') || '')) ? String(c.req.query('month')) : now().slice(0, 7)
+  const month = RE_YM.test(String(c.req.query('month') || '')) ? String(c.req.query('month')) : now().slice(0, 7)
   const saved = await getKey(mainDb)
   const base = new URL(c.req.url).origin
   const isAr = type === 'ar'
@@ -4648,7 +4654,11 @@ const monthAdd = (iso, k) => {
   // 月份写错（比如 '2026-1a'）时 new Date(NaN) 会让后面所有计算变成 NaN。
   // 认不出来就用今天所在的月份当基准，宁可算错一个月也不要整页 500。
   const s = String(iso || '')
-  if (!/^\d{4}-\d{2}/.test(s)) {
+  // 这里必须再挡一次：RE_YM 只在「校验入口」生效，monthAdd 会被算出来的中间值调用，
+  // 而 new Date('2026-13-01') 不报错、只给 Invalid Date，直到 toISOString() 才抛 RangeError。
+  const mg = s.match(/^(\d{4})-(\d{2})/)
+  const okM = mg && num(mg[1]) >= 1900 && num(mg[1]) <= 2999 && num(mg[2]) >= 1 && num(mg[2]) <= 12
+  if (!okM) {
     const d0 = new Date(Date.now() + TZ_MS)
     const base = `${d0.getUTCFullYear()}-${String(d0.getUTCMonth() + 1).padStart(2, '0')}`
     const dd = new Date(base + '-01T00:00:00Z')
@@ -5485,7 +5495,7 @@ async function closePrecheck(db, mm) {
 
 app.get('/close-precheck', async (c) => {
   const mm = String(c.req.query('month') || now().slice(0, 7)).slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(mm)) return c.json({ error: '月份格式：YYYY-MM' }, 400)
+  if (!RE_YM.test(mm)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   return c.json({ ok: true, ...(await closePrecheck(c.env.DB, mm)) })
 })
 
@@ -5493,7 +5503,7 @@ app.get('/close-precheck', async (c) => {
 app.get('/month-end', async (c) => {
   const db = c.env.DB
   const m = String(c.req.query('month') || now().slice(0, 7)).slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(m)) return c.json({ error: '月份格式：YYYY-MM' }, 400)
+  if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const J = (sql, ...b) => db.prepare(sql).bind(...b).first()
   const [pre, pl, accs, cnt, reconRow, lockRow, sumRow, bkRow, stR, stA] = await Promise.all([
     closePrecheck(db, m),
@@ -5564,7 +5574,7 @@ app.post('/month-close', async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const m = body.month
   const mm = String(m || '').trim()
-  if (!/^\d{4}-\d{2}$/.test(mm)) return c.json({ error: '月份格式：YYYY-MM，如 2026-11' }, 400)
+  if (!RE_YM.test(mm)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const confirmed = !!body.confirm
   // 幂等：已经在 month_lock 里就别再归档一遍（并发点两次/刷新重提交只会结一次）
   if (await isMonthLocked(db, mm)) return c.json({ ok: true, already_closed: true, month: mm,
@@ -5610,7 +5620,7 @@ app.get('/month-archive', async (c) => {
   const mm = String(c.req.query('month') || month()).slice(0, 7)
   // 月份格式必须是 YYYY-MM：以前传 month=2026-1a 会一路走到 Date.UTC(NaN)，
   // 抛 RangeError → 整个接口 500（用户看到「服务器出错了」，其实只是日期打错一个字符）。
-  if (!/^\d{4}-\d{2}$/.test(mm)) return c.json({ error: '月份格式应为 YYYY-MM' }, 400)
+  if (!RE_YM.test(mm)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const r = await db.prepare('SELECT * FROM month_archive WHERE month=?').bind(mm).first()
   const snap = await snapOf(db, mm)
   return c.json({ archived: !!r, month: mm, snapshot: snap, created_at: r ? r.created_at : '' })
@@ -5701,7 +5711,7 @@ app.get('/report-print', async (c) => {
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(mainDb)
   const mm = String(c.req.query('month') || month()).slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(mm)) return c.html(errorPage({ title: '月份写错了', why: '链接里的月份不是「2026-11」这种格式', how: '回小程序里重新点一次「打印报表」，会生成正确的链接。' }))
+  if (!RE_YM.test(mm)) return c.html(errorPage({ title: '月份写错了', why: '链接里的月份不是「2026-11」这种格式', how: '回小程序里重新点一次「打印报表」，会生成正确的链接。' }))
   const want = String(c.req.query('t') || '')
   const expR = numTs(c.req.query('x'))
   const good = saved ? await sigBook(mainDb, c.env.BOOK, 'report:' + mm, 'rp', expR) : ''
@@ -7399,7 +7409,7 @@ async function bossAlerts(db, month, pl, plPre) {
 app.get('/boss-board', async (c) => {
   const db = c.env.DB
   const want = String(c.req.query('month') || '').trim()
-  const month = /^\d{4}-\d{2}$/.test(want) ? want : now().slice(0, 7)
+  const month = RE_YM.test(want) ? want : now().slice(0, 7)
   try {
     const months = bmList12(month)
     const [pl, plPre, accs, ar, ap, tgt, incRows, cashRows] = await Promise.all([
@@ -7546,7 +7556,7 @@ app.get('/boss-board', async (c) => {
 app.get('/boss-alerts', async (c) => {
   const db = c.env.DB
   const want = String(c.req.query('month') || '').trim()
-  const month = /^\d{4}-\d{2}$/.test(want) ? want : now().slice(0, 7)
+  const month = RE_YM.test(want) ? want : now().slice(0, 7)
   try {
     const [pl, plPre] = await Promise.all([
       plOf(db, month, { includeWriteoff: true, includeAccrual: true }),
@@ -7639,7 +7649,7 @@ async function runBossMonthly(db, mm, force) {
 app.post('/boss-monthly', async (c) => {
   if ((c.get('role') || '') !== 'owner') return c.json({ ok: false, code: 'owner_only', error: '只有老板自己能让月报马上发' }, 403)
   const b = await c.req.json().catch(() => ({}))
-  const m = /^\d{4}-\d{2}$/.test(String(b.month || '')) ? String(b.month) : bmPrev(now().slice(0, 7))
+  const m = RE_YM.test(String(b.month || '')) ? String(b.month) : bmPrev(now().slice(0, 7))
   const r = await runBossMonthly(c.env.DB, m, true)
   return c.json({ ok: true, month: m, sent: r.pushed, reason: r.reason, note: r.pushed ? '已推给所有授权接收提醒的人' : '没推出去：' + r.reason + '（多半是微信提醒还没配好，或没人授权接收）' })
 })
@@ -11338,7 +11348,7 @@ app.get('/help', (c) => {
 app.get('/merge-summary', async (c) => {
   const all = c.env.ENV_ALL || c.env
   const qm = String(c.req.query('month') || '')
-  const mm = /^\d{4}-\d{2}$/.test(qm) ? qm : now().slice(0, 7)
+  const mm = RE_YM.test(qm) ? qm : now().slice(0, 7)
   // 最多 9 本账：用统一的 bookDbs() 枚举绑定，别再写死 DB/DB2/DB3，
   // 否则加了 DB4 之后这个接口还只认三本（/books-check 的 defs 与结构检查同理）。
   const defs = bookDbs(all).map(([id, db]) => [String(id), db, BOOK_DEF_NAMES[id - 1] || ('账套' + id)])
@@ -12257,7 +12267,7 @@ function arBatchConds(c, q, b) {
     else { conds.push("COALESCE(NULLIF(TRIM(ar_cat),''),'未分类') = ?"); b.push(cat) }
   }
   const mo = String(q.month || '').trim()
-  if (/^\d{4}-\d{2}$/.test(mo)) { conds.push('substr(created_at,1,7) = ?'); b.push(mo) }
+  if (RE_YM.test(mo)) { conds.push('substr(created_at,1,7) = ?'); b.push(mo) }
   return conds
 }
 app.post('/ar/batch-due', async (c) => {
@@ -12357,7 +12367,7 @@ app.get('/party-capital', async (c) => {
   const db = c.env.DB
   const n = Math.min(24, Math.max(1, Math.round(num(c.req.query('months'), 12))))
   const want = String(c.req.query('month') || '').trim()
-  const endM = /^\d{4}-\d{2}$/.test(want) ? want : now().slice(0, 7)
+  const endM = RE_YM.test(want) ? want : now().slice(0, 7)
   const list = []
   let cur = endM
   for (let i = 0; i < n; i++) { list.unshift(cur); cur = bmPrev(cur) }
@@ -12421,7 +12431,7 @@ app.get('/party-capital', async (c) => {
 app.get('/month-todo', async (c) => {
   const db = c.env.DB
   const want = String(c.req.query('month') || '').trim()
-  const mm = /^\d{4}-\d{2}$/.test(want) ? want : now().slice(0, 7)
+  const mm = RE_YM.test(want) ? want : now().slice(0, 7)
   const q = async (sql, ...b) => { try { return await db.prepare(sql).bind(...b).first() } catch (e) { return null } }
   const one = (r, k) => (r ? num(r[k]) : 0)
 
@@ -15462,7 +15472,7 @@ app.post('/run-fixed', async (c) => {
 // 口径：只算真花出去的现金费用（费用 + 固定支出），不含采购进料（那算成本）
 app.get('/expense-compare', async (c) => {
   const db = c.env.DB
-  const cur = String(c.req.query('month') || '').match(/^\d{4}-\d{2}$/) ? c.req.query('month') : now().slice(0, 7)
+  const cur = String(c.req.query('month') || '').match(RE_YM) ? c.req.query('month') : now().slice(0, 7)
   const n = Math.min(12, Math.max(3, num(c.req.query('months'), 6)))
   const prev = new Date(Date.parse(cur + '-01T00:00:00Z') - 86400000).toISOString().slice(0, 7)
   const fromM = new Date(Date.UTC(Number(cur.slice(0, 4)), Number(cur.slice(5, 7)) - 1 - n, 1)).toISOString().slice(0, 7)
@@ -15604,7 +15614,7 @@ app.get('/month-locks', async (c) => {
 app.post('/month-lock', async (c) => {
   const { month: m } = await c.req.json().catch(() => ({}))
   const mm = String(m || '').trim()
-  if (!/^\d{4}-\d{2}$/.test(mm)) return c.json({ error: '月份格式：YYYY-MM，如 2026-11' }, 400)
+  if (!RE_YM.test(mm)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   await c.env.DB.prepare('INSERT OR IGNORE INTO month_lock (month, locked_at) VALUES (?,?)').bind(mm, now()).run()
   await logAudit(c.env.DB, '月度锁定', mm, `锁定 ${mm}`)
   return c.json({ ok: true })
@@ -15643,7 +15653,7 @@ async function cashMonth(db, m, acc0) {
 app.get('/month-brief', async (c) => {
   const db = c.env.DB
   const m = String(c.req.query('month') || '').slice(0, 7) || now().slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(m)) return c.json({ error: '月份格式应为 YYYY-MM' }, 400)
+  if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const prev = monthAdd(m + '-01', -1).slice(0, 7)
   // 性能（三处）：
   // ① prevCash 以前算过但全函数没用到（白跑 3 条，含一条 ledger 全表分组）——删掉；
@@ -17522,7 +17532,7 @@ app.get('/dunning-report', async (c) => {
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
   const isAr = type !== 'ap'
   const q = String(c.req.query('month') || '')
-  const mm = /^\d{4}-\d{2}$/.test(q) ? q : todayIso().slice(0, 7)
+  const mm = RE_YM.test(q) ? q : todayIso().slice(0, 7)
   const pm = monthAdd(mm + '-01', -1).slice(0, 7)
   const tbl = isAr ? 'orders' : 'payables'
   const col = isAr ? 'customer' : 'supplier'
@@ -17743,7 +17753,7 @@ app.get('/recon-board', async (c) => {
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
   const isAr = type !== 'ap'
   const qm = String(c.req.query('month') || '')
-  const mm = /^\d{4}-\d{2}$/.test(qm) ? qm : now().slice(0, 7)
+  const mm = RE_YM.test(qm) ? qm : now().slice(0, 7)
   const span = Math.min(12, Math.max(1, Math.round(num(c.req.query('months')) || 6)))
   const tbl = isAr ? 'orders' : 'payables'
   const col = isAr ? 'customer' : 'supplier'
@@ -19145,7 +19155,7 @@ app.post('/target', async (c) => {
   const db = c.env.DB
   const b = await c.req.json().catch(() => ({}))
   const m = (b.month || c.req.query('month') || now().slice(0, 7))
-  if (!/^\d{4}-\d{2}$/.test(m)) return c.json({ error: '月份写成 2026-11 这样' }, 400)
+  if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const r = round2(num(b.receive))
   const o = round2(num(b.order_add))
   if (r < 0 || o < 0) return c.json({ error: '目标不能是负数' }, 400)
@@ -19160,7 +19170,7 @@ app.post('/target', async (c) => {
 
 app.get('/month-pack', async (c) => {
   const m = String(c.req.query('month') || now().slice(0, 7))
-  if (!/^\d{4}-\d{2}$/.test(m)) return c.json({ error: '月份格式应为 YYYY-MM' }, 400)
+  if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const sheets = await packSheets(c.env.DB, m)
   const b64 = toB64(await makeXlsxSheets(sheets))
   return c.json({ ok: true, month: m, name: '全套报表_' + m + '.xlsx', b64, sheets: sheets.map((x) => x.name), size: b64.length })
@@ -19360,7 +19370,7 @@ async function archiveSheets(db, kind, q) {
   }
 
   if (kind === 'monthly') {
-    const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : now().slice(0, 7)
+    const m = RE_YM.test(q.month || '') ? q.month : now().slice(0, 7)
     const sh = await packSheets(db, m)
     return { sheets: sh, title: '月报_' + m }
   }
@@ -19614,7 +19624,7 @@ app.get('/archive-json', async (c) => {
 app.get('/report-view', async (c) => {
   const db = c.env.DB
   const m = String(c.req.query('month') || now().slice(0, 7))
-  if (!/^\d{4}-\d{2}$/.test(m)) return c.json({ error: '月份格式应为 YYYY-MM' }, 400)
+  if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const s = await monthSum(db, m)
   const cats = (await db.prepare("SELECT category, COALESCE(SUM(amount),0) AS amt FROM ledger WHERE direction='out' AND cash=1 AND ref_type='expense' AND month=? GROUP BY category ORDER BY amt DESC").bind(m).all()).results || []
   const pl = [
@@ -21497,7 +21507,7 @@ app.get('/compare', async (c) => {
   const mRe = /^(\d{4})-(\d{2})$/
   let y = Number(base.slice(0, 4))
   let mo = Number(base.slice(5, 7))
-  if (!mRe.test(base) || !mo || mo > 12) return c.json({ error: '月份格式：YYYY-MM' }, 400)
+  if (!mRe.test(base) || !mo || mo > 12) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   const prevY = mo === 1 ? y - 1 : y
   const prevM = mo === 1 ? 12 : mo - 1
   const prev = `${prevY}-${String(prevM).padStart(2, '0')}`
@@ -22666,7 +22676,7 @@ app.get('/settled', async (c) => {
   const db = c.env.DB
   const sp = new URL(c.req.url).searchParams
   const type = sp.get('type') === 'ap' ? 'ap' : 'ar'
-  const month = /^\d{4}-\d{2}$/.test(String(sp.get('month') || '')) ? String(sp.get('month')) : ''
+  const month = RE_YM.test(String(sp.get('month') || '')) ? String(sp.get('month')) : ''
   const kw = String(sp.get('kw') || '').trim()
   const isAr = type === 'ar'
   const tbl = isAr ? 'orders' : 'payables'
@@ -22764,7 +22774,7 @@ app.get('/settled', async (c) => {
 app.get('/recon-orders', async (c) => {
   const db = c.env.DB
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
-  const m = /^\d{4}-\d{2}$/.test(String(c.req.query('month') || '')) ? String(c.req.query('month')) : now().slice(0, 7)
+  const m = RE_YM.test(String(c.req.query('month') || '')) ? String(c.req.query('month')) : now().slice(0, 7)
   const isAr = type === 'ar'
   const dir = isAr ? 'in' : 'out'
   const docR = isAr
@@ -24112,7 +24122,7 @@ async function netNow(db) {
 // 存一份家底快照：以后改了老单据，已存的历史数不会被带偏
 async function snapNet(db, m, note) {
   const mm = String(m || '').slice(0, 7) || now().slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(mm)) return { error: '月份格式：YYYY-MM' }
+  if (!RE_YM.test(mm)) return { error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }
   // 第 24 轮 A7（真 bug）：以前少算一条就把残缺的家底永久写进 net_snapshots，
   // 而「存档 vs 现算」那张对照表从此天天报「偏差」，没人知道是当初就存错了。
   const vf = []
@@ -24206,7 +24216,7 @@ app.post('/networth-snapshot', async (c) => {
 })
 app.delete('/networth-snapshot/:month', async (c) => {
   const m = String(c.req.param('month') || '').slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(m)) return c.json({ error: '月份格式：YYYY-MM' }, 400)
+  if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   await c.env.DB.prepare('DELETE FROM net_snapshots WHERE month=?').bind(m).run()
   return c.json({ ok: true })
 })
@@ -24238,7 +24248,7 @@ app.post('/report-head', async (c) => {
 app.get('/month-report', async (c) => {
   const db = c.env.DB
   let m = String(c.req.query('month') || '').slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(m)) m = now().slice(0, 7)
+  if (!RE_YM.test(m)) m = now().slice(0, 7)
   // 一条 SQL / 一个汇总函数都不互相依赖，全部一起发。
   // 以前 14 条串行，月度归档在 2000 单量级要 800ms+，这里省掉大头。
   const advEnd = monthEndOf(m) || (m + '-28')
@@ -24313,7 +24323,7 @@ app.get('/margin-by', async (c) => {
   let from = String(c.req.query('from') || '').slice(0, 10)
   let to = String(c.req.query('to') || '').slice(0, 10)
   const m = String(c.req.query('month') || '').slice(0, 7)
-  if (/^\d{4}-\d{2}$/.test(m)) { from = m + '-01'; to = m + '-31' }
+  if (RE_YM.test(m)) { from = m + '-01'; to = m + '-31' }
   // 只取算毛利要用的几列（以前是 SELECT *，6000 单要拖十几列回来）；
   // 条件按「有就加」拼，别写成 (?='' OR ...) —— 参数挡在前面，索引就用不上了（详见 README 277）。
   const conds = []
@@ -24356,7 +24366,7 @@ app.get('/margin-by', async (c) => {
 app.get('/kpi', async (c) => {
   const db = c.env.DB
   let m = String(c.req.query('month') || '').slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(m)) m = now().slice(0, 7)
+  if (!RE_YM.test(m)) m = now().slice(0, 7)
   const mons = monthList(6)
   const from6 = mons[0]
   const from3 = monthList(3)[0]

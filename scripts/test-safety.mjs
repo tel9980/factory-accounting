@@ -322,6 +322,36 @@ console.log('\n[12] 作废所有已发出的打印链接')
   eq('没口令/员工口令不能作废链接', staffTry.status === 401 || staffTry.status === 403, true)
 }
 
+// ── 坏月份不许 500 ───────────────────────────────────────────
+// 第 57 轮全接口扫出来的：'2026-13' 能过 /^\d{4}-\d{2}$/ 的格式检查，
+// 再进 monthAdd 就是 new Date('2026-13-01') → RangeError，三个报表直接 500。
+// 用户看到的是「服务器出了点问题」，报障时只会说「报表打不开了」。
+{
+  console.log('\n【坏月份不能把报表打成 500】')
+  const BAD = ['2026-13', '2026-00', '2026-99', 'abc', '2026-1', '']
+  const RPTS = ['/month-brief', '/dunning-report', '/expense-compare', '/month-audit', '/year-summary?year=2026']
+  let worst = 0
+  for (const p of RPTS) {
+    for (const m of BAD) {
+      const u = p.includes('?') ? p : p + '?month=' + encodeURIComponent(m)
+      const r = await call('GET', u)
+      if (r.status >= 500) {
+        no(`${p} 月份=${m || '(空)'} 打出了 ${r.status}`, (r.d && r.d.code) || '')
+        worst++
+      }
+    }
+  }
+  if (!worst) ok(`${RPTS.length} 个报表 × ${BAD.length} 个坏月份，一个 500 都没有`)
+  // 13 月 / 00 月：明确回 400 + 一句人话（不能静默给本月的数，那老板会以为查的是 13 月）
+  const r13 = await call('GET', '/month-brief?month=2026-13')
+  eq('13 月回 400（不是 500）', r13.status, 400)
+  eq('13 月的提示里说了月份只能是 01–12', /01–12/.test(String((r13.d && r13.d.error) || '')), true)
+  const r00 = await call('GET', '/month-brief?month=2026-00')
+  eq('00 月回 400（不是 500）', r00.status, 400)
+  const rOk = await call('GET', '/month-brief?month=' + new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 7))
+  eq('正常月份照旧出数', rOk.status, 200)
+}
+
 console.log('')
 if (bad.length) {
   console.log(`❌ 守卫测试失败：${bad.length} 项`)
