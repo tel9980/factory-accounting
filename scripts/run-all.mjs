@@ -45,6 +45,7 @@ export const ONLINE = [
   'test-import-xlsx',
   'test-import-all',
   'test-incomes',
+  'test-basis',
   'test-onboarding',
   'test-safety',
   'test-demo',

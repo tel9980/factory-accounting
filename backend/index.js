@@ -9359,7 +9359,9 @@ const IMPORT_PACKS = {
         ['7. 想只导某一类，也可以去「每天要用的模板」里单独下那一张。'],
         ['8. 「其他收入」是客户货款以外的钱：卖废料、厂房转租、政府补贴、退税、利息、客户另外付的税点。'],
         ['9. 客户货款不走这一页 —— 货款填「应收对账」（或者在小程序里开单再收款），两边别重复记。'],
-        ['10. 「其他收入」的分类填「税点」，这笔会自动进税费台账的「另外收到的税」，别在支出里记负数。']
+        ['10. 「其他收入」的分类填「税点」，这笔会自动进税费台账的「另外收到的税」，别在支出里记负数。'],
+        ['11. 这本账的两条口径：应收应付按「对账金额」入账（对账认多少就欠多少），现金收支按「实收实付」入账（收到/付出去多少记多少）。'],
+        ['12. 同一家、同一个月，别既逐笔开单又填「应收对账」—— 那样应收会算两遍（导的时候会提醒）。已经逐笔开过单的月份，这一页留空。']
       ] },
       { sheet: '应收对账', type: 'ar_recon', rows: [['客户', '对账金额', '月份(可空)', '备注(可空)', '分类(可空)']] },
       { sheet: '应付对账', type: 'ap_recon', rows: [['供应商', '对账金额', '分类(可空)', '月份(可空)', '备注(可空)']], dv: ['C2:C200', AP_CATS] },
@@ -10403,6 +10405,8 @@ app.post('/import-pack', async (c) => {
           errors: badRows.slice(0, 3).map((x) => `第 ${x.i} 行：${x.error || '导不进去'}`),
           // 没写日期的行会被记成「今天」：补录上个月的纸质单最容易踩，这里要让前端能显式提醒
           no_date_count: num(pv.no_date_count), warn: pv.warn || '', filled_last: filledLast,
+          // 对账额跟这个月已有的单会算两遍的，逐行摆出来（前端拿去红字提示）
+          overlap_rows: (pv.overlaps || []).slice(0, 200),
           text: pv.text
         })
       } else {
@@ -10697,15 +10701,48 @@ async function previewImport(db, type, rawRows) {
   // 没写日期的行会被记成「今天」。补录上个月的单子最容易踩：以为进的是 9 月，其实全进了本月，
   // 而「9 月已结账」的那道锁也判不出来（锁是按这行认到的日期判的）。这里显式报个数让人先看一眼。
   const noDateCnt = type === 'ar_init' || type === 'ap_init' ? 0 : out.filter((x) => x.ok && !x.locked && !x.date_given).length
+  // 对账额跟逐笔单会不会算两遍：
+  // 「应收应付以对账金额入账」的意思是，一家的应收 = 这家对账认下来的钱。
+  // 但如果这个月已经逐笔开过单（3 笔合计 10,000），又导一行对账额 9,500，
+  // 系统会当成**另一笔应收**加上去 → 这家变 19,500，而老板以为只是「改成对账的数」。
+  // 这里不改写入行为（该导还是导），只在预览里把这家的现状摆出来，让人自己决定先删单还是别导。
+  const overlaps = []
+  if ((type === 'ar_recon' || type === 'ap_recon') && out.some((x) => x.ok && !x.locked)) {
+    const ms = Array.from(new Set(out.filter((x) => x.ok && !x.locked).map((x) => String(x.date || '').slice(0, 7)))).filter(Boolean)
+    if (ms.length) {
+      const t2 = type === 'ap_recon' ? 'payables' : 'orders'
+      const who = type === 'ap_recon' ? 'supplier' : 'customer'
+      const amt = type === 'ap_recon' ? 'amount' : 'price'
+      const ph = ms.map(() => '?').join(',')
+      const rs = (await db.prepare(`SELECT COALESCE(${who},'') AS p, substr(created_at,1,7) AS m, COUNT(*) AS c, COALESCE(SUM(${amt}),0) AS s FROM ${t2} WHERE substr(created_at,1,7) IN (${ph}) GROUP BY p, m`).bind(...ms).all().catch((e) => { noteFail(e, '对账额预览·查已有单'); return { results: [] } })).results || []
+      const have = {}
+      for (const x of rs) have[norm(x.p) + '|' + x.m] = { cnt: num(x.c), sum: round2(num(x.s)) }
+      for (const r of out) {
+        if (!r.ok || r.locked) continue
+        const mo = String(r.date || '').slice(0, 7)
+        const h = have[norm(r.party) + '|' + mo]
+        if (!h || h.cnt <= 0) continue
+        const after = round2(h.sum + num(r.amount))
+        const o = { row: r.i, party: r.party, month: mo, have_count: h.cnt, have_sum: h.sum, add: round2(num(r.amount)), after,
+          text: `${r.party} ${mo} 已经有 ${h.cnt} 笔、合计 ¥${h.sum}；这一行会再记一笔 ¥${r.amount}，${type === 'ap_recon' ? '应付' : '应收'}变 ¥${after}` }
+        overlaps.push(o)
+        r.overlap_text = o.text
+      }
+    }
+  }
   const parts = [`认出 ${out.length} 行`]
   if (okCnt) parts.push(`能导 ${okCnt} 行（合计 ¥${total}）`)
   if (dupCnt) parts.push(`${dupCnt} 行像重复`)
   if (badCnt) parts.push(`${badCnt} 行有问题`)
   if (lockCnt) parts.push(`${lockCnt} 行在已结账月份`)
   if (noDateCnt) parts.push(`${noDateCnt} 行没写日期、会记成今天`)
+  if (overlaps.length) parts.push(`${overlaps.length} 家的这个月已经有单了（对账额会叠加，不是替换）`)
+  const warnBits = []
+  if (noDateCnt) warnBits.push(`${noDateCnt} 行没写日期，会记成今天（${todayIso()}）。如果是补录以前月份的单子，先把日期列填上，否则会记错月。`)
+  if (overlaps.length) warnBits.push(`${overlaps.length} 行对账额跟这个月已有的单会**算两遍**：${overlaps.slice(0, 3).map((x) => x.text).join('；')}${overlaps.length > 3 ? ' 等' : ''}。对账额是「顶掉」逐笔单的话，先把那几笔删掉或改掉再导。`)
   return { header_skipped: st.skipped, rows: out, count: out.length, ok_count: okCnt, dup_count: dupCnt, bad_count: badCnt, locked_count: lockCnt, total,
-    no_date_count: noDateCnt,
-    warn: noDateCnt ? `${noDateCnt} 行没写日期，会记成今天（${todayIso()}）。如果是补录以前月份的单子，先把日期列填上，否则会记错月。` : '',
+    no_date_count: noDateCnt, overlaps,
+    warn: warnBits.join(' '),
     text: parts.join('，') + '。确认没问题再点「确认导入」。' }
 }
 
