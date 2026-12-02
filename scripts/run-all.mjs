@@ -44,6 +44,7 @@ export const ONLINE = [
   'test-arcat',
   'test-import-xlsx',
   'test-import-all',
+  'test-incomes',
   'test-onboarding',
   'test-safety',
   'test-demo',

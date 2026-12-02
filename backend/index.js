@@ -5899,6 +5899,12 @@ const parseImportRows = (type, text) => {
       row.months = Math.max(0, nums[1] || 0)
       row.category = String(names[1] || '').trim()
       row.item = names[2] || ''
+    } else if (type === 'other_in') {
+      // 「废料 300」「税点 800 客户A」：第一个词是分类，后面第二个词当来源（可空）
+      row.amount = nums[0] || 0
+      row.category = names[0] || '其他'
+      row.party = names[1] || ''
+      row.item = names[2] || ''
     } else if (type === 'expense') {
       row.amount = nums[0] || 0
       row.category = names[0] || '其他'
@@ -5974,6 +5980,7 @@ app.post('/import-rows', async (c) => {
     if (type === 'prepaid') return [r.party, num(r.amount), num(r.months), r.category || '', date, r.item || '']
     if (type === 'ap_init') return [r.party, num(r.amount)]
     if (type === 'expense') return [num(r.amount), r.category || '', r.item || '', date]
+    if (type === 'other_in') return [num(r.amount), r.category || '', r.party || '', r.item || '', date]
     if (type === 'loan') return [r.party, num(r.amount), r.item || '', date]
     if (type === 'reimb') return [r.party, num(r.amount), r.category || '', r.item || '', date]
     return [r.party, num(r.amount), date]
@@ -9254,6 +9261,8 @@ const apCatOf = (s) => {
 // 应收分类：客户为什么给这笔钱（货款/加工费/打样费/运费代垫…）。
 // 跟应付分类分开：应付是「钱花在哪」，应收是「钱从哪来」，两套标准名单不该混在一起。
 const AR_CATS = ['货款', '加工费', '打样费', '模具费', '运费代垫', '包装代垫', '维修费', '其他']
+// 其他收入的分类（不是客户货款的钱）。「税点」特殊：记成 ref_type='tax_ar'，进税费台账的「另外收到的税」。
+const INCOME_CATS = ['废料', '租金', '补贴', '退税', '利息', '税点', '其他']
 // 常见别写法：「代垫运费」/「运费」都是运费代垫，「开模费」是模具费，「打样」是打样费
 const AR_ALIAS = {
   代垫运费: '运费代垫', 垫付运费: '运费代垫', 运费: '运费代垫',
@@ -9337,7 +9346,7 @@ const IMPORT_PACKS = {
   },
   daily: {
     name: '日常台账模板',
-    desc: '日常就维护这一个文件：应收对账、应付对账、支出、报销、借支、付房东，一次上传全导进去',
+    desc: '日常就维护这一个文件：应收对账、应付对账、其他收入、支出、报销、借支、付房东，一次上传全导进去',
     sheets: [
       { sheet: '说明', type: '', rows: [
         ['日常台账模板 —— 怎么用'],
@@ -9347,10 +9356,15 @@ const IMPORT_PACKS = {
         ['4. 月份可以写 2026-11、202611、11月，也可以不写（不写就算当月）。'],
         ['5. 「付房东」的月数填 0 表示押金不摊；租金/水电填要摊几个月。'],
         ['6. 页签名别改、页签别删 —— 程序按页签名认这一页是什么账。'],
-        ['7. 想只导某一类，也可以去「每天要用的模板」里单独下那一张。']
+        ['7. 想只导某一类，也可以去「每天要用的模板」里单独下那一张。'],
+        ['8. 「其他收入」是客户货款以外的钱：卖废料、厂房转租、政府补贴、退税、利息、客户另外付的税点。'],
+        ['9. 客户货款不走这一页 —— 货款填「应收对账」（或者在小程序里开单再收款），两边别重复记。'],
+        ['10. 「其他收入」的分类填「税点」，这笔会自动进税费台账的「另外收到的税」，别在支出里记负数。']
       ] },
       { sheet: '应收对账', type: 'ar_recon', rows: [['客户', '对账金额', '月份(可空)', '备注(可空)', '分类(可空)']] },
       { sheet: '应付对账', type: 'ap_recon', rows: [['供应商', '对账金额', '分类(可空)', '月份(可空)', '备注(可空)']], dv: ['C2:C200', AP_CATS] },
+      // 其他收入：客户货款以外的钱。跟应收对账互不影响，所以放在对账之后、支出之前
+      { sheet: '其他收入', type: 'other_in', rows: [['金额', '分类', '来源(可空)', '备注(可空)', '日期(可空)']], dv: ['B2:B200', INCOME_CATS] },
       { sheet: '支出', type: 'expense', rows: [['金额', '分类', '备注', '经手人(可空)', '日期(可空)']] },
       // 借支要排在报销前面：这一包是一次按页签顺序导的，先借出去才有得报
       { sheet: '借支', type: 'loan', rows: [['员工', '金额', '备注', '日期(可空)']] },
@@ -9398,6 +9412,9 @@ const PACK_SHEET_TYPE = {
   应收对账: 'ar_recon', 应付对账: 'ap_recon',
   客户名单: 'parties', 名单: 'parties', 客户档案: 'parties', 供应商名单: 'parties', 单位档案: 'parties', 档案: 'parties',
   支出: 'expense', 日常支出: 'expense', 报销: 'reimb',
+  // 其他收入：故意只认「其他收入 / 额外收入 / 杂项收入」这几种写法。
+  // 不认光秃秃的「收入」—— 有人会把「销售收入」写成「收入」，那是客户货款，该走「应收对账」。
+  其他收入: 'other_in', 额外收入: 'other_in', 杂项收入: 'other_in', 营业外收入: 'other_in',
   借支: 'loan', 员工借支: 'loan',
   付房东: 'prepaid', 房东: 'prepaid', 预付: 'prepaid',
   应收: 'ar', 应付: 'ap',
@@ -9702,6 +9719,10 @@ ${FAVICON_LINK}
     <div class="row">
       <button class="btn sm" id="tabRecv" onclick="tab('recv')">💰 记收款</button>
       <button class="btn sm gray" id="tabExp" onclick="tab('exp')">💸 记支出</button>
+      <!-- 第 56 轮：客户货款以外的钱（卖废料、房租、补贴、退税、利息、客户另付的税点）。
+           以前进钱只有「开单+收款」一条路，这些钱要么漏记（到手偏少），要么编个客户开假单
+           （应收虚高、对账单上多出人家不欠的钱）。 -->
+      <button class="btn sm gray" id="tabInc" onclick="tab('inc')">💵 记收入（不是货款）</button>
       <button class="btn sm gray" id="tabPay" onclick="tab('pay')">🏭 付供应商</button>
       <!-- 第 24 轮 C12：客户先打钱（定金、预付料款）以前网页上记不了，
            只能记成「记收款」挂到某张单上 —— 而那时单子可能还没开，只好先不记，现金就对不上。 -->
@@ -9735,6 +9756,20 @@ ${FAVICON_LINK}
       <label>哪天花的<input id="exDate" type="date"></label>
       <label>备注<input id="exNote" placeholder="选填，比如「交电费」"></label>
       <label>&nbsp;<button class="btn" onclick="doExp(this)">记上</button></label>
+    </div>
+    <div id="fInc" class="form" style="display:none">
+      <label>这是什么钱<select id="icCat">
+        <option>废料</option><option>租金</option><option>补贴</option><option>退税</option>
+        <option>利息</option><option>税点</option><option>其他</option>
+      </select></label>
+      <label>收了多少<input id="icAmt" inputmode="decimal" placeholder="比如 800"></label>
+      <label>进哪个账户<select id="icAcc"></select></label>
+      <label>哪天收的<input id="icDate" type="date"></label>
+      <label>谁给的<input id="icParty" placeholder="选填，比如「废品站」「租客小王」"></label>
+      <label>备注<input id="icNote" placeholder="选填"></label>
+      <label>&nbsp;<button class="btn" onclick="doInc(this)">记上</button></label>
+      <div class="tip2" style="grid-column:1/-1">客户给的<b>货款</b>别记这儿 —— 那个要开单再收款（上面「记收款」），
+        不然应收减不掉。分类选「税点」= 客户另外付给你的税，这笔会自动进税费台账的「另外收到的税」。</div>
     </div>
     <!-- 第 23 轮 A13/C5：付给供应商的货款必须记在「应付单」上，不能记成「支出」。
          以前网页只有「记支出」，老板顺手把 2 万材料款记成费用 → 现金对了、费用多一笔、
@@ -10455,6 +10490,7 @@ async function previewImport(db, type, rawRows) {
       const [sp2, ct, am, rm, dueP, operP] = catFirst ? p : [p[0], '', p[1], p[2], p[3], p[4]]
       party = sp2 || ''; category = apCatOf(ct) || String(ct || '').trim(); item = rm || ''; amount = num(am); extra = [dueP ? '到期 ' + dueP : '', operP ? '经手 ' + operP : ''].filter(Boolean).join(' ')
     }
+    else if (type === 'other_in') { const [am, cat, pt, rm] = p; amount = num(am); category = cat || ''; party = pt || ''; item = rm || ''; if (String(cat || '').trim() === '税点') extra = '记进税费台账（另外收到的税）' }
     else if (type === 'expense') { const [am, cat, rm, operE] = p; amount = num(am); category = cat || ''; item = rm || ''; extra = operE ? '经手 ' + operE : '' }
     else if (type === 'loan') { const [sf, am, rm] = p; party = sf || ''; item = rm || ''; amount = num(am) }
     else if (type === 'reimb') { const [sf, am, cat, rm] = p; party = sf || ''; amount = num(am); category = cat || ''; item = rm || '' }
@@ -10602,10 +10638,11 @@ async function previewImport(db, type, rawRows) {
   const dates = parsed.map((x) => x.date).filter(Boolean).sort()
   const from = dates.length ? addDaysIso(dates[0], -7) : todayIso()
   const to = dates.length ? dates[dates.length - 1] : todayIso()
-  const [arOld, apOld, exOld, locks] = await Promise.all([
+  const [arOld, apOld, exOld, inOld, locks] = await Promise.all([
     db.prepare("SELECT customer p, price a, substr(created_at,1,10) d FROM orders WHERE substr(created_at,1,10)>=? AND substr(created_at,1,10)<=?").bind(from, to).all().catch(() => ({ results: [] })),
     db.prepare("SELECT supplier p, amount a, substr(created_at,1,10) d FROM payables WHERE substr(created_at,1,10)>=? AND substr(created_at,1,10)<=?").bind(from, to).all().catch(() => ({ results: [] })),
     db.prepare("SELECT category p, amount a, substr(created_at,1,10) d FROM ledger WHERE ref_type='expense' AND substr(created_at,1,10)>=? AND substr(created_at,1,10)<=?").bind(from, to).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT COALESCE(NULLIF(category,''),'其他') p, amount a, substr(created_at,1,10) d FROM ledger WHERE direction='in' AND ref_type IN ('other_in','tax_ar') AND COALESCE(ref_id,0)=0 AND substr(created_at,1,10)>=? AND substr(created_at,1,10)<=?").bind(from, to).all().catch(() => ({ results: [] })),
     db.prepare('SELECT month FROM month_lock').all().catch(() => ({ results: [] }))
   ])
   const lockSet = new Set((locks.results || []).map((x) => x.month))
@@ -10614,13 +10651,14 @@ async function previewImport(db, type, rawRows) {
     for (const x of (arr.results || [])) { const k = norm(x.p) + '|' + round2(num(x.a)); (m[k] = m[k] || []).push(x.d) }
     return m
   }
-  const iAr = idx(arOld), iAp = idx(apOld), iEx = idx(exOld)
+  const iAr = idx(arOld), iAp = idx(apOld), iEx = idx(exOld), iIn = idx(inOld)
   const seen = new Map()
   const out = parsed.map((x, i) => {
     const r = { i: i + 1, ...x, ok: true, error: '', dup: false, dup_text: '', locked: false }
     delete r.hardErr
     if (x.hardErr) { r.ok = false; r.error = x.hardErr }
     else if (type === 'expense') { if (!(x.amount > 0)) { r.ok = false; r.error = '金额不是数字' } }
+    else if (type === 'other_in') { if (!(x.amount > 0)) { r.ok = false; r.error = '金额不是数字' } }
     else if (!x.party) { r.ok = false; r.error = '没写单位名' }
     else if (type === 'acc_open') { if (!(x.amount >= 0)) { r.ok = false; r.error = '期初余额不是数字' } }
     else if (type === 'term') { /* 上面已校验天数 */ }
@@ -10635,15 +10673,15 @@ async function previewImport(db, type, rawRows) {
     if (STATIC_IMPORT_TYPES.indexOf(type) < 0 && lockSet.has(m)) { r.locked = true; r.error = m + ' 已结账锁定，这一行导不进去' }
     if (r.ok && !r.locked) {
       const k = norm(x.party) + '|' + x.amount
-      const src = (type === 'ar' || type === 'ar_recon') ? iAr : (type === 'ap' || type === 'ap_recon') ? iAp : type === 'expense' ? iEx : null
+      const src = (type === 'ar' || type === 'ar_recon') ? iAr : (type === 'ap' || type === 'ap_recon') ? iAp : type === 'expense' ? iEx : type === 'other_in' ? iIn : null
       if (src) {
         // 跟真导（importRows）用同一条规则：只看「同一天」。以前预览是 ±7 天、真导也是 ±7 天，
         // 两处各写一份但都是这个错；现在两边都收成「同一天」，预览说什么真导就做什么。
-        const hit = (src[type === 'expense' ? norm(x.category) + '|' + x.amount : k] || []).find((d) => d === x.date)
+        const hit = (src[(type === 'expense' || type === 'other_in') ? norm(x.category) + '|' + x.amount : k] || []).find((d) => d === x.date)
         if (hit) { r.dup = true; r.dup_text = `系统里 ${hit} 已经有一笔一样的（¥${x.amount}）` }
       }
       // 这一批自己里面重了（同一个表里抄了两遍）
-      const bk = (type === 'expense' ? norm(x.category) : norm(x.party)) + '|' + x.amount + '|' + x.date
+      const bk = ((type === 'expense' || type === 'other_in') ? norm(x.category) : norm(x.party)) + '|' + x.amount + '|' + x.date
       if (!r.dup) {
         if (seen.has(bk)) { r.dup = true; r.dup_text = `这一批里第 ${seen.get(bk)} 行跟它一模一样` }
         else seen.set(bk, i + 1)
@@ -10718,6 +10756,7 @@ async function packImpact(db, groups) {
       if (type === 'ar' || type === 'ar_init' || type === 'ar_recon') d.ar = round2(d.ar + amt)
       else if (type === 'ap' || type === 'ap_init' || type === 'ap_recon') d.ap = round2(d.ap + amt)
       else if (type === 'expense') d.cash = round2(d.cash - amt)
+      else if (type === 'other_in') d.cash = round2(d.cash + amt)
       else if (type === 'prepaid') d.cash = round2(d.cash - amt)
       else if (type === 'debt_open') d.debt = round2(d.debt + amt)
       else if (type === 'loan' || type === 'loan_open') {
@@ -15246,6 +15285,99 @@ app.post('/expenses', async (c) => {
   return c.json({ ok: true })
 })
 
+// ==================== 其他收入（不是客户货款的钱） ====================
+// 为什么要单开一条：以前进钱只有一条路 —— 给客户开单（应收）再收款。
+// 卖废料、厂房转租、政府补贴、退税、利息、客户另外付的税点，这些钱没有「客户欠款」这回事：
+// 记成负的支出会被金额校验挡回去（支出必须 > 0），随便编个客户开张单又会让应收虚高、
+// 对账单上多出人家根本不欠的钱。所以给它们一个自己的入口。
+// 口径：direction='in'、cash=1 —— 是「真收到的钱」，会进「本月到手」和现金余额，
+// 但不动应收（本来就不是货款）。分类填「税点」时改写成 ref_type='tax_ar'，
+// 这样税费台账的「另外收到的税」才认它（tax_in 只统计 tax_ar）。
+
+app.get('/incomes', async (c) => {
+  const db = c.env.DB
+  const m = String(c.req.query('month') || month()).slice(0, 7)
+  const { results } = await db.prepare("SELECT id, amount, category, remark, created_at, account_id, ref_type, tax FROM ledger WHERE direction='in' AND cash=1 AND ref_type IN ('other_in','tax_ar') AND COALESCE(ref_id,0)=0 AND substr(created_at,1,7)=? ORDER BY created_at DESC, id DESC LIMIT 300").bind(m).all()
+  const rows = (results || []).map((r) => ({
+    id: num(r.id), amount: round2(num(r.amount)), category: r.category || '',
+    remark: r.remark || '', date: String(r.created_at || '').slice(0, 10),
+    tax: round2(num(r.tax)), is_tax: String(r.ref_type || '') === 'tax_ar'
+  }))
+  const total = round2(rows.reduce((s, r) => s + num(r.amount), 0))
+  return c.json({
+    ok: true, month: m, rows, count: rows.length, total, cats: INCOME_CATS,
+    text: rows.length ? `${m} 其他收入 ${rows.length} 笔，合计 ¥${total}` : `${m} 还没记过其他收入`
+  })
+})
+
+app.post('/incomes', async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  // 参数别名：日期以前有的地方叫 created_at，金额有的地方叫 amt
+  if (!body.date && body.created_at) body.date = body.created_at
+  if (body.amount === undefined && body.amt !== undefined) body.amount = body.amt
+  const { party, remark, account_id, tax, confirm_dup, date, client_id } = body
+  const db = c.env.DB
+  const incAmt = numStrict(body.amount)
+  if (incAmt === null || incAmt <= 0) return c.json({ error: '金额必填，要是正常数字（比如 300 或 3,000）' }, 400)
+  const bd = badDate(date)
+  if (bd) return c.json({ error: badDateMsg(bd), code: 'bad_date' }, 400)
+  // 日期不能写到一年以后（第 48 轮给单据加的同一条闸门）：写成 2091 年的那笔
+  // 不属于任何一年 —— 月报、年报、结账全都碰不到它，但它一直挂在账上，谁也对不上。
+  if (String(stampOf(date)).slice(0, 10) > addDaysIso(todayIso(), 366)) return c.json({ error: '日期不能超过今天一年以后（是不是年份填错了？）', code: 'bad_date' }, 400)
+  const cid = String(client_id || '')
+  if (await opSeen(db, cid, 'income')) return c.json({ ok: true, dup_ok: true })
+  const created = stampOf(date)
+  if (await isMonthLocked(db, created.slice(0, 7))) return c.json({ error: '该月份已结账锁定，先解锁再记收入' }, 403)
+  let category = String(body.category || '').trim()
+  // 分类可能传的是下拉框的 id：认出来就换成名字（与 /orders 收分类 id 的处理一致）
+  if (/^\d+$/.test(category)) {
+    const cg = await db.prepare('SELECT name FROM categories WHERE id=?').bind(num(category)).first().catch(() => null)
+    if (cg && cg.name) category = String(cg.name)
+  }
+  if (!category) category = '其他'
+  const isTax = category === '税点' || category === '客户另付的税'
+  const rt = isTax ? 'tax_ar' : 'other_in'
+  const cat = isTax ? '税金' : category
+  const taxAmt = isTax ? round2(num(tax) || incAmt) : round2(num(tax) || 0)
+  const who = String(party || '').trim()
+  const rm = String(remark || '').trim() || (who ? '收 ' + who : '')
+  const dupSql = "SELECT 1 FROM ledger WHERE direction='in' AND cash=1 AND ref_type=? AND amount=? AND COALESCE(NULLIF(category,''),'其他')=? AND substr(created_at,1,10)=?"
+  if (!confirm_dup) {
+    const d = await db.prepare(dupSql).bind(rt, incAmt, cat, created.slice(0, 10)).first()
+    if (d) return c.json({ error: `今天已经记过一笔「${cat} ${incAmt}」，确认再记一次吗？`, dup: true }, 409)
+  }
+  if (!(await opClaim(db, cid, 'income'))) return c.json({ ok: true, dup_ok: true })
+  const acc = num(account_id) || (await defaultAccountId(db))
+  const ins = confirm_dup
+    ? db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, tax) VALUES ('in',?,0,?,?,?,?,1,?,?)")
+      .bind(rt, incAmt, cat, rm, acc, created, taxAmt)
+    : db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, tax) SELECT 'in',?,0,?,?,?,?,1,?,? WHERE NOT EXISTS (" + dupSql + ")")
+      .bind(rt, incAmt, cat, rm, acc, created, taxAmt, rt, incAmt, cat, created.slice(0, 10))
+  let rInc
+  try { rInc = await ins.run() } catch (e) { await opRelease(db, cid, 'income'); throw e }
+  if (!confirm_dup && changesOf(rInc) <= 0) {
+    await opRelease(db, cid, 'income')
+    return c.json({ error: `今天已经记过一笔「${cat} ${incAmt}」，确认再记一次吗？`, dup: true }, 409)
+  }
+  await opMark(db, cid, 'income', 0)
+  const newId = rInc && rInc.meta ? num(rInc.meta.last_row_id) : 0
+  await logAudit(db, '新增其他收入', cat, `${cat} ¥${incAmt}${who ? '（' + who + '）' : ''}${isTax ? '，同时进税费台账的「另外收到的税」' : ''}`)
+  return c.json({ ok: true, id: newId, is_tax: isTax })
+})
+
+// 记错了要能撤。/ledger/:id 只认支出那几种 ref_type，所以这里单独开一条。
+app.delete('/incomes/:id', async (c) => {
+  const db = c.env.DB
+  const id = c.req.param('id')
+  const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND direction='in' AND (ref_type='other_in' OR (ref_type='tax_ar' AND COALESCE(ref_id,0)=0))").bind(id).first()
+  if (!l) return c.json({ error: '这笔其他收入不存在（客户货款的收款要回单据上撤）' }, 404)
+  if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return c.json({ error: '这笔收入所在月份已结账锁定' }, 403)
+  await intoTrash(db, 'ledger', l.id, l, uid())
+  await db.prepare('DELETE FROM ledger WHERE id=?').bind(id).run()
+  await logAudit(db, '删除其他收入', l.category || '其他', `${l.category || '其他'} ¥${num(l.amount)} 已撤回`)
+  return c.json({ ok: true })
+})
+
 // 固定支出（工资、房租等每月自动记）
 app.get('/fixed', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT * FROM fixed_expenses ORDER BY day').all()
@@ -16942,6 +17074,26 @@ async function importRows(db, type, rows, opts) {
           .bind(num(amount), category || '', remark || '', operE ? String(operE).trim() : null, accI, d, batch).run()
         if (w.meta && w.meta.last_row_id) ids.push(w.meta.last_row_id)
         totalCents += Math.round(num(amount) * 100)
+        n++
+      }
+    } else if (type === 'other_in') {
+      // 其他收入：金额, 分类, 来源(可空), 备注(可空)
+      const [amount, category, party, remark] = p
+      const incA = num(amount)
+      if (incA > 0) {
+        const dk = (d || t).slice(0, 10)
+        const catIn = String(category || '').trim() || '其他'
+        const isTaxIn = catIn === '税点' || catIn === '客户另付的税'
+        const rtIn = isTaxIn ? 'tax_ar' : 'other_in'
+        const catIn2 = isTaxIn ? '税金' : catIn
+        const hitIn = await db.prepare("SELECT id, created_at FROM ledger WHERE direction='in' AND cash=1 AND ref_type=? AND amount=? AND COALESCE(NULLIF(category,''),'其他')=? AND substr(created_at,1,10)=?").bind(rtIn, incA, catIn2, dk).first()
+        if (hitIn && !o.confirmDup) { dups.push({ party: String(party || catIn2), amount: incA, date: (hitIn.created_at || '').slice(0, 10), id: hitIn.id, kind: 'other_in' }); continue }
+        const accI = await accountId()
+        const rmIn = String(remark || '').trim() || (party ? '收 ' + String(party).trim() : '其他收入')
+        const w = await db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, tax, import_batch) VALUES ('in',?,0,?,?,?,?,1,?,?,?)")
+          .bind(rtIn, incA, catIn2, rmIn, accI, d, isTaxIn ? incA : 0, batch).run()
+        if (w.meta && w.meta.last_row_id) ids.push(w.meta.last_row_id)
+        totalCents += Math.round(incA * 100)
         n++
       }
     } else if (type === 'loan') {
@@ -20631,7 +20783,7 @@ async function logImport(db, type, r, src) {
 }
 
 // 能整批撤回的类型：跟 /import-undo 里的分支一一对应，加一类记得两边都改
-const IMPORT_UNDO_TYPES = ['ar', 'ar_init', 'ap', 'ap_init', 'expense', 'loan', 'reimb', 'prepaid']
+const IMPORT_UNDO_TYPES = ['ar', 'ar_init', 'ap', 'ap_init', 'expense', 'other_in', 'loan', 'reimb', 'prepaid']
 
 app.get('/import-log', async (c) => {
   const db = c.env.DB
@@ -20735,12 +20887,15 @@ app.post('/import-undo/:id', async (c) => {
       await db.prepare('DELETE FROM payables WHERE id=?').bind(pid).run()
       del++
     }
-  } else if (type === 'expense') {
+  } else if (type === 'expense' || type === 'other_in') {
+    // 支出和其他收入都是「一条流水」，撤回就是删掉那几条；类型要卡死，
+    // 免得一批导错了把同一批里的收款流水也删了。
+    const okTypes = type === 'other_in' ? ['other_in', 'tax_ar'] : ['expense']
     for (const lid of ids) {
       const l = await db.prepare('SELECT * FROM ledger WHERE id=?').bind(lid).first()
       if (!l) { skipped++; continue }
       if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) { skipped++; reason = '有流水在已结账月份'; continue }
-      if (String(l.ref_type || '') !== 'expense') { skipped++; continue }
+      if (okTypes.indexOf(String(l.ref_type || '')) < 0) { skipped++; continue }
       await db.prepare('DELETE FROM ledger WHERE id=?').bind(lid).run()
       del++
     }
@@ -22695,7 +22850,7 @@ app.get('/flows', async (c) => {
     COALESCE(l.cash,1) AS cash, COALESCE(SUM(l.amount),0) AS s, COUNT(*) AS n
     FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE ${where} GROUP BY l.direction, c, rt, cash`
   const agg = ((await (b.length ? db.prepare(aggSql).bind(...b) : db.prepare(aggSql)).all()).results) || []
-  const catOf = (rt) => (rt === 'order' ? '货款' : rt === 'payable' ? '货款' : rt === 'advance' ? '预收预付' : rt === 'loan' ? '借支' : rt === 'debt' ? '借款' : (rt === 'tax_ar' || rt === 'tax_ap' || rt === 'tax_remit') ? '税金' : '未分类')
+  const catOf = (rt) => (rt === 'order' ? '货款' : rt === 'payable' ? '货款' : rt === 'advance' ? '预收预付' : rt === 'loan' ? '借支' : rt === 'debt' ? '借款' : (rt === 'tax_ar' || rt === 'tax_ap' || rt === 'tax_remit') ? '税金' : rt === 'other_in' ? '其他收入' : '未分类')
   let ti = 0
   let to = 0
   let totalN = 0

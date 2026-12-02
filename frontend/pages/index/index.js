@@ -218,6 +218,9 @@ Page({
     l_staff: '', l_amount: '', l_remark: '', loans: [], loan_staff: [], loan_open: 0,
     cur_loan: 0, cur_loan_name: '', rl_amount: '', rl_category: 0, rl_remark: '',
     cash_balance: 0, accounts: [], acc_names: [], acc_idx: 0, acc_id: 0, acc_name: '',
+    // 其他收入的分类与表单（客户货款以外的钱）
+    income_cats: ['废料', '租金', '补贴', '退税', '利息', '税点', '其他'], i_category: 0, i_acc: 0,
+    i_amount: '', i_party: '', i_remark: '', i_date: '',
     // 收付款面板：金额 / 日期 / 账户 / 有票没票 / 税额 / 只记税金
     pay_open: false, pay_kind: 'ar', pay_id: 0, pay_title: '', pay_remain: 0,
     pay_amt: '', pay_date: '', pay_inv: '', pay_tax: '', pay_taxonly: false, pay_busy: false,
@@ -254,7 +257,7 @@ Page({
     mods: null, mod: {},
     tp_packs: [
       { p: 'open', n: '开账全套（新建账套一次装好）', d: '账户余额 · 默认账期 · 期初应收 · 期初应付 · 期初借支 · 期初借款' },
-      { p: 'daily', n: '日常台账（多页一次传）', d: '应收对账 · 应付对账 · 支出 · 报销 · 借支 · 付房东' }
+      { p: 'daily', n: '日常台账（多页一次传）', d: '应收对账 · 应付对账 · 其他收入 · 支出 · 报销 · 借支 · 付房东' }
     ],
     pk_open: false, pk_title: '', pk_text: '', pk_sheets: [], pk_busy: false, pk_force: false, pk_bad: 0, pk_imp: null,
     tpls: [
@@ -3594,6 +3597,15 @@ Page({
   onECategory(e) { this.setData({ e_category: Number(e.detail.value) }) },
   onEAmount(e) { this._liveSet('e_amount', e.detail.value) },
   onERemark(e) { this._liveSet('e_remark', e.detail.value) },
+  onICategory(e) { this._liveSet('i_category', Number(e.detail.value) || 0) },
+  onIAcc(e) {
+    const i = Number(e.detail.value) || 0
+    const a = (this.data.accounts || [])[i] || {}
+    this.setData({ i_acc: i, acc_idx: i, acc_id: a.id || 0, acc_name: a.name || '' })
+  },
+  onIAmount(e) { this._liveSet('i_amount', e.detail.value) },
+  onIParty(e) { this._liveSet('i_party', e.detail.value) },
+  onIRemark(e) { this._liveSet('i_remark', e.detail.value) },
   onEOperator(e) { this._liveSet('e_operator', e.detail.value) },
   // 补录日期：picker 选日期，可清除（清除=默认今天）
   onDatePick(e) { this.setData({ [e.currentTarget.dataset.f]: e.detail.value }) },
@@ -3898,6 +3910,28 @@ Page({
       // F8：失败保留表单
       fail: () => { hidE(); wx.showToast({ title: '没记上，填的还在，改完再点一次', icon: 'error', duration: 2500 }) },
       success: () => { hidE(); wx.setStorageSync('last_cat', e_category); this._resetAfterSave('expense'); this.refresh({ lite: true }); this.loadSuggest(); wx.showToast({ title: '记上了', icon: 'success', duration: 1500 }) }
+    })
+  },
+  // 其他收入：客户货款以外的钱（卖废料、房租、补贴、退税、利息、客户另付的税点）。
+  // 分类选「税点」时后端会写成 tax_ar —— 那笔自动进税费台账的「另外收到的税」。
+  addIncome() {
+    const { i_amount, i_party, i_remark, income_cats, i_category, i_date } = this.data
+    const amt = this.toAmount(i_amount)
+    if (amt === null || amt <= 0) return wx.showToast({ title: '金额只能填数字（800 或 800.50）', icon: 'none' })
+    const dt = checkDate(i_date); if (!dt.ok) return
+    const hid = this._busy('记着…')
+    this.req({
+      url: API_BASE + '/incomes', method: 'POST', dupRetry: true, once: 'add-income', queue: '记其他收入',
+      complete: hid,
+      queued: () => { hid(); this.setData({ i_amount: '', i_party: '', i_remark: '', i_date: '' }) },
+      data: { amount: amt, category: income_cats[i_category], party: i_party, remark: i_remark, account_id: this.data.acc_id, date: dt.value },
+      fail: () => { hid(); wx.showToast({ title: '没记上，填的还在，改完再点一次', icon: 'error', duration: 2500 }) },
+      success: () => {
+        hid()
+        this.setData({ i_amount: '', i_party: '', i_remark: '', i_date: '' })
+        this.refresh({ lite: true })
+        wx.showToast({ title: '记上了', icon: 'success', duration: 1500 })
+      }
     })
   },
   // 记完自查：后端挑出的「可能记错」的地方，一条条摆出来（不影响已记上的账）

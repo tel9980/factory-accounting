@@ -569,6 +569,21 @@ export const FIELD_CONTRACT = {
         "upload_id"
       ]
     },
+    "POST /incomes": {
+      "fields": [
+        "account_id",
+        "amount",
+        "amt",
+        "category",
+        "client_id",
+        "confirm_dup",
+        "created_at",
+        "date",
+        "party",
+        "remark",
+        "tax"
+      ]
+    },
     "POST /invoice-from-order": {
       "fields": [
         "amount",

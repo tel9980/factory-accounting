@@ -251,7 +251,11 @@ const run = async () => {
   near('税金：按账户小计（销项）= 总销项', after.tax.byAccIn, after.tax.sales)
   near('税金：按账户小计（进项）= 总进项', after.tax.byAccOut, after.tax.buy)
   near('税金：净额 = 销项 − 进项', after.tax.net === undefined ? r2(after.tax.sales - after.tax.buy) : after.tax.net, r2(after.tax.sales - after.tax.buy))
-  yes('税点：流水页代收的税点不超过销项税', after.fl.taxIn <= after.tax.sales + 0.011, { taxIn: after.fl.taxIn, sales: after.tax.sales })
+  // 「另外收到的税」有两个来源：开单时随货款代收的（挂在单上），和「其他收入」里分类选「税点」的
+  // （客户另外付的税，可能压根没开单）。所以上限不是「销项税」，而是「销项税 + 手动记的税点」。
+  const incR = await call('/incomes')
+  const manualTax = r2(((incR.d && incR.d.rows) || []).filter((x) => x.is_tax).reduce((s2, x) => s2 + Number(x.amount || 0), 0))
+  yes('税点：流水页代收的税点不超过销项税 + 手动记的税点', after.fl.taxIn <= after.tax.sales + manualTax + 0.011, { taxIn: after.fl.taxIn, sales: after.tax.sales, manualTax })
   yes('不动现金的分录有说明文字', (after.fl.ncIn + after.fl.ncOut) === 0 || /不动现金/.test(after.fl.ncText), { nc: after.fl.ncIn + after.fl.ncOut, text: after.fl.ncText })
   yes('流水页的收付合计不含不动现金的分录', Math.abs(r2(after.fl.opIn + after.fl.trIn + after.fl.taxIn) - after.fl.totalIn) <= 0.011)
 

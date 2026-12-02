@@ -91,7 +91,7 @@ const main = async () => {
   // ---- 2. 用 upload_id 预览 + 真导（两个导入接口都认） ----
   const dry = await call('POST', '/import-pack', { upload_id: id, dry: true })
   eq('用 upload_id 预览 200', dry.s, 200)
-  eq('预览认出 7 页（日常台账）', (dry.d && dry.d.sheets || []).length, 7)
+  eq('预览认出 8 页（日常台账）', (dry.d && dry.d.sheets || []).length, 8)
 
   const real = await call('POST', '/import-pack', { upload_id: id })
   eq('用 upload_id 真导 200', real.s, 200)

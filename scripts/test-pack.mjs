@@ -108,7 +108,7 @@ const main = async () => {
 
   // 1. 两个包都能下载，页签名对
   const wantOpen = ['说明', '账户期初', '默认账期', '客户名单', '期初应收', '期初应付', '期初借支', '期初借款']
-  const wantDaily = ['说明', '应收对账', '应付对账', '支出', '借支', '报销', '付房东']
+  const wantDaily = ['说明', '应收对账', '应付对账', '其他收入', '支出', '借支', '报销', '付房东']
   let openSheets = []
   let dailySheets = []
   for (const [tpl, name, want] of [['open', '开账全套模板.xlsx', wantOpen], ['daily', '日常台账模板.xlsx', wantDaily]]) {

@@ -201,7 +201,8 @@ const main = async () => {
   must('面板文案不再承诺「不填=一次结清」', feWx, /整笔点「收清/)
   // C17：三个主表单有 loading + 记上了
   must('_busy 助手在', feJs, /_busy\(label\)[\s\S]{0,400}showLoading/)
-  eq('[7] 三处主表单都接了 _busy', (feJs.match(/this\._busy\('记着…'\)/g) || []).length, 3)
+  // 三处是记单/记收款/记支出，第 56 轮加了「记其他收入」→ 四处
+  eq('[7] 四个主表单都接了 _busy', (feJs.match(/this\._busy\('记着…'\)/g) || []).length, 4)
   if ((feJs.match(/title: '记上了'/g) || []).length >= 3) ok('[7] 三个主表单都有「记上了」')
   else no('[7] 「记上了」少于 3 处', (feJs.match(/title: '记上了'/g) || []).length)
   // C18：补记快键

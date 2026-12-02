@@ -1149,6 +1149,26 @@
       <button class="btn btn-main" bindtap="addExpense">记支出</button>
     </view>
 
+    <!-- 其他收入：客户货款以外的钱（卖废料、房租、补贴、退税、利息、客户另外付的税点）。
+         以前这类钱无处可记 —— 记成负数支出会被金额校验挡回去，编个客户开张单又让应收虚高。 -->
+    <view class="form">
+      <view class="tip">其他收入（不是客户货款：卖废料、房租、补贴、退税、利息、客户另付的税点）</view>
+      <picker range="{{income_cats}}" bindchange="onICategory"><view class="picker">分类：{{income_cats[i_category]}} ▾</view></picker>
+      <picker range="{{acc_names}}" bindchange="onIAcc"><view class="picker">收到：{{acc_names[i_acc] || '现金'}} ▾</view></picker>
+      <input class="inp" placeholder="金额(元)" type="digit" value="{{i_amount}}" bindinput="onIAmount"/>
+      <view class="amts"><view class="amtx" wx:for="{{amts}}" wx:key="*this" bindtap="fillAmt" data-f="i_amount" data-v="{{item}}">{{item}}</view></view>
+      <input class="inp" placeholder="谁给的(可选，比如 废品站)" value="{{i_party}}" bindinput="onIParty"/>
+      <input class="inp" placeholder="备注(可选)" value="{{i_remark}}" bindinput="onIRemark"/>
+      <view class="dateRow">
+        <picker mode="date" data-f="i_date" bindchange="onDatePick" class="datePick">
+          <view class="dateInp">{{i_date || '日期（默认今天）'}}</view>
+        </picker>
+        <text class="dateClr" wx:if="{{i_date}}" data-f="i_date" bindtap="clearDate">今天</text>
+      </view>
+      <button class="btn btn-main" bindtap="addIncome">记收入</button>
+      <view class="tip">客户给的货款别记这儿 —— 那个要开单再收款，不然应收减不掉。分类选「税点」会自动进税费台账的「另外收到的税」。</view>
+    </view>
+
     <view class="form">
       <view class="tip">员工借支 / 报销（借出先记账不冲成本，报销时按分类记支出，冲借支不动现金）<text wx:if="{{loan_open}}"> · 未清 ¥{{loan_open}}</text></view>
       <input class="inp" placeholder="员工姓名" value="{{l_staff}}" bindinput="onLStaff"/>

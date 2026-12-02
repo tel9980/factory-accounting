@@ -94,15 +94,17 @@ const main = async () => {
   ge('预填供应商数', num0(fills.suppliers), 2)
   ge('预填员工数', num0(fills.staffs), 2)
   const sheetNames = ((f1.d && f1.d.sheets) || []).map((x) => x.sheet)
-  eq('日常包页数', sheetNames.length, 7)
-  eq('日常包页签名', sheetNames.join('|'), ['说明', '应收对账', '应付对账', '支出', '借支', '报销', '付房东'].join('|'))
+  eq('日常包页数', sheetNames.length, 8)
+  eq('日常包页签名', sheetNames.join('|'), ['说明', '应收对账', '应付对账', '其他收入', '支出', '借支', '报销', '付房东'].join('|'))
 
   // ===== 2. 员工名真的写进了下拉（借支第 1 列 / 报销第 1 列 / 支出第 4 列）=====
   const b64 = (f1.d && f1.d.b64) || ''
-  const sLoan = unzipSheet(b64, 'xl/worksheets/sheet5.xml') // 借支
-  const sReimb = unzipSheet(b64, 'xl/worksheets/sheet6.xml') // 报销
-  const sExp = unzipSheet(b64, 'xl/worksheets/sheet4.xml') // 支出
-  const sAr = unzipSheet(b64, 'xl/worksheets/sheet2.xml') // 应收对账
+  // 按页签名找第几张表，不写死序号：加一页（比如「其他收入」）就不会把后面全错位
+  const sheetOf = (nm, src) => unzipSheet(src, 'xl/worksheets/sheet' + (sheetNames.indexOf(nm) + 1) + '.xml')
+  const sLoan = sheetOf('借支', b64)
+  const sReimb = sheetOf('报销', b64)
+  const sExp = sheetOf('支出', b64)
+  const sAr = sheetOf('应收对账', b64)
   if (!sLoan || !sReimb || !sExp || !sAr) no('解不出 xlsx 里的页（生成的包坏了）', { loan: !!sLoan, reimb: !!sReimb, exp: !!sExp, ar: !!sAr })
   else {
     ok('xlsx 里能解出 4 个页签')
@@ -131,7 +133,7 @@ const main = async () => {
   const f2 = await call('GET', '/import-template-pack?tpl=daily&fill=1')
   eq('60 个员工时下载仍然成功', f2.status, 200)
   ge('预填员工数（真实数量照实报）', num0((f2.d && f2.d.fills || {}).staffs), 60)
-  const sLoan2 = unzipSheet((f2.d || {}).b64 || '', 'xl/worksheets/sheet5.xml')
+  const sLoan2 = sheetOf('借支', (f2.d || {}).b64 || '')
   const mF = sLoan2.match(/<formula1>([\s\S]*?)<\/formula1>/g) || []
   let longest = 0
   for (const x of mF) longest = Math.max(longest, x.replace(/<\/?formula1>/g, '').length)
@@ -144,7 +146,7 @@ const main = async () => {
   const fills3 = (f3.d && f3.d.fills) || {}
   eq('不预填时客户数', num0(fills3.customers), 0)
   eq('不预填时员工数', num0(fills3.staffs), 0)
-  const sExp3 = unzipSheet((f3.d || {}).b64 || '', 'xl/worksheets/sheet4.xml')
+  const sExp3 = sheetOf('支出', (f3.d || {}).b64 || '')
   eq('不预填时支出页没有经手人下拉', sExp3.includes('sqref="D2:D200"'), false)
   eq('不预填时分类下拉还在', sExp3.includes('sqref="B2:B200"'), true)
 
@@ -152,7 +154,7 @@ const main = async () => {
   const rt = await call('POST', '/import-pack', { b64, dry: true })
   eq('预填过的包能读回来', rt.status, 200)
   const typed = ((rt.d && rt.d.sheets) || []).filter((x) => x.type)
-  eq('认出的页数', typed.length, 6)
+  eq('认出的页数', typed.length, 7)
   const arSheet = typed.find((x) => x.type === 'ar_recon')
   eq('预填了客户名但没填金额的行被当「还没填」', arSheet ? num0(arSheet.count) : -1, 0)
   eq('预填行不报错', arSheet ? num0(arSheet.bad_count) : -1, 0)

@@ -2264,7 +2264,7 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 
 ## 附录：接口清单（由 `scripts/gen-api-list.mjs` 自动生成，请勿手改）
 
-共 465 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
+共 468 个接口。改完后端跑一次 node scripts/gen-api-list.mjs 即可同步本清单（早期 python 版已删，容器里没有 python）。
 
 **accounts**（4）
 
@@ -2355,6 +2355,12 @@ node server/main.mjs --port 8792 --data /tmp/fa-ci --no-open --no-cron
 - `DELETE /import-log/:id`
 - `GET /import-log`
 - `GET /import-log/:id`
+
+**incomes**（3）
+
+- `DELETE /incomes/:id`
+- `GET /incomes`
+- `POST /incomes`
 
 **invoices**（4）
 
