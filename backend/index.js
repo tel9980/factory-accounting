@@ -18815,9 +18815,14 @@ async function dueRows(db, type, months, party, limit, offset, scope, kw) {
     + ` SUM(CASE WHEN ${de} >= date(?, '-7 day') THEN 1 ELSE 0 END) AS soon_n,`
     + ` ${SUM_MONEY(`CASE WHEN ${de} >= date(?, '-7 day') THEN ${LEFT('t')} ELSE 0 END`)} AS soon_t,`
     + ` SUM(CASE WHEN ${de} > ? AND ${de} <= ? THEN 1 ELSE 0 END) AS future_n,`
-    + ` ${SUM_MONEY(`CASE WHEN ${de} > ? AND ${de} <= ? THEN ${LEFT('t')} ELSE 0 END`)} AS future_t`
+    + ` ${SUM_MONEY(`CASE WHEN ${de} > ? AND ${de} <= ? THEN ${LEFT('t')} ELSE 0 END`)} AS future_t,`
+    // 第 61 轮：「最近 7 天要付」= 7 天内到期 + 所有已经逾期的（逾期的今天就得付）。
+    // 以前这个数由前端把已加载的 20 行加起来算 —— 账上有 43 张时只加了前 20 张，
+    // 实测「该付谁」写着 559,954，全量其实是 1,234,759，少算 67 万。
+    + ` SUM(CASE WHEN ${de} <= date(?, '+7 day') THEN 1 ELSE 0 END) AS d7_n,`
+    + ` ${SUM_MONEY(`CASE WHEN ${de} <= date(?, '+7 day') THEN ${LEFT('t')} ELSE 0 END`)} AS d7_t`
     + ` FROM ${tbl} t ${joinPT}${WHERE}`
-  const totR = await db.prepare(totSql).bind(todayS, todayS, todayS, todayS, todayS, horizon, todayS, horizon, ...fbinds).first()
+  const totR = await db.prepare(totSql).bind(todayS, todayS, todayS, todayS, todayS, horizon, todayS, horizon, todayS, todayS, ...fbinds).first()
   const tot = totR || {}
   const rowsTotal = num(tot.n)
   const total = round2(num(tot.tot))
@@ -18848,6 +18853,9 @@ async function dueRows(db, type, months, party, limit, offset, scope, kw) {
     total,
     overdue_total: round2(num(tot.over_t)),
     soon_total: round2(num(tot.soon_t)),
+    // 7 天内到期 + 已逾期（前端「最近 7 天要付」用这个，别再用 rows 自己加）
+    due7_total: round2(num(tot.d7_t)),
+    due7_count: num(tot.d7_n),
     future_total: round2(num(tot.future_t)),
     no_due_total: 0,
     count: rowsTotal, overdue_count: num(tot.over_n),

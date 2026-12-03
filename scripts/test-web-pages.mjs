@@ -220,6 +220,34 @@ console.log('\n[4b] 名字打错：不许印出一张全是 0 的对账单')
   isTrue('单家打印页对假名不印 0 元（签名先失效）', p1.status === 200 && /name="fa-error"/.test(p1.text))
 }
 
+// ── 4c. 看账台的金额与「最近 7 天要付」 ──
+// 第 61 轮：/desk 的 money() 里千分位正则多写了一个反斜杠（/\\B(?=(\\d{3})/），
+// 永远匹配不上 —— 页面上写 ¥1234759.91，老板按位读容易差一位。静态守住它。
+// 「最近 7 天要付」以前由前端把已经取到的 20 行加起来，账上 43 张时少算 67 万。
+console.log('\n[4c] 看账台：千分位 + 「最近 7 天要付」是全量')
+{
+  const dj = await page('/static/desk.js')
+  const good = '/' + String.raw`\B(?=(\d{3})+(?!\d))` + '/g'
+  isTrue('看账台脚本里的千分位正则是对的（单反斜杠）', dj.text.includes(good))
+  isTrue('没有留着多写一个反斜杠的那个坏正则', !dj.text.includes('/' + String.raw`\\B(?=(\\d{3})+(?!\\d))` + '/g'))
+
+  const tag = '该付谁' + Date.now().toString(36).slice(-4)
+  const dayAgo = (n) => new Date(Date.now() + 8 * 3600 * 1000 - n * 86400000).toISOString().slice(0, 10)
+  for (let i = 0; i < 22; i++) {
+    await call('POST', '/payables', { supplier: tag + i, amount: 100 + i, date: MM + '-02', due_date: dayAgo(30) })
+  }
+  await call('POST', '/payables', { supplier: tag + 'Z', amount: 5000, date: MM + '-02', due_date: dayAgo(-2) })
+  const apAll = (await call('GET', '/due-schedule?type=ap&limit=300')).d || {}
+  const ap20 = (await call('GET', '/due-schedule?type=ap&limit=20')).d || {}
+  const near = (r) => r.days !== null && r.days >= -7 && Number(r.left) > 0.005
+  const sumAll = (apAll.rows || []).filter(near).reduce((s, r) => s + Number(r.left), 0)
+  const sum20 = (ap20.rows || []).filter(near).reduce((s, r) => s + Number(r.left), 0)
+  isTrue('这本账的应付未结超过一页（否则这条断言没意义）', Number(apAll.rows_total) > 20)
+  isTrue('due7_total = 全部未结单里「7 天内到期 + 已逾期」的合计', Math.abs(Number(apAll.due7_total) - sumAll) < 0.02)
+  isTrue('due7_total 不是只加了第一页那 20 张', Math.abs(Number(apAll.due7_total) - sum20) > 0.02)
+  eq('due7_count 也一起给（前端文案要用）', Number(apAll.due7_count) >= 20, true)
+}
+
 // ── 5. 单个对账单：单号 + 应结日、改账期就失效 ──
 console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不开')
 {
