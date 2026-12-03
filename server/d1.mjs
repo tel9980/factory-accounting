@@ -11,6 +11,7 @@
 //   2) D1 的 run() 返回 { success, meta: { changes, last_row_id } }，不是 { changes }。
 //      （README 迭代 285 记过：按 { changes } 写会让「库存已扣却回 409」这类假失败。）
 import { DatabaseSync } from 'node:sqlite'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +31,12 @@ const bindable = (v) => {
 //   · 一次 batch 最多 100 条语句
 //   · 单条语句 SQL 最大 100KB（页面/JSON 之类的大字段靠参数走，不靠拼 SQL）
 // 想临时关掉用 FACTORY_D1_STRICT=0（只在排障时用）。
+// 第 64 轮：给每个请求记一本账 —— 跑了几条查询（queries）、串成了几波（waves）。
+// waves 就是「要等几个数据库来回」：一波 = 一次网络往返。线上 D1 每趟 40–120ms，
+// 所以 waves 比本机耗时更能说明线上为什么慢（本机 sqlite 同步执行，几十趟也是 0ms）。
+// 用 AsyncLocalStorage 是因为一个进程同时可能在处理几个请求，不能用一个全局计数器。
+export const reqCtx = new AsyncLocalStorage()
+
 const D1_MAX_PARAMS = 100
 const D1_MAX_STMTS = 100
 const D1_MAX_SQL = 100 * 1024
@@ -58,20 +65,31 @@ class D1Stmt {
 
   // D1: first() → 第一行对象，没行返回 null；first('col') 取单列
   async first(col) {
-    const row = this._prep().get(...this.args)
-    if (!row) return null
-    if (col) return row[col] === undefined ? null : row[col]
-    return row
+    const st = this.owner._begin()
+    try {
+      await Promise.resolve()
+      const row = this._prep().get(...this.args)
+      if (!row) return null
+      if (col) return row[col] === undefined ? null : row[col]
+      return row
+    } finally { this.owner._end(st) }
   }
 
   // D1: all() → { results, success, meta }
   async all() {
-    const results = this._prep().all(...this.args)
-    return { results, success: true, meta: { changes: 0, last_row_id: 0, rows_read: results.length } }
+    const st = this.owner._begin()
+    try {
+      await Promise.resolve()
+      const results = this._prep().all(...this.args)
+      return { results, success: true, meta: { changes: 0, last_row_id: 0, rows_read: results.length } }
+    } finally { this.owner._end(st) }
   }
 
   // D1: run() → { success, meta: { changes, last_row_id } }
   async run() {
+    const st = this.owner._begin()
+    try {
+    await Promise.resolve()
     const info = this._prep().run(...this.args)
     return {
       success: true,
@@ -82,6 +100,7 @@ class D1Stmt {
         rows_written: Number(info && info.changes != null ? info.changes : 0),
       },
     }
+    } finally { this.owner._end(st) }
   }
 }
 
@@ -93,6 +112,24 @@ export class LocalD1 {
     try { this.raw.prepare('PRAGMA journal_mode = WAL').get() } catch (e) { /* 内存库不支持就跳过 */ }
     try { this.raw.exec('PRAGMA busy_timeout = 5000') } catch (e) { /* 同上 */ }
     this._cache = new Map()
+    // 第 64 轮：数「一次请求跑了几趟库、串成几波」（见文件头 reqCtx 的说明）。
+    // 没有请求上下文时（建库脚本、启动自检）什么都不记，零开销。
+    this.queries = 0
+  }
+
+  _begin() {
+    const st = reqCtx.getStore()
+    if (!st) return null
+    st.q += 1
+    // inflight 为 0 说明此刻没有别的查询在路上 —— 这一条要等一次完整的数据库往返，
+    // 也就是「新的一波」。并发的查询不会加波。
+    if (st.inflight === 0) st.waves += 1
+    st.inflight += 1
+    return st
+  }
+
+  _end(st) {
+    if (st) st.inflight -= 1
   }
 
   // 同一条 SQL 反复 prepare 很浪费（首页一次要跑几十条），这里缓存语句对象。
@@ -113,6 +150,8 @@ export class LocalD1 {
 
   // 事务化批量执行：D1 的 batch 就是事务语义，中途失败整批回滚。
   async batch(stmts) {
+    const st = this._begin()
+    try {
     const list = Array.isArray(stmts) ? stmts : []
     if (STRICT && list.length > D1_MAX_STMTS) {
       throw new Error(`D1_ERROR: too many statements in batch: SQLITE_ERROR （这次 ${list.length} 条，D1 上限 ${D1_MAX_STMTS}，要分批）`)
@@ -134,6 +173,7 @@ export class LocalD1 {
       throw e
     }
     return out
+    } finally { this._end(st) }
   }
 
   // 建库脚本用这个（多语句、含 CREATE TRIGGER ... BEGIN ... END）

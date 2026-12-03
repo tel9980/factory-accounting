@@ -424,6 +424,11 @@ jobs:
           curl -sf http://127.0.0.1:8792/version > /dev/null || { echo "::error::本机版 60 秒没起来"; tail -60 /tmp/fa-local.log; exit 1; }
           node scripts/smoke.mjs --base http://127.0.0.1:8792 --key 8888
           node scripts/smoke-write.mjs --base http://127.0.0.1:8792 --key 8888
+      # 数据库往返波数：自己起本机版，给每条路由一个「分几趟查库」的上限。
+      # 线上 D1 一趟 80~100ms，把能并发的查询写回串行，本地 sqlite 一点看不出来、
+      # 线上每次打开都白等半秒 —— 只有这个脚本会红。（第 64 轮：70 趟 → 27 趟）
+      - name: 数据库往返波数（不许把能并发的查询写回串行）
+        run: node scripts/test-query-waves.mjs
       # 第 4 本账演练：自己起本机版（9 本账），验证代码不写死三本——
       # /books-all 列 9 本、X-Book:4 能写进第 4 本、/books-check 与 /merge-summary 都扫 9 本。
       # 放在 smoke job 是因为它要起 server/main.mjs（依赖 hono），check job 不装依赖。

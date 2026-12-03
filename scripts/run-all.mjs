@@ -26,6 +26,10 @@ export const OFFLINE = [
   // 定时任务（worker 的 scheduled()）离线回归：进程内 import backend/index.js，
   // 用 node:sqlite 造 D1 兼容环境，把 4 条 cron 各跑一遍。自包含、不联网、不依赖 --base。
   'test-cron',
+  // 数据库往返波数（waves）回归：自己起本机版，量每个接口「排了几趟队列」。
+  // 线上 D1 一趟 80~100ms、本机 sqlite 一趟 0.3ms —— 排队问题在本地完全看不出来，
+  // 只能靠在响应头里把波数量出来（x-db-waves，只有本机版加）。第 64 轮把 70 趟压到 27 趟。
+  'test-query-waves',
   // 备份口径自检：读 backend/index.js 里真实的 BACKUP_SKIP / BACKUP_SETTINGS_SKIP，
   // 确认口令类的东西不会混进备份包。只用内置模块，不联网、不依赖服务。
   'check-backup',

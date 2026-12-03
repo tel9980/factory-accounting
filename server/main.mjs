@@ -15,7 +15,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { LocalD1, ensureSchema } from './d1.mjs'
+import { LocalD1, ensureSchema, reqCtx } from './d1.mjs'
 import { BOOKS, bookBindingOf, bookFileOf } from './books.mjs'
 import worker from '../backend/index.js'
 
@@ -376,7 +376,16 @@ async function main() {
       // 用真实连接地址覆盖：这样「试错锁定」是按真 IP 算的，伪造头绕不过去
       if (remote) headers.set('cf-connecting-ip', String(remote).replace(/^::ffff:/, ''))
       const request = new Request(url, { method, headers, body })
-      const response = await worker.fetch(request, env, ctx)
+      // 第 64 轮：每个请求记一本账 —— 跑了几条查询（x-db-queries）、
+      // 串成了几波（x-db-waves）。一波 = 一次数据库往返；线上 D1 每趟 40–120ms，
+      // 所以 waves 才是「这一页要等多久」的真身，本机 sqlite 同步执行永远是 0ms。
+      // 这两个头只在本机服务上加（backend 那边不知道），浏览器看不到、不影响线上。
+      const store = { q: 0, waves: 0, inflight: 0 }
+      const response = await reqCtx.run(store, () => worker.fetch(request, env, ctx))
+      try {
+        response.headers.set('x-db-queries', String(store.q))
+        response.headers.set('x-db-waves', String(store.waves))
+      } catch (e) { /* 头已经发出去了 */ }
 
       res.statusCode = response.status
       response.headers.forEach((v, k) => { if (!HOP_RES.has(k.toLowerCase())) res.setHeader(k, v) })

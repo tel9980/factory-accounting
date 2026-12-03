@@ -3659,7 +3659,7 @@ app.get('/cash-forecast', async (c) => {
   const failed = []
   const P = (sql, ...b) => db.prepare(sql).bind(...b).first().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return null })
   const PA = (sql, ...b) => db.prepare(sql).bind(...b).all().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return { results: [] } })
-  const [accs, arDue, apDue, arTop, apTop, recent, arOver, apOver] = await Promise.all([
+  const [accs, arDue, apDue, arTop, apTop, recent, arOver, apOver, noDue] = await Promise.all([
     // 第 17 轮 B1：这一条以前不记失败 —— 账户余额查挂了 → cash=0 且 failed 为空 →
     // 走「钱不够」分支，输出「这 14 天要付 X 元，账上只有 0 元，差 Y 元，先把 Z 的催回来」。
     // 这是最容易被照着去做错周转决定的那种假警报。
@@ -3686,13 +3686,14 @@ app.get('/cash-forecast', async (c) => {
     P(`SELECT COUNT(*) n, ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} t,
         MIN(substr(COALESCE(due_date,''),1,10)) oldest FROM payables
         WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005
-          AND substr(COALESCE(due_date,''),1,10) <> '' AND substr(COALESCE(due_date,''),1,10) < ?`, today)
-  ])
-  const noDue = await db.prepare(`SELECT
+          AND substr(COALESCE(due_date,''),1,10) <> '' AND substr(COALESCE(due_date,''),1,10) < ?`, today),
+    // 第 64 轮：这条以前单独排在 Promise.all 后面（第二波，白等一趟 ~85ms）—— 并进来。
+    P(`SELECT
       (SELECT COUNT(*) FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date = '')) ar_n,
       (SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM orders WHERE COALESCE(paid,0)+COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR due_date = '')) ar_t,
       (SELECT COUNT(*) FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date = '')) ap_n,
-      (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date = '')) ap_t`).first().catch((e) => { noteFail(e, '现金预测'); failed.push(1); return null })
+      (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0)+COALESCE(written_off,0) < amount - 0.005 AND (due_date IS NULL OR due_date = '')) ap_t`)
+  ])
   const cash = round2((accs || []).reduce((a, x) => a + num(x.balance), 0))
   const arT = round2(num(arDue && arDue.t))
   const apT = round2(num(apDue && apDue.t))
@@ -5369,22 +5370,36 @@ const LOCK_INFO = {
   unlock: '要改这个月的账：报表 → 月结归档 → 点这个月旁边的「解锁」（删归档），改完再结一次会生成新快照'
 }
 // 本月对账完成度：应核对几家、核对清楚几家（结账把关 / 月报共用）
-async function reconRate(db, mm) {
-  const out = { total: 0, done: 0, disputed: 0, diff: 0, none: 0, sent: 0, rate: 100, rows: [] }
-  const CNT = { done: 0, disputed: 0, diff: 0, sent: 0, none: 0 }
-  for (const type of ['ar', 'ap']) {
+// 第 64 轮：取数（reconRateFetch）和计算（reconRateOf）分开。
+// 以前应收、应付各跑一轮并发（2 波），现在两边的 10 条查询并成一波。
+async function reconRateFetch(db, mm) {
+  const one = (type) => {
     const isAr = type === 'ar'
     const tbl = isAr ? 'orders' : 'payables'
     const col = isAr ? 'customer' : 'supplier'
     const amt = isAr ? 'price' : 'amount'
     const OPEN = `${amt}-COALESCE(paid,0)-COALESCE(written_off,0)`
-    const [act, open, stmt, rlog, rconf] = await Promise.all([
+    return Promise.all([
       db.prepare(`SELECT ${col} AS party, COUNT(*) c FROM ${tbl} WHERE substr(created_at,1,7)=? GROUP BY ${col}`).bind(mm).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT ${col} AS party, COALESCE(SUM(${OPEN}),0) l FROM ${tbl} WHERE ${OPEN}>0.005 GROUP BY ${col}`).all().catch(() => ({ results: [] })),
       db.prepare("SELECT party, ack, ack_at, resolved_at, created_at FROM statement_log WHERE type=? AND substr(COALESCE(month,''),1,7)=? ORDER BY id DESC LIMIT 400").bind(type, mm).all().catch(() => ({ results: [] })),
       db.prepare("SELECT party, done, state, diff FROM recon_log WHERE type=? AND substr(COALESCE(month,''),1,7)=? ORDER BY id DESC LIMIT 400").bind(type, mm).all().catch(() => ({ results: [] })),
       db.prepare("SELECT party FROM recon_confirm WHERE type=? AND substr(COALESCE(month,''),1,7)=?").bind(type, mm).all().catch(() => ({ results: [] }))
     ])
+  }
+  const [ar, ap] = await Promise.all([one('ar'), one('ap')])
+  return { ar, ap }
+}
+
+async function reconRate(db, mm) {
+  return reconRateOf(mm, await reconRateFetch(db, mm))
+}
+
+function reconRateOf(mm, raw) {
+  const out = { total: 0, done: 0, disputed: 0, diff: 0, none: 0, sent: 0, rate: 100, rows: [] }
+  const CNT = { done: 0, disputed: 0, diff: 0, sent: 0, none: 0 }
+  for (const type of ['ar', 'ap']) {
+    const [act, open, stmt, rlog, rconf] = (raw && raw[type]) || []
     const smap = {}, lmap = {}, cmap = {}, omap = {}
     for (const r of (stmt.results || [])) { const k = norm(r.party); if (!smap[k]) smap[k] = r }
     for (const r of (rlog.results || [])) { const k = norm(r.party); if (!lmap[k]) lmap[k] = r }
@@ -5430,7 +5445,7 @@ async function closePrecheck(db, mm) {
   let checked = true
   const gaps = []
   const safe = (p, tag) => p.catch((e) => { noteFail(e, '结账前检查·' + tag); checked = false; gaps.push(tag); return null })
-  const [diff, anyRecon, summ, bk, unclosed, prevLock] = await Promise.all([
+  const [diff, anyRecon, summ, bk, unclosed, prevLock, biz, badDates, rrPre, lockedNow] = await Promise.all([
     safe(db.prepare("SELECT COUNT(*) n FROM recon_log WHERE substr(month,1,7)=? AND done=0 AND COALESCE(state,'')<>'match'").bind(mm).first(), '对账差异'),
     safe(db.prepare('SELECT COUNT(*) n FROM recon_log WHERE substr(month,1,7)=?').bind(mm).first(), '对过账家数'),
     safe(db.prepare("SELECT value AS v FROM settings WHERE key='pipeline_summary'").first(), '本月小结'),
@@ -5444,26 +5459,29 @@ async function closePrecheck(db, mm) {
       const r = await db.prepare('SELECT COUNT(*) n FROM month_lock WHERE month=?').bind(pm).first()
         .catch((e) => { noteFail(e, '结账前检查·上月是否已结'); checked = false; gaps.push('上月是否已结'); return null })
       return { pm, locked: num(r && r.n) > 0 }
-    })()
+    })(),
+    // 第 64 轮：下面这四段原来排在第一个 Promise.all 之后，一段一波（biz 1 波、三种表的日期各 1 波、
+    // 对账完成度 2 波、最后 isMonthLocked 1 波），/close-precheck 一共 8 波。
+    // 它们之间没有依赖，全并进来，只剩 1 波。
+    safe(db.prepare("SELECT (SELECT COUNT(*) FROM orders WHERE month=?) + (SELECT COUNT(*) FROM payables WHERE month=?) + (SELECT COUNT(*) FROM ledger WHERE month=?) n")
+      .bind(mm, mm, mm).first(), '这个月有没有账'),
+    safe((async () => {
+      const rs = await Promise.all(['orders', 'payables', 'ledger'].map((tbl) => db.prepare(`SELECT id, created_at AS d, month AS m FROM ${tbl} WHERE month=? OR COALESCE(month,'')=''`).bind(mm).all()))
+      const out = []
+      ;['orders', 'payables', 'ledger'].forEach((tbl, i) => {
+        for (const x of ((rs[i] && rs[i].results) || [])) {
+          if (!isIsoDay(x.d)) out.push({ tbl, id: x.id, d: String(x.d == null ? '' : x.d), m: String(x.m || '') })
+        }
+      })
+      return out
+    })(), '日期是否合法'),
+    safe(reconRateFetch(db, mm), '对账完成度'),
+    safe(isMonthLocked(db, mm), '本月是否已结账')
   ])
-  const biz = await safe(db.prepare("SELECT (SELECT COUNT(*) FROM orders WHERE month=?) + (SELECT COUNT(*) FROM payables WHERE month=?) + (SELECT COUNT(*) FROM ledger WHERE month=?) n")
-    .bind(mm, mm, mm).first(), '这个月有没有账')
   // 第 29 轮（模拟数据压测查出来的）：日期不合法的单据以前完全没人管。
   // 手填/老系统导入会出现 '2026-02-30'、'0000-00-00'、空日期，它们靠 substr(created_at,1,7)
   // 掉进这个月，但按真日期算账龄、算现金流时又不算数 —— 月报和欠款两边对不上，
-  // 而且照样能结账锁死。这里结账前把它们数出来。
-  const badDates = await safe((async () => {
-    const out = []
-    for (const tbl of ['orders', 'payables', 'ledger']) {
-      // 除了本月的脏日期，还要抓「月份是空的」那种 —— 它不属于任何一个月，
-      // 月报、结账清单、按月账龄里都永远看不到它，只有全部单据列表能翻到。
-      const r = await db.prepare(`SELECT id, created_at AS d, month AS m FROM ${tbl} WHERE month=? OR COALESCE(month,'')=''`).bind(mm).all()
-      for (const x of (r.results || [])) {
-        if (!isIsoDay(x.d)) out.push({ tbl, id: x.id, d: String(x.d == null ? '' : x.d), m: String(x.m || '') })
-      }
-    }
-    return out
-  })(), '日期是否合法')
+  // 而且照样能结账锁死。这里结账前把它们数出来（第 64 轮已并进第一波并发了）。
   if (!checked) {
     return { month: mm, checked: false, items: [], blockers: ['precheck_failed'], warns: [], can_close: false,
       gaps, lock_info: LOCK_INFO,
@@ -5482,7 +5500,7 @@ async function closePrecheck(db, mm) {
     after: nd ? '结账后这个月就不能再补记差异了，等发现少记了钱只能先解锁' : '',
     fixable: 'yes',
     fix_how: '补完差异再结账；已经结过的，在「月结归档」里删掉这个月的归档就是解锁，补完重新结一次' })
-  const rr = await reconRate(db, mm)
+  const rr = rrPre ? reconRateOf(mm, rrPre) : await reconRate(db, mm)
   const rrBad = rr.total >= 3 && rr.rate < 60
   const na = num(anyRecon && anyRecon.n)
   // 第 38 轮：这家一家都没对过的时候，「对账完成度 0%」那条已经把话说全了
@@ -5546,7 +5564,7 @@ async function closePrecheck(db, mm) {
       + (warnItems.length ? '\n另外这几项顺手做（不拦结账）：\n' + warnItems.map(lineOf).join('\n') : ''))
   // 第 39 轮：已结账的月份再打开这一页，原来还是红字「✘ 还不能结」，
   // 下面却写着「结账之后会怎样」——时态和状态都是错的，也看不出这个月其实已经结完了。
-  const locked = await isMonthLocked(db, mm)
+  const locked = lockedNow === null ? await isMonthLocked(db, mm) : !!lockedNow
   return { month: mm, items, blockers, warns, can_close: blockers.length === 0, locked, lock_info: LOCK_INFO, text }
 }
 
@@ -7437,16 +7455,34 @@ async function bossApOpen(db) {
   return { count: num(agg && agg.n), total: round2(num(agg && agg.t)), due7: round2(num(due7 && due7.t)), due7_count: num(due7 && due7.n), top: list }
 }
 // 三条异常告警（四期）：只看「会影响钱」的三种，不堆指标
-async function bossAlerts(db, month, pl, plPre) {
+// 第 64 轮：告警拆成两段 —— 取数（bossAlertsFetch）和判断（bossAlertsOf）。
+// 以前取数在函数里面，调用方只能等 /boss-board 第一波回来再进这个函数，
+// 于是白多等 3 波（两条设置是串行读的，读完了才并发查三张表）。
+// 现在取数可以跟别的一起并进第一波，判断纯是内存计算。
+async function bossAlertsFetch(db, month) {
+  const [setRows, big, prevOut, limits] = await Promise.all([
+    db.prepare("SELECT key, value FROM settings WHERE key IN ('boss_alert_margin','boss_alert_spend_x')").all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT category AS cat, ${SUM_MONEY('amount')} AS t FROM ledger WHERE direction='out' AND cash=1 AND month=? GROUP BY category ORDER BY t DESC LIMIT 1`).bind(month).first().catch(() => null),
+    db.prepare(`SELECT ${SUM_MONEY('amount')} AS t FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`).bind(bmPrev(month)).first().catch(() => null),
+    db.prepare(`SELECT c.party AS party, c.limit_amount AS lim, ${SUM_MONEY('o.price - COALESCE(o.paid,0) - COALESCE(o.written_off,0)')} AS unpaid FROM credit_limits c JOIN orders o ON o.customer = c.party WHERE COALESCE(o.paid,0)+COALESCE(o.written_off,0) < o.price GROUP BY c.party, c.limit_amount ORDER BY unpaid DESC LIMIT 5`).all().catch(() => ({ results: [] }))
+  ])
+  const g = {}
+  for (const r of ((setRows && setRows.results) || [])) g[String(r.key)] = r.value
+  return {
+    margin: round2(num(g.boss_alert_margin) || 15),
+    spendX: num(g.boss_alert_spend_x) || 3,
+    big, prevOut, limits
+  }
+}
+
+function bossAlertsOf(month, pl, plPre, pre) {
   const out = []
-  const lineMargin = round2(num(await getSetting(db, 'boss_alert_margin')) || 15)
-  const spendX = num(await getSetting(db, 'boss_alert_spend_x')) || 3
+  const lineMargin = pre.margin
+  const spendX = pre.spendX
   try {
-    const [big, prevOut, limits] = await Promise.all([
-      db.prepare(`SELECT category AS cat, ${SUM_MONEY('amount')} AS t FROM ledger WHERE direction='out' AND cash=1 AND month=? GROUP BY category ORDER BY t DESC LIMIT 1`).bind(month).first().catch(() => null),
-      db.prepare(`SELECT ${SUM_MONEY('amount')} AS t FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`).bind(bmPrev(month)).first().catch(() => null),
-      db.prepare(`SELECT c.party AS party, c.limit_amount AS lim, ${SUM_MONEY('o.price - COALESCE(o.paid,0) - COALESCE(o.written_off,0)')} AS unpaid FROM credit_limits c JOIN orders o ON o.customer = c.party WHERE COALESCE(o.paid,0)+COALESCE(o.written_off,0) < o.price GROUP BY c.party, c.limit_amount ORDER BY unpaid DESC LIMIT 5`).all().catch(() => ({ results: [] }))
-    ])
+    const big = pre.big
+    const prevOut = pre.prevOut
+    const limits = pre.limits
     const bigAmt = round2(num(big && big.t))
     const prevAmt = round2(num(prevOut && prevOut.t))
     if (bigAmt > 0 && prevAmt > 0 && bigAmt > prevAmt * spendX) {
@@ -7464,17 +7500,31 @@ async function bossAlerts(db, month, pl, plPre) {
       }
     }
   } catch (e) {
-    await noteFailDb(db, e, '老板告警')
+    // 判断这一段全是内存计算，出错只能是数据形状不对；记一条日志（不 await，别为了记日志再等一趟库）
+    noteFail(e, '老板告警')
   }
   return out
 }
+
+async function bossAlerts(db, month, pl, plPre) {
+  return bossAlertsOf(month, pl, plPre, await bossAlertsFetch(db, month))
+}
+
 app.get('/boss-board', async (c) => {
   const db = c.env.DB
   const want = String(c.req.query('month') || '').trim()
   const month = RE_YM.test(want) ? want : now().slice(0, 7)
   try {
     const months = bmList12(month)
-    const [pl, plPre, accs, ar, ap, tgt, incRows, cashRows] = await Promise.all([
+    // 第 64 轮：这一屏原来是 12 波（一次数据库往返 = 一波，线上 D1 每趟 80 上下毫秒），
+    // 老板每次打开要等 1 秒多。拆开看是四处串行：
+    //   ① 告警函数内部先把两条设置读了、再并发查三张表（3 波）；
+    //   ② 「往后三个月」表是 3 个月 × 2 条串行查（6 波）；
+    //   ③ 没填到期日的那一条串行查（1 波）；
+    //   ④ 账套名是一个 for 循环里逐本 await（最多 9 波）。
+    // 这些查询之间其实**没有任何依赖**（只用到 month 和字符串），所以全部并成第一波。
+    const fwdMonths = [month, bmNext(month), bmNext(bmNext(month))]
+    const [pl, plPre, accs, ar, ap, tgt, incRows, cashRows, alertPre, fwdRows, noDueR, bossAllow] = await Promise.all([
       plOf(db, month, { includeWriteoff: true, includeAccrual: true }),
       plOf(db, bmPrev(month), { includeWriteoff: true, includeAccrual: true }),
       accountBalances(db),
@@ -7482,7 +7532,14 @@ app.get('/boss-board', async (c) => {
       bossApOpen(db),
       db.prepare('SELECT receive FROM targets WHERE month=?').bind(month).first().catch(() => null),
       db.prepare(`SELECT month AS mk, ${SUM_MONEY('price')} AS v FROM orders WHERE month>=? AND month<=? GROUP BY month`).bind(months[0], month).all().catch(() => ({ results: [] })),
-      db.prepare(`SELECT month AS mk, ${SUM_MONEY("CASE WHEN direction='in' THEN amount ELSE 0 END")} AS i, ${SUM_MONEY("CASE WHEN direction='out' THEN amount ELSE 0 END")} AS o FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND month>=? AND month<=? GROUP BY month`).bind(months[0], month).all().catch(() => ({ results: [] }))
+      db.prepare(`SELECT month AS mk, ${SUM_MONEY("CASE WHEN direction='in' THEN amount ELSE 0 END")} AS i, ${SUM_MONEY("CASE WHEN direction='out' THEN amount ELSE 0 END")} AS o FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND month>=? AND month<=? GROUP BY month`).bind(months[0], month).all().catch(() => ({ results: [] })),
+      bossAlertsFetch(db, month),
+      Promise.all(fwdMonths.map((mF, i) => Promise.all([
+        db.prepare(`SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM orders WHERE ${BOSS_AR_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND ${i === 0 ? "substr(due_date,1,7)<=?" : "substr(due_date,1,7)=?"}`).bind(mF).first().catch(() => null),
+        db.prepare(`SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM payables WHERE ${BOSS_AP_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND ${i === 0 ? "substr(due_date,1,7)<=?" : "substr(due_date,1,7)=?"}`).bind(mF).first().catch(() => null)
+      ]))),
+      db.prepare(`SELECT COUNT(*) n, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS v FROM orders WHERE ${BOSS_AR_OPEN} AND (due_date IS NULL OR due_date='')`).first().catch(() => null),
+      bossBooksOf((c.env.ENV_ALL && c.env.ENV_ALL.DB) || db).catch(() => [1])
     ])
     const incMap = {}
     for (const r of ((incRows && incRows.results) || [])) incMap[String(r.mk)] = round2(num(r.v))
@@ -7500,7 +7557,7 @@ app.get('/boss-board', async (c) => {
     const gap30 = round2(bal - out3)
     const deltaProfit = round2(num(pl.profit_cash) - num(plPre.profit_cash))
     const tgtR = round2(num(tgt && tgt.receive))
-    const alerts = await bossAlerts(db, month, pl, plPre)
+    const alerts = bossAlertsOf(month, pl, plPre, alertPre)
     const lines = []
     // 第 37 轮终版：只有一套口径 —— 收进来的钱减付出去的钱，就是到手。税钱按老板说的照样算。
     // 税那几笔还是单独点一下，只为让老板一眼看到「这个数里有多少是替税局过的账」，
@@ -7542,16 +7599,18 @@ app.get('/boss-board', async (c) => {
     // 全账套通用的老板：给他一份「哪几本账」的清单，一屏里能换着看（只有名字，不带金额）
     let books = []
     try {
-      const allow = await bossBooksOf((c.env.ENV_ALL && c.env.ENV_ALL.DB) || db)
+      const allow = bossAllow || []
       if (allow.length > 1) {
         const cur = num(c.env.BOOK) || 1
-        for (const [id, bdb] of bookDbs(c.env.ENV_ALL || c.env)) {
-          if (allow.indexOf(id) < 0) continue
+        // 第 64 轮：以前是 for 循环里逐本 await（9 本账 = 9 波）；这里并发取名字，只要 1 波。
+        const hit = bookDbs(c.env.ENV_ALL || c.env).filter(([id]) => allow.indexOf(id) >= 0)
+        const got = await Promise.all(hit.map(async ([id, bdb]) => {
           let name = BOOK_DEF_NAMES[id - 1] || ('账套' + id)
           const nr = await bdb.prepare("SELECT value FROM settings WHERE key='book_name'").first().catch(() => null)
           if (nr && nr.value) name = String(nr.value)
-          books.push({ id, name, current: id === cur })
-        }
+          return { id, name, current: id === cur }
+        }))
+        books = got
       }
     } catch (e) { books = [] }
     // 「接下来三个月会不会缺钱」：只用**已开单的到期日**粗算（应收到期收、应付到期付）。
@@ -7565,10 +7624,9 @@ app.get('/boss-board', async (c) => {
     const fwd = []
     let runCash = bal
     for (let i = 0; i < 3; i++) {
-      const mF = i === 0 ? month : bmNext(fwd[i - 1].month)
-      const isFirst = i === 0
-      const ar1 = await db.prepare(`SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM orders WHERE ${BOSS_AR_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND ${isFirst ? "substr(due_date,1,7)<=?" : "substr(due_date,1,7)=?"}`).bind(mF).first().catch(() => null)
-      const ap1 = await db.prepare(`SELECT COALESCE(SUM(amount-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS v FROM payables WHERE ${BOSS_AP_OPEN} AND due_date IS NOT NULL AND due_date<>'' AND ${isFirst ? "substr(due_date,1,7)<=?" : "substr(due_date,1,7)=?"}`).bind(mF).first().catch(() => null)
+      const mF = fwdMonths[i]
+      const ar1 = (fwdRows[i] || [])[0]
+      const ap1 = (fwdRows[i] || [])[1]
       const inV = round2(num(ar1 && ar1.v))
       const outV = round2(num(ap1 && ap1.v))
       runCash = round2(runCash + inV - outV)
@@ -7576,7 +7634,6 @@ app.get('/boss-board', async (c) => {
     }
     // 没填到期日的欠款：三个月测算按到期日排，这部分永远排不进去。
     // 以前它就这么静默消失了（模拟数据里 27 笔、53 万），老板会以为「三个月都够用」。
-    const noDueR = await db.prepare(`SELECT COUNT(*) n, ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS v FROM orders WHERE ${BOSS_AR_OPEN} AND (due_date IS NULL OR due_date='')`).first().catch(() => null)
     const noDue = round2(num(noDueR && noDueR.v))
     const noDueN = num(noDueR && noDueR.n)
     const worst = fwd.reduce((a, x) => (!a || x.cash < a.cash ? x : a), null)
@@ -7725,7 +7782,10 @@ app.get('/me', async (c) => {
   // 先拿到 /me 才会发后面 6 个请求 —— 关键路径上白等 300–600ms，每次打开都等。
   // 它们之间没有任何依赖（mods 的两段也只是「先取后算」，不是「先取后查」），
   // 所以一起发。注意别把 getKey/getStaffKey 的缓存语义改掉：仍然调原来的函数。
-  const [staff, seal, sealAt, staffMods, su, demoEnabledRaw, builtinRow, superEnabledRaw, bookKey, demoBook] = await Promise.all([
+  // 第 64 轮：这一段原来只有第一个 Promise.all 是并发的，后面还有三处串行 ——
+  // 厂名/电话（1 波）、能看哪几本账（1 波）、老板口令开没开（1 波）。/me 每页都要取，
+  // 5 波 = 每翻一页多等 3 次数据库往返。现在全部并进同一波。
+  const [staff, seal, sealAt, staffMods, su, demoEnabledRaw, builtinRow, superEnabledRaw, bookKey, demoBook, titleRow, bossAllow, bossKeyFlag] = await Promise.all([
     getStaffKey(bookDb),
     c.env.DB.prepare("SELECT value FROM settings WHERE key='sealed'").first().catch(() => null),
     c.env.DB.prepare("SELECT value FROM settings WHERE key='sealed_at'").first().catch(() => null),
@@ -7743,7 +7803,10 @@ app.get('/me', async (c) => {
     // 这本账自己有没有独立管理员口令（有的话，主账套口令照样能用）
     (c.env.DB && c.env.DB !== mainDb) ? getKey(c.env.DB) : Promise.resolve(null),
     // 演示账套（示例数据那本）：前端据此把「员工账号/员工权限/客户分给员工」这些入口全藏掉
-    isDemoBook(c).catch(() => false)
+    isDemoBook(c).catch(() => false),
+    role === 'owner' ? getTitle(c.env.DB).catch(() => null) : Promise.resolve(null),
+    bossBooksOf(mainDb).catch(() => [1]),
+    role === 'owner' ? bossKeyOn(mainDb) : Promise.resolve(false)
   ])
   let mods = role === 'staff' ? (staffMods || []) : Object.keys(STAFF_MOD_LABEL)
   if (role === 'staff' && myName && su && String(su.modules || '').trim()) {
@@ -7755,17 +7818,14 @@ app.get('/me', async (c) => {
   const superEnabled = role === 'owner' ? superEnabledRaw : false
   // 第 24 轮 C3：/desk 的催款话术以前拼成「我是这边对一下账」，没有厂名 —— 客户以为是骚扰。
   // 厂名和电话只在老板身份时给（员工不需要，也不该拿到打印抬头）。
-  let shopTitle = '', shopPhone = ''
-  if (role === 'owner') {
-    const t0 = await getTitle(c.env.DB).catch(() => null)
-    shopTitle = String((t0 && t0.title) || '')
-    shopPhone = String((t0 && t0.phone) || '')
-  }
+  // 第 64 轮：这三个数改成跟上面那一波一起取（上面已经 await 完了）。
+  const shopTitle = role === 'owner' ? String((titleRow && titleRow.title) || '') : ''
+  const shopPhone = role === 'owner' ? String((titleRow && titleRow.phone) || '') : ''
   return c.json({
     role,
     boss_role: role === 'boss',
-    boss_scope: (await bossBooksOf(mainDb)).length > 1 ? 'all' : 'own',
-    boss_key_on: role === 'owner' ? await bossKeyOn(mainDb) : false,
+    boss_scope: (bossAllow || []).length > 1 ? 'all' : 'own',
+    boss_key_on: role === 'owner' ? !!bossKeyFlag : false,
     shop_title: shopTitle,
     shop_phone: shopPhone,
     book: String(c.env.BOOK || '1'),
@@ -12518,13 +12578,16 @@ app.get('/party-capital', async (c) => {
   const scopeCond = sc.on ? ' AND customer IN (SELECT party FROM party_staff WHERE staff = ?)' : ''
   const scB = sc.on ? [sc.name] : []
 
-  const cur1 = await db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid, ${SUM_MONEY('COALESCE(written_off,0)')} AS wo, COUNT(*) AS cnt FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(from, endM, ...scB).all()
-  const last1 = await db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(yFrom, yTo, ...scB).all()
+  // 第 64 轮：三条查询互不依赖，以前是串行 await（线上 = 排三次队，每趟 ~85ms）。
+  const [cur1, last1, openRows] = await Promise.all([
+    db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid, ${SUM_MONEY('COALESCE(written_off,0)')} AS wo, COUNT(*) AS cnt FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(from, endM, ...scB).all(),
+    db.prepare(`SELECT ${PDISP('customer')} AS customer, ${SUM_MONEY('price')} AS amt, ${SUM_MONEY('COALESCE(paid,0)')} AS paid FROM orders WHERE month>=? AND month<=?${scopeCond} GROUP BY ${PKEY('customer')}`).bind(yFrom, yTo, ...scB).all(),
   // 第 29 轮（规模压测查出来的）：以前这里带 `AND month<=本月`，于是「未来月份的单」
   // （预开票、提前录的下月单）不算进欠款 —— 排行榜总额比账龄/看板少了一截
   // （6262 单的库上差 443 万），老板两个页面看到两个「被欠总额」。
   // 欠款是「此刻还欠多少」，跟月份窗口无关，所以这里去掉月份条件，和 /aging、老板屏对齐。
-  const openRows = await db.prepare(`SELECT ${PDISP('customer')} AS customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(COALESCE(NULLIF(due_date,''), created_at)) AS oldest FROM orders WHERE ${BOSS_AR_OPEN}${scopeCond} GROUP BY ${PKEY('customer')}`).bind(...scB).all()
+    db.prepare(`SELECT ${PDISP('customer')} AS customer, COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS unpaid, COUNT(*) AS open_cnt, MIN(COALESCE(NULLIF(due_date,''), created_at)) AS oldest FROM orders WHERE ${BOSS_AR_OPEN}${scopeCond} GROUP BY ${PKEY('customer')}`).bind(...scB).all(),
+  ])
 
   const map = new Map()
   const slot = (k) => { if (!map.has(k)) map.set(k, { party: k, amt: 0, paid: 0, wo: 0, cnt: 0, unpaid: 0, open_cnt: 0, oldest: '', last_amt: 0, last_paid: 0 }); return map.get(k) }
@@ -12823,8 +12886,6 @@ async function partyMonthRows(db, cols, months) {
 async function monthAuditData(db, month, type) {
   const cols = partyAmtCols(type === 'ap' ? 'ap' : 'ar')
   const prev = monthsBack(month, 3)
-  const map = await partyMonthRows(db, cols, prev.concat([month]))
-  const amtOf = (p, m) => (map[p] && map[p][m] ? map[p][m].amt : 0)
   const items = []
   // 第 38 轮：「这个月只有上月一半」在月初是必然的 —— 12 月 1 号打开，谁都是「只记了 3200，
   // 前 3 个月平均 8000，少了一半以上」，一条假警报。按月进度折一下再比：
@@ -12835,6 +12896,31 @@ async function monthAuditData(db, month, type) {
   const dimNow = new Date(Number(todayS.slice(0, 4)), Number(todayS.slice(5, 7)), 0).getDate() || 30
   const frac = curIsThisMonth ? Math.max(0.03, Math.min(1, domNow / dimNow)) : 1
   const paceNote = curIsThisMonth && frac < 0.99 ? `（${month} 才过 ${domNow} 天，按进度折算）` : ''
+  // monthsBack 返回的是数组（它是给 prev 用的），这里只要上一个月那一个字符串
+  const lastM = monthsBack(month, 1)[0]
+  // 第 64 轮：这四条查询彼此不依赖（逐家逐月、月初节奏、同额重复、逾期照开），
+  // 以前是串行 await —— 线上等于排四次队，每趟 ~85ms。并进一个 Promise.all。
+  const [map, earlyR, dupR, odR] = await Promise.all([
+    partyMonthRows(db, cols, prev.concat([month])),
+    curIsThisMonth
+      ? db.prepare(`SELECT COALESCE(${cols.who},'') AS p, substr(created_at,1,7) AS m,
+        MIN(CAST(substr(created_at,9,2) AS INTEGER)) AS d, COUNT(*) AS n
+        FROM ${cols.tbl} WHERE substr(created_at,1,7) IN (${prev.map(() => '?').join(',')}) GROUP BY p, m`).bind(...prev).all()
+      : null,
+    db.prepare(`SELECT COALESCE(${cols.who},'') AS p,
+      ROUND(COALESCE(${cols.amt},0),2) AS amt, COUNT(*) AS cnt
+    FROM ${cols.tbl} WHERE substr(created_at,1,7)=? AND COALESCE(${cols.amt},0) > 0
+    GROUP BY p, ROUND(COALESCE(${cols.amt},0),2) HAVING COUNT(*) >= 2`).bind(month).all(),
+    cols.isAr
+      ? db.prepare(`SELECT customer AS p,
+        SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)) AS owe, MIN(created_at) AS first_at
+      FROM orders WHERE price - COALESCE(paid,0) - COALESCE(written_off,0) > 0.005
+        AND substr(created_at,1,7) < ?
+        AND date(created_at) <= date('now', '-${AUDIT_OVERDUE_DAYS} day')
+      GROUP BY customer`).bind(month).all()
+      : null,
+  ])
+  const amtOf = (p, m) => (map[p] && map[p][m] ? map[p][m].amt : 0)
 
   // 第 52 轮：月初别把「本月还没开单」当漏录。
   // 实测 2 万单的库：12 月 1 号打开月体检，251 家客户里 191 家被报「这月一张单都没有」，
@@ -12846,8 +12932,6 @@ async function monthAuditData(db, month, type) {
   //   · 已经过去的月份 → 数据是齐的，照旧逐家报。
   // 这样「月中到底几天没单该报」不用拍阈值，让历史自己说话。
   const earlyQuiet = []
-  // monthsBack 返回的是数组（它是给 prev 用的），这里只要上一个月那一个字符串
-  const lastM = monthsBack(month, 1)[0]
   // 第 59 轮：光看「上月同期有没有单」还是不够 —— 一家一个月才做一两单，落在 1~3 号的概率
   // 本来就有 10%，于是 12 月 3 号打开月体检，251 家里 57 家被报「这月一张单都没有」，
   // 全是「他上个月正好 2 号开过一单」这种巧合。要真算「节奏」，得看**最近 3 个月里
@@ -12859,11 +12943,7 @@ async function monthAuditData(db, month, type) {
   // 改成按每家自己的**开单日**算：取他最近 3 个月每个月最早那张单是几号，取中位数当「他一般几号开单」，
   // 再留 3 天宽限。今天还没到他平时开单的日子 + 3 天，就不叫漏录。
   // 每月 1 号做月结的客户（最早单日 = 1）→ 4 号还没单就报；平时 15 号才开单的 → 18 号才报。
-  const earlyRows = curIsThisMonth
-    ? ((await db.prepare(`SELECT COALESCE(${cols.who},'') AS p, substr(created_at,1,7) AS m,
-        MIN(CAST(substr(created_at,9,2) AS INTEGER)) AS d, COUNT(*) AS n
-        FROM ${cols.tbl} WHERE substr(created_at,1,7) IN (${prev.map(() => '?').join(',')}) GROUP BY p, m`).bind(...prev).all()).results || [])
-    : []
+  const earlyRows = (earlyR && earlyR.results) || []
   const EARLY_GRACE = 3
   const earlyMap = {}
   earlyRows.forEach((r) => {
@@ -12925,10 +13005,7 @@ async function monthAuditData(db, month, type) {
   })
 
   // ④ 同月同额重复：同一家、同一金额出现 2 次以上
-  const dupRows = (await db.prepare(`SELECT COALESCE(${cols.who},'') AS p,
-      ROUND(COALESCE(${cols.amt},0),2) AS amt, COUNT(*) AS cnt
-    FROM ${cols.tbl} WHERE substr(created_at,1,7)=? AND COALESCE(${cols.amt},0) > 0
-    GROUP BY p, ROUND(COALESCE(${cols.amt},0),2) HAVING COUNT(*) >= 2`).bind(month).all()).results || []
+  const dupRows = (dupR && dupR.results) || []
   dupRows.forEach((r) => {
     const p = String(r.p || '（未填单位）')
     items.push({
@@ -12939,12 +13016,7 @@ async function monthAuditData(db, month, type) {
 
   // ⑤ 逾期仍在开单（只有应收有这回事）
   if (cols.isAr) {
-    const od = (await db.prepare(`SELECT customer AS p,
-        SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)) AS owe, MIN(created_at) AS first_at
-      FROM orders WHERE price - COALESCE(paid,0) - COALESCE(written_off,0) > 0.005
-        AND substr(created_at,1,7) < ?
-        AND date(created_at) <= date('now', '-${AUDIT_OVERDUE_DAYS} day')
-      GROUP BY customer`).bind(month).all()).results || []
+    const od = (odR && odR.results) || []
     od.forEach((r) => {
       const p = String(r.p || '（未填单位）')
       const cur = amtOf(p, month)
@@ -13720,7 +13792,19 @@ app.get('/tax-summary', async (c) => {
   const db = c.env.DB
   const m = String(c.req.query('month') || '').slice(0, 7) || month()
   const one = async (sql) => (await db.prepare(sql).bind(m).first()) || {}
-  const [sin, sout, nin, nout] = await Promise.all([
+  // 第 64 轮：这一页原来 5 波（4 条汇总 → 账户维度 → 没票明细 → 上缴 → …），现在并成 1 波。
+  const byAccQ = db.prepare(`SELECT COALESCE(a.name,'现金') AS name,
+      COALESCE(SUM(CASE WHEN l.direction='in' THEN l.amount ELSE 0 END),0) AS in_amt,
+      COALESCE(SUM(CASE WHEN l.direction='out' THEN l.amount ELSE 0 END),0) AS out_amt,
+      COALESCE(SUM(CASE WHEN l.direction='in' AND COALESCE(l.inv_state,'')='yes' THEN l.tax ELSE 0 END),0) AS tax_in,
+      COALESCE(SUM(CASE WHEN l.direction='out' AND COALESCE(l.inv_state,'')='yes' THEN l.tax ELSE 0 END),0) AS tax_out,
+      SUM(CASE WHEN l.inv_state='no' THEN 1 ELSE 0 END) AS no_inv
+    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE l.month=? AND l.ref_type<>'tax_remit' GROUP BY name ORDER BY name`).bind(m).all().catch(() => ({ results: [] }))
+  const noRowsQ = db.prepare(`SELECT l.id, l.direction, l.amount, l.category, l.remark, COALESCE(a.name,'现金') AS account,
+      substr(l.created_at,1,10) AS date, l.ref_type, l.ref_id
+    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id
+    WHERE l.month=? AND l.inv_state='no' ORDER BY l.created_at DESC, l.id DESC LIMIT 20`).bind(m).all().catch(() => ({ results: [] }))
+  const [sin, sout, nin, nout, byAccR, noRowsR, remitR, embR] = await Promise.all([
     // 税额只算「有票」的行：没票的支出本来就不能抵，把它的税额算进「进项」会让人以为能少交税，
     // 下面的文案却又写着「没票的支出不能抵税」，两句话互相打脸。
     // 第 37 轮：n 改成「真有税的行数」。以前 COUNT(*) 把整月所有收入都数进去，
@@ -13730,32 +13814,29 @@ app.get('/tax-summary', async (c) => {
     // 不排掉的话「进项税 ¥0（付 2 笔）」这种话就是假的 —— 那两笔是自己交的税，不是采购。
     one("SELECT COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')='yes' THEN tax ELSE 0 END),0) AS t, COALESCE(SUM(amount),0) AS a, COALESCE(SUM(CASE WHEN COALESCE(tax,0)<>0 OR ref_type='tax_ap' THEN 1 ELSE 0 END),0) AS n, COALESCE(SUM(CASE WHEN COALESCE(inv_state,'')<>'yes' THEN tax ELSE 0 END),0) AS tn FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=?"),
     one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='in' AND month=? AND inv_state='no'"),
-    one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=? AND inv_state='no'")
+    one("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND ref_type<>'tax_remit' AND month=? AND inv_state='no'"),
+    byAccQ,
+    noRowsQ,
+    // 第 64 轮：上缴税金、含税单税额这两条以前排在后面单独 await（又多两波）—— 并进来。
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(${SUM_MONEY('amount')},0) AS a FROM ledger WHERE ref_type='tax_remit' AND direction='out' AND month=?`).bind(m).first().catch(() => ({})),
+    db.prepare(`SELECT COALESCE(SUM(CASE WHEN tax_kind='含税' THEN COALESCE(tax_amt,0) ELSE 0 END),0) AS a,
+      COALESCE(SUM(CASE WHEN tax_kind='含税' THEN 1 ELSE 0 END),0) AS n FROM orders WHERE month=?`).bind(m).first().catch(() => ({}))
   ])
   const salesTax = round2(num(sin.t))
   const buyTax = round2(num(sout.t))
   const taxNoSales = round2(num(sin.tn))
   const taxNoBuy = round2(num(sout.tn))
   // 账户维度：G行（对公）大部分有票、N行（个人户）多半没票，一眼能看出钱从哪走、票跟没跟
-  const byAcc = (await db.prepare(`SELECT COALESCE(a.name,'现金') AS name,
-      COALESCE(SUM(CASE WHEN l.direction='in' THEN l.amount ELSE 0 END),0) AS in_amt,
-      COALESCE(SUM(CASE WHEN l.direction='out' THEN l.amount ELSE 0 END),0) AS out_amt,
-      COALESCE(SUM(CASE WHEN l.direction='in' AND COALESCE(l.inv_state,'')='yes' THEN l.tax ELSE 0 END),0) AS tax_in,
-      COALESCE(SUM(CASE WHEN l.direction='out' AND COALESCE(l.inv_state,'')='yes' THEN l.tax ELSE 0 END),0) AS tax_out,
-      SUM(CASE WHEN l.inv_state='no' THEN 1 ELSE 0 END) AS no_inv
-    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE l.month=? AND l.ref_type<>'tax_remit' GROUP BY name ORDER BY name`).bind(m).all()).results || []
+  const byAcc = byAccR.results || []
   // 没票的明细（最多 20 条）：这才是要盯的
-  const noRows = (await db.prepare(`SELECT l.id, l.direction, l.amount, l.category, l.remark, COALESCE(a.name,'现金') AS account,
-      substr(l.created_at,1,10) AS date, l.ref_type, l.ref_id
-    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id
-    WHERE l.month=? AND l.inv_state='no' ORDER BY l.created_at DESC, l.id DESC LIMIT 20`).bind(m).all()).results || []
+  const noRows = noRowsR.results || []
   const noOutAmt = round2(num(nout.a))
   const noInAmt = round2(num(nin.a))
   const net = round2(salesTax - buyTax)
   // 第 36 轮：上缴税金是另一条线。以前「交了多少税」这个账本里根本没有 ——
   // 交税只能记成「支出·税金」，利润被吃掉，而这里还在说「这个月大概要交 130」，
   // 明明上午刚交过。现在把上缴单独取出来，算「还该交多少」。
-  const remitRow = (await db.prepare(`SELECT COUNT(*) AS n, COALESCE(${SUM_MONEY('amount')},0) AS a FROM ledger WHERE ref_type='tax_remit' AND direction='out' AND month=?`).bind(m).first()) || {}
+  const remitRow = remitR || {}
   const remit = round2(num(remitRow.a))
   const remitCnt = num(remitRow.n)
   const due = round2(net - remit)
@@ -13769,10 +13850,9 @@ app.get('/tax-summary', async (c) => {
   // 第 37 轮补：含税单的税是随货款一起收进来的，不走「另外收」这条线。
   // 这块钱不在 hold 里（hold 只算另外收付的税），但要让人知道「有票的单里还藏着多少税」，
   // 否则老板看到「手上压着 ¥0」会以为这个月一点税都不用交。
-  const embR = (await db.prepare(`SELECT COALESCE(SUM(CASE WHEN tax_kind='含税' THEN COALESCE(tax_amt,0) ELSE 0 END),0) AS a,
-      COALESCE(SUM(CASE WHEN tax_kind='含税' THEN 1 ELSE 0 END),0) AS n FROM orders WHERE month=?`).bind(m).first()) || {}
-  const taxEmbedded = round2(num(embR.a))
-  const taxEmbeddedCnt = num(embR.n)
+  const embRow = embR || {}
+  const taxEmbedded = round2(num(embRow.a))
+  const taxEmbeddedCnt = num(embRow.n)
   // 主句按「实际收付」讲：收到多少、付出多少、上缴多少、还压着多少。
   // 「有票/没票」只作为括号里的备查信息，不再是主角 —— 老板说了不管申报口径。
   const inN = num(sin.n), outN = num(sout.n)
@@ -15849,7 +15929,7 @@ app.get('/month-brief', async (c) => {
   //    （趋势算上月利润用的就是 monthPL 的公式，见下面 tMap 那段）。
   // 结果：一个月度简报从 20 条 SQL 降到 13 条。
   const m0 = monthAdd(m + '-01', -5).slice(0, 7)
-  const [ttl, cur, acc, cash, tOrd, tLed, tWo] = await Promise.all([
+  const [ttl, cur, acc, cash, tOrd, tLed, tWo, topIn, topOut, topOrder, overCust, dueAp] = await Promise.all([
     getTitle(db),
     monthPL(db, m),
     accountBalances(db),
@@ -15861,7 +15941,14 @@ app.get('/month-brief', async (c) => {
       ${SUM_MONEY("CASE WHEN direction='in' AND cash=1 AND " + CASH_OP_EXCLUDE + " THEN amount ELSE 0 END")} cash_in_op,
       ${SUM_MONEY("CASE WHEN direction='out' AND cash=1 AND " + CASH_OP_EXCLUDE + " THEN amount ELSE 0 END")} cash_out_op
       FROM ledger WHERE month BETWEEN ? AND ? GROUP BY month`).bind(m0, m).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT substr(created_at,1,7) mk, COALESCE(SUM(amount),0) wo FROM writeoffs WHERE ref_type='order' AND substr(created_at,1,7) BETWEEN ? AND ? GROUP BY substr(created_at,1,7)").bind(m0, m).all().catch(() => ({ results: [] }))
+    db.prepare("SELECT substr(created_at,1,7) mk, COALESCE(SUM(amount),0) wo FROM writeoffs WHERE ref_type='order' AND substr(created_at,1,7) BETWEEN ? AND ? GROUP BY substr(created_at,1,7)").bind(m0, m).all().catch(() => ({ results: [] })),
+    // 第 64 轮：这五条「挑出本月最大的那笔」以前排在第二个 Promise.all（第二波）——
+    // 它们跟上面七条一样只依赖 m/m0，并进来省一趟排队（线上 ~85ms）。
+    db.prepare(`SELECT amount, remark, created_at FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
+    db.prepare(`SELECT amount, category, remark, created_at FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
+    db.prepare("SELECT customer, item_name, price, created_at FROM orders WHERE month=? ORDER BY price DESC LIMIT 1").bind(m).first(),
+    db.prepare("SELECT customer, SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(created_at) AS oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY left DESC LIMIT 1").first(),
+    db.prepare("SELECT supplier, SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(due_date) AS due FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY left DESC LIMIT 1").first()
   ])
   const title = (ttl && ttl.title) || '加工厂'
   const tMap = {}
@@ -15875,14 +15962,6 @@ app.get('/month-brief', async (c) => {
     // 上月「赚了多少」用同一套真钱口径（收 − 付，含税钱），不能只比收款总额
     profit: round2(num(pe.cash_in_op) - num(pe.cash_out_op))
   }
-  const q1 = async (sql, ...b) => num(((await db.prepare(sql).bind(...b).first()) || {}).v)
-  const [topIn, topOut, topOrder, overCust, dueAp] = await Promise.all([
-    db.prepare(`SELECT amount, remark, created_at FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
-    db.prepare(`SELECT amount, category, remark, created_at FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
-    db.prepare("SELECT customer, item_name, price, created_at FROM orders WHERE month=? ORDER BY price DESC LIMIT 1").bind(m).first(),
-    db.prepare("SELECT customer, SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(created_at) AS oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY left DESC LIMIT 1").first(),
-    db.prepare("SELECT supplier, SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(due_date) AS due FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY left DESC LIMIT 1").first()
-  ])
   const dCash = round2(cash.in - cash.out)
   // 第 16 轮 A5：同一页两句话口径必须一致。cashMonth 只排了「内部转账」，还含代收代付的税金；
   // 而利润里的「到手」是纯经营口径（税金不算）。差值就是税金，单独说出来，别让两个数看起来打架。
@@ -16027,30 +16106,39 @@ app.get('/loss-book', async (c) => {
 app.get('/year-customers', async (c) => {
   const db = c.env.DB
   const y = String(c.req.query('year') || now().slice(0, 4))
-  const { results: g } = await db.prepare(
-    `SELECT customer AS party, COUNT(*) AS cnt, COALESCE(SUM(price),0) AS income,
-            COALESCE(SUM(COALESCE(cost,0)),0) AS cost, COALESCE(SUM(paid),0) AS paid,
-            COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) AS unpaid,
-            MIN(substr(created_at,1,10)) AS first_day, MAX(substr(created_at,1,10)) AS last_day
-       FROM orders WHERE substr(created_at,1,4)=? GROUP BY customer ORDER BY income DESC`
-  ).bind(y).all()
-  const { results: bym } = await db.prepare(
-    "SELECT customer AS party, month AS m, COALESCE(SUM(price),0) AS s FROM orders WHERE substr(created_at,1,4)=? GROUP BY customer, m"
-  ).bind(y).all()
+  // 第 64 轮：这页原来 3 波（按客户汇总 → 按月分布 → 年度费用聚合），
+  // 三条查询之间没有依赖（都是按年份聚合），并成一波。
+  const [gR, bymR, yAggR, titleR] = await Promise.all([
+    db.prepare(
+      `SELECT customer AS party, COUNT(*) AS cnt, COALESCE(SUM(price),0) AS income,
+              COALESCE(SUM(COALESCE(cost,0)),0) AS cost, COALESCE(SUM(paid),0) AS paid,
+              COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) AS unpaid,
+              MIN(substr(created_at,1,10)) AS first_day, MAX(substr(created_at,1,10)) AS last_day
+         FROM orders WHERE substr(created_at,1,4)=? GROUP BY customer ORDER BY income DESC`
+    ).bind(y).all(),
+    db.prepare(
+      "SELECT customer AS party, month AS m, COALESCE(SUM(price),0) AS s FROM orders WHERE substr(created_at,1,4)=? GROUP BY customer, m"
+    ).bind(y).all(),
+    db.prepare(`SELECT
+        (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ${COST_EXP_WHERE} AND substr(created_at,1,4)=?) yexp,
+        (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ref_type='amort' AND substr(created_at,1,4)=?) yamort,
+        (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ref_type='dep' AND substr(created_at,1,4)=?) ydep,
+        (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ref_type='debt_int' AND substr(created_at,1,4)=?) yaccr,
+        (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='order' AND substr(COALESCE(month,substr(created_at,1,7)),1,4)=?) ywo,
+        (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='payable' AND substr(COALESCE(month,substr(created_at,1,7)),1,4)=?) ywog`)
+      .bind(y, y, y, y, y, y).first().catch(() => ({})),
+    // 第 64 轮：抬头以前在拼 text 时才 await（第二波）—— 一起取，省一趟。
+    getTitle(db)
+  ])
+  const g = gR.results || []
+  const bym = bymR.results || []
   const map = {}
   for (const r of bym) { (map[r.party] = map[r.party] || {})[r.m.slice(5)] = round2(num(r.s)) }
   // 第 10 轮 C1：这一页以前的「利润」只扣了材料成本（其实是毛利），却和别处的「净利」放一起比。
   // 现在：每家客户那一行仍然是毛利（无法把工资水电摊到客户头上），
   // 但整页再给一个「年度净利（权责口径）」——用一条年度聚合把现金费用/摊销/折旧/预提/坏账核销都算上，
   // 口径与 plOf 一致。
-  const yAgg = ((await db.prepare(`SELECT
-      (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ${COST_EXP_WHERE} AND substr(created_at,1,4)=?) yexp,
-      (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ref_type='amort' AND substr(created_at,1,4)=?) yamort,
-      (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ref_type='dep' AND substr(created_at,1,4)=?) ydep,
-      (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE ref_type='debt_int' AND substr(created_at,1,4)=?) yaccr,
-      (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='order' AND substr(COALESCE(month,substr(created_at,1,7)),1,4)=?) ywo,
-      (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='payable' AND substr(COALESCE(month,substr(created_at,1,7)),1,4)=?) ywog`)
-    .bind(y, y, y, y, y, y).first()) || {})
+  const yAgg = yAggR || {}
   const totalIncome = round2(g.reduce((a, x) => a + num(x.income), 0))
   const totalProfit = round2(g.reduce((a, x) => a + num(x.income) - num(x.cost), 0))
   const totalUnpaid = round2(g.reduce((a, x) => a + num(x.unpaid), 0))
@@ -16097,7 +16185,7 @@ app.get('/year-customers', async (c) => {
     if (one) advice.push({ tone: 'warn', text: `${one.party} 今年只做过 1 单（¥${one.income}），可以问一句明年还有没有活。` })
   }
   const text = [
-    `【${(await getTitle(db)).title}】${y} 年从谁那儿赚的`,
+    `【${(titleR || {}).title || '加工厂'}】${y} 年从谁那儿赚的`,
     `全年接单 ¥${totalIncome}，毛利 ¥${totalProfit}，${rows.length} 家客户，还欠 ¥${totalUnpaid}`,
     ...rows.slice(0, 10).map((x) => `${x.rank}. ${x.party}　¥${x.income}（占 ${x.share}%，毛利 ${x.margin_pct}%${x.unpaid > 0 ? `，欠 ¥${x.unpaid}` : ''}）`),
     top3 >= 70 ? `· 前 3 家占 ${top3}%，客户偏集中` : `· 前 3 家占 ${top3}%`,
@@ -17728,13 +17816,24 @@ app.get('/dunning-report', async (c) => {
   const col = isAr ? 'customer' : 'supplier'
   const amt = isAr ? 'price' : 'amount'
   const OPEN = `${amt}-COALESCE(paid,0)-COALESCE(written_off,0)`
-  const duns = (await db.prepare("SELECT id, party, COALESCE(type,'ar') t, note, promise_date, created_at FROM dunning_log WHERE substr(created_at,1,7)=? ORDER BY created_at").bind(mm).all().catch(() => ({ results: [] }))).results || []
-  const mine = duns.filter((d) => (String(d.t || 'ar') === 'ap' ? 'ap' : 'ar') === type)
   const paySql = isAr
     ? "SELECT o.customer AS party, substr(l.created_at,1,10) AS d, l.amount AS a FROM ledger l JOIN orders o ON l.ref_type='order' AND l.ref_id=o.id WHERE l.direction='in' AND l.month=?"
     : "SELECT p.supplier AS party, substr(l.created_at,1,10) AS d, l.amount AS a FROM ledger l JOIN payables p ON l.ref_type='payable' AND l.ref_id=p.id WHERE l.direction='out' AND l.month=?"
-  const pays = (await db.prepare(paySql).bind(mm).all().catch(() => ({ results: [] }))).results || []
-  const openRows = (await db.prepare(`SELECT ${col} AS party, COALESCE(SUM(${OPEN}),0) left_amt FROM ${tbl} WHERE ${OPEN}>0.005 GROUP BY ${col}`).all().catch(() => ({ results: [] }))).results || []
+  // 第 64 轮：这四处（本月的催收记录、本月回款流水、未结清单、信用台账）原来是一条一条 await 的，
+  // 这一页因此要 6 波数据库往返（线上约 0.5 秒）。它们只用到 month 和 type，没有依赖，并成一波。
+  const [dunsR, paysR, openR, cb, prevDun, prevPayR] = await Promise.all([
+    db.prepare("SELECT id, party, COALESCE(type,'ar') t, note, promise_date, created_at FROM dunning_log WHERE substr(created_at,1,7)=? ORDER BY created_at").bind(mm).all().catch(() => ({ results: [] })),
+    db.prepare(paySql).bind(mm).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT ${col} AS party, COALESCE(SUM(${OPEN}),0) left_amt FROM ${tbl} WHERE ${OPEN}>0.005 GROUP BY ${col}`).all().catch(() => ({ results: [] })),
+    creditBook(db, type).catch(() => ({ rows: [] })),
+    // 第 64 轮：上月那两个数只依赖 pm，原来排在这一波之后（又多一趟）—— 并进来。
+    db.prepare("SELECT COUNT(*) n FROM dunning_log WHERE substr(created_at,1,7)=?").bind(pm).first().catch(() => null),
+    db.prepare(paySql).bind(pm).all().catch(() => ({ results: [] }))
+  ])
+  const duns = dunsR.results || []
+  const mine = duns.filter((d) => (String(d.t || 'ar') === 'ap' ? 'ap' : 'ar') === type)
+  const pays = paysR.results || []
+  const openRows = openR.results || []
   const leftMap = {}
   openRows.forEach((r) => { leftMap[norm(r.party)] = round2(num(r.left_amt)) })
   const payMap = {}
@@ -17746,7 +17845,6 @@ app.get('/dunning-report', async (c) => {
   }
   const today = todayIso()
   const gmap = {}
-  const cb = await creditBook(db, type).catch(() => ({ rows: [] }))
   for (const r of (cb.rows || [])) gmap[norm(r.party)] = r.grade
   // 逐家算：催了几次、首催日、催后收回多少、现在还欠、失约几次
   const byParty = {}
@@ -17798,8 +17896,7 @@ app.get('/dunning-report', async (c) => {
   const brokenN = rows.filter((x) => x.state === 'broken').length
   const perTime = times ? round2(recovered / times) : 0
   // 上月对比
-  const prevDun = (await db.prepare("SELECT COUNT(*) n FROM dunning_log WHERE substr(created_at,1,7)=?").bind(pm).first().catch(() => null))
-  const prevPay = (await db.prepare(paySql.replace('=?', '=?')).bind(pm).all().catch(() => ({ results: [] }))).results || []
+  const prevPay = prevPayR.results || []
   const prevPaid = round2(prevPay.reduce((a, x) => a + num(x.a), 0))
   const pTimes = num(prevDun && prevDun.n)
   const advice = []
@@ -18952,12 +19049,17 @@ app.get('/due-schedule', async (c) => {
   const sc = await scopeOwn(c)
   if (sc.on) { try { await partyStaffTable(db) } catch (e) { noteFail(e, '·到期表客户归属') } }
   const scope = sc.on ? { on: true, sql: `${col} IN (SELECT party FROM party_staff WHERE staff=?)`, binds: [sc.name] } : null
-  const r = await dueRows(db, type, num(c.req.query('months')) || 6, (c.req.query('party') || '').trim(), c.req.query('limit'), c.req.query('offset'), scope, c.req.query('q'))
+  // 第 64 轮：电话表与催款记录跟「到期明细」互不依赖，以前是等明细回来才发 —— 一起发，省一趟。
+  const pProf = partyProfMap(db).catch((e) => { noteFail(e, '到期表·电话'); return {} })
+  const pDun = partyDunMap(db, type).catch((e) => { noteFail(e, '到期表·催款记录'); return {} })
+  const [r, phMap, dunMap] = await Promise.all([
+    dueRows(db, type, num(c.req.query('months')) || 6, (c.req.query('party') || '').trim(), c.req.query('limit'), c.req.query('offset'), scope, c.req.query('q')),
+    pProf,
+    pDun
+  ])
   // 第 23 轮 C3：催款要拨号、要记「我催过了」。电话存在 party_profiles，
   // 催款记录在 dunning_log —— 以前这两样只有手机上看得到，电脑上只能翻微信找号码。
   // 第 24 轮 B5：两张表改走 30 秒缓存（同 party_terms），失败照旧记 noteFail 并当空。
-  const phMap = await partyProfMap(db).catch((e) => { noteFail(e, '到期表·电话'); return {} })
-  const dunMap = await partyDunMap(db, type).catch((e) => { noteFail(e, '到期表·催款记录'); return {} })
   r.rows.forEach((x) => {
     const pf = phMap[norm(x.party)] || {}
     const dn = dunMap[norm(x.party)] || {}
@@ -23153,8 +23255,15 @@ app.get('/flows', async (c) => {
   if (kw) { cond.push("(COALESCE(l.category,'') LIKE ? OR COALESCE(l.remark,'') LIKE ? OR COALESCE(a.name,'') LIKE ?)"); b.push('%' + kw + '%', '%' + kw + '%', '%' + kw + '%') }
   const where = cond.join(' AND ')
   const sql = "SELECT l.id, l.direction, l.amount, l.category, l.remark, l.ref_type, l.ref_id, l.created_at, l.inv_state, l.inv_no, l.tax, COALESCE(l.cash,1) AS cash, COALESCE(a.name,'') AS account, (l.account_id IS NULL OR l.account_id=0) AS no_acc FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE " + where + ' ORDER BY l.created_at DESC, l.id DESC LIMIT ' + lim
-  const st = b.length ? db.prepare(sql).bind(...b) : db.prepare(sql)
-  const raw = (await st.all()).results || []
+  // 第 64 轮：列表和合计两条查询互不依赖（同一份 where/绑定），以前串行两波 —— 并成一波。
+  const aggSqlX = `SELECT l.direction AS d, COALESCE(NULLIF(TRIM(l.category),''),'') AS c, COALESCE(l.ref_type,'') AS rt,
+    COALESCE(l.cash,1) AS cash, COALESCE(SUM(l.amount),0) AS s, COUNT(*) AS n
+    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE ${where} GROUP BY l.direction, c, rt, cash`
+  const [rawR, aggR] = await Promise.all([
+    (b.length ? db.prepare(sql).bind(...b) : db.prepare(sql)).all(),
+    (b.length ? db.prepare(aggSqlX).bind(...b) : db.prepare(aggSqlX)).all()
+  ])
+  const raw = rawR.results || []
   const rows = raw.map((r) => ({
     id: r.id,
     date: String(r.created_at || '').slice(0, 10),
@@ -23183,10 +23292,7 @@ app.get('/flows', async (c) => {
   // 实测省不出东西（2 万单的库上 /flows?limit=8 是 3ms、limit=300 是 7ms），
   // 但把 total_in / total_out / net / total_count 全变成 0，调用方分不清「真的是 0」和「没算」。
   // 合计必须永远算：这是这一屏对外的口径承诺（本月收多少、付多少、净多少）。
-  const aggSql = `SELECT l.direction AS d, COALESCE(NULLIF(TRIM(l.category),''),'') AS c, COALESCE(l.ref_type,'') AS rt,
-    COALESCE(l.cash,1) AS cash, COALESCE(SUM(l.amount),0) AS s, COUNT(*) AS n
-    FROM ledger l LEFT JOIN accounts a ON a.id=l.account_id WHERE ${where} GROUP BY l.direction, c, rt, cash`
-  const agg = ((await (b.length ? db.prepare(aggSql).bind(...b) : db.prepare(aggSql)).all()).results) || []
+  const agg = aggR.results || []
   const catOf = (rt) => (rt === 'order' ? '货款' : rt === 'payable' ? '货款' : rt === 'advance' ? '预收预付' : rt === 'loan' ? '借支' : rt === 'debt' ? '借款' : (rt === 'tax_ar' || rt === 'tax_ap' || rt === 'tax_remit') ? '税金' : rt === 'other_in' ? '其他收入' : '未分类')
   let ti = 0
   let to = 0

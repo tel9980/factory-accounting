@@ -70,6 +70,8 @@ jobs:
         run: npm ci
         working-directory: backend
       - run: node scripts/test-book4.mjs
+      # 数据库往返波数：自己起本机版，量每个接口排了几趟队列（线上 D1 一趟 80~100ms）
+      - run: node scripts/test-query-waves.mjs
       # 定时任务回归：worker 的 scheduled() 4 条 cron 各跑一遍（自包含，不依赖外部服务）
       - run: node scripts/test-cron.mjs
       # 离线件套一把跑完（run-all.mjs --offline = scripts/run-all.mjs 里的 OFFLINE 清单）。
