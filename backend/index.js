@@ -9724,6 +9724,14 @@ ${FAVICON_LINK}
  .btn.gray{background:#e7eaee;color:#24292f}
  .btn.sm{padding:7px 12px;font-size:13px}
  .btn:disabled{opacity:.5;cursor:not-allowed}
+ /* 第 63 轮：几个「小号」下拉（账套切换、账套、报表类型）以前把 font-size 写在内联样式里，
+   内联优先级高，移动端的 16px 规则压不住 —— 手机上点一下还是会放大。改成 class。 */
+ .mini{font-size:13px}
+ /* 第 63 轮：手机底部常驻两条最常用的动作 —— 以前 390px 屏上 KPI 排成一列 6 张，
+    「快速记一笔」被压到 1000px 以下，一屏之内一个能点的按钮都没有。 */
+ #qbar{display:none;position:fixed;left:0;right:0;bottom:0;z-index:60;gap:8px;padding:8px 10px;
+   background:rgba(255,255,255,.97);border-top:1px solid #e5e7eb;box-shadow:0 -2px 10px rgba(0,0,0,.07)}
+ #qbar .btn{flex:1;padding:12px 10px;font-size:15px}
  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
  input[type=month],input[type=password]{padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px;font-family:inherit}
  #gate input{width:100%;box-sizing:border-box;margin-bottom:10px}
@@ -9739,6 +9747,18 @@ ${FAVICON_LINK}
  .links a{display:inline-block;margin:0 14px 8px 0;color:#1f6feb;text-decoration:none;font-size:14px}
  .links a:hover{text-decoration:underline}
  @media (max-width:640px){
+   /* 第 63 轮：输入框一律 ≥16px。小于 16px 一聚焦，iOS 会把整页放大而且不缩回 ——
+      老板每填一个框都得捏一下屏幕。勾选框/单选框不算（它们是点选的，另用 width/height 放大）。 */
+   input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}
+   .mini{font-size:16px}
+   /* 第 63 轮：KPI 从一列 6 张改成两列 3 行，把「快速记一笔」从 1000px 提到一屏附近 */
+   .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+   .stat{padding:11px 12px}
+   /* 第 63 轮：两列之后，320px 屏上一格只有 145px，而「¥14,811,777.74」这种数字
+     是连着写的、不肯断，会把整页顶宽 18px。数字允许在必要时断行，窄屏再缩一号。 */
+   .stat .v{overflow-wrap:anywhere}
+   body{padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+   #qbar{display:flex;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
    /* 第 19 轮 D16：触控下限 44px。以前 .btn 约 39px、.btn.sm 约 32px、
       勾选框是 13px 原生尺寸 —— 20 家要一个个点，点偏一格就漏打一家。 */
    .btn{padding:12px 16px}
@@ -9748,9 +9768,24 @@ ${FAVICON_LINK}
       卡片撑破、右上角「发确认/催过了」被切掉看不见 —— 给表格自己一个横向滚动容器。 */
    #dueBox, #apBox, #undoBox{overflow-x:auto;-webkit-overflow-scrolling:touch}
    #dueBox table, #apBox table, #undoBox table{min-width:560px}
+   /* 第 63 轮：320px 窄屏上「最近记的几笔」那张 6 列表没包滚动容器，把整页撑宽 18px
+      （页面能左右拖、按钮错位）。给它自己滚。 */
+   #recent{overflow-x:auto;-webkit-overflow-scrolling:touch}
+   #recent table{min-width:420px}
+   /* 第 63 轮：表格里的单号是可点的链接，但只有 19px 高 —— 手指点不中。
+     用负 margin 把点击区撑到 ~37px，又不改变行高和排版。 */
+   #recent td a, .tb td a{display:inline-block;padding:9px 4px;margin:-9px -4px}
+   /* 第 63 轮：「其它」那三行链接只有 23px 高，同样是手指点不中 */
+   .links a{display:flex;align-items:center;min-height:44px}
+ }
+ /* 第 63 轮：320px 的老机器（还不少）—— 两列 KPI 每格只有 145px，数字缩一号才不至于顶出去 */
+ @media (max-width:360px){
+   .stat{padding:9px 10px}
+   .stat .v{font-size:16px}
+   .stat .k,.stat .n2{font-size:11.5px}
  }
 </style></head><body><div class="wrap">
-<h1>📊 电脑看账台 <select id="bookSel" onchange="switchBook(this.value)" style="display:none;font-size:13px;font-weight:400;padding:3px 8px;border:1px solid #d1d5db;border-radius:6px;background:#fff;color:#374151;vertical-align:middle"></select> <span id="bookTag" style="font-size:14px;font-weight:400;color:#6b7280"></span></h1>
+<h1>📊 电脑看账台 <select id="bookSel" class="mini" onchange="switchBook(this.value)" style="display:none;font-weight:400;padding:3px 8px;border:1px solid #d1d5db;border-radius:6px;background:#fff;color:#374151;vertical-align:middle"></select> <span id="bookTag" style="font-size:14px;font-weight:400;color:#6b7280"></span></h1>
 <div class="sub">看账 + 记收款/记支出（改单、删单、月结还是在小程序里）</div>
 <!-- 第 20 轮 C3：以前报错里让人「点刷新」，可这一页根本没有刷新按钮；
      也从不显示「这些数是什么时候的」，老板盯着半小时前的数字做决定。 -->
@@ -9996,6 +10031,10 @@ ${FAVICON_LINK}
   </div>
 </div>
 </div>
+<div id="qbar">
+  <button class="btn" onclick="tab('recv')">💰 记收款</button>
+  <button class="btn gray" onclick="tab('exp')">💸 记支出</button>
+</div>
 <script>window.__SRV_MONTH='${month()}';window.__SRV_TODAY='${now().slice(0,10)}'</script>
 <script src="/static/desk.js?v=${WEB_VER}"></script>
 </body></html>`))
@@ -10029,6 +10068,7 @@ ${FAVICON_LINK}
  .toast{position:fixed;left:50%;transform:translateX(-50%);top:10px;z-index:99;display:none;
    max-width:92vw;padding:10px 16px;border-radius:10px;font-size:14px;line-height:1.5;
    background:#1f2937;color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.18)}
+ .mini{font-size:15px}
  .toast.ok{background:#12643a}
  .toast.bad{background:#a4262c}
  /* 第 24 轮 C10：手机上这一页以前完全没有断点，两个输入框各 min-width:220px 就撑出屏幕 */
@@ -10037,6 +10077,12 @@ ${FAVICON_LINK}
    .card{padding:16px 14px;border-radius:10px}
    .row{gap:8px}
    input[type=password],input[type=text]{min-width:0;flex:1 1 100%}
+   /* 第 63 轮：输入框 ≥16px，否则 iOS 一聚焦就整页放大且缩不回来 */
+   input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px;max-width:100%;box-sizing:border-box}
+   /* 第 63 轮：三个 <input type=file> 默认宽度跟着浏览器走，320px 屏上是 302px，
+      比卡片宽 6px，把整页顶宽 8px */
+   input[type=file]{max-width:100%;box-sizing:border-box}
+   .mini{font-size:16px}
    .row button{flex:1 1 auto}
    table{font-size:13px}
    th,td{padding:6px 4px}
@@ -10212,7 +10258,7 @@ ${FAVICON_LINK}
 <div class="card">
   <h2>4. 整账套（换公司 / 换电脑）</h2>
   <div class="row">
-    <select id="bk" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px;font-size:15px">
+    <select id="bk" class="mini" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px">
       <option value="1">主账套</option>
     </select>
     <button class="p" onclick="bookOut()">导出这本账（下载 JSON）</button>
@@ -10241,7 +10287,7 @@ ${FAVICON_LINK}
 <div class="card">
   <h2>5. 报表存档（存成 Excel，随时能翻）</h2>
   <div class="row">
-    <select id="ak" onchange="kindChg()" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px;font-size:15px">
+    <select id="ak" class="mini" onchange="kindChg()" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px">
       <option value="daily">日报（某一天）</option>
       <option value="monthly" selected>月报（某个月，全套 8 张表）</option>
       <option value="yearly">年报（某一年）</option>
@@ -12516,7 +12562,9 @@ app.get('/party-capital', async (c) => {
   return c.json({
     ok: true, months: n, from, to: endM, line,
     total_open: totalOpen, total_open_t: bossFm(totalOpen), top5, top5_t: bossFm(top5), top5_pct: pct5,
-    rows: rows.slice(0, 100), top, slower
+    // 第 63 轮：以前只回 rows.slice(0,100)，没有总数 —— 251 家客户的账上，
+    // 老板看到的「客户卡」列表其实是截断的，页面上也没人知道少了 151 家。
+    rows: rows.slice(0, 100), rows_total: rows.length, top, slower
   })
 })
 

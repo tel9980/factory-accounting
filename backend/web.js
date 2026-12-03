@@ -94,6 +94,8 @@ table.t tr:hover td{background:#fcfcfd}
 .heat td.h.z{color:#b9bec6}
 .rowbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 @media(max-width:640px){
+ /* 第 63 轮：输入框 ≥16px —— 小于 16px 时 iOS 一聚焦就把整页放大，缩不回来 */
+ input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}
  .wrap{padding:10px 10px 50px}
  .kpi .v{font-size:19px}
  nav.tabs{order:3;width:100%;overflow-x:auto;flex-wrap:nowrap}
@@ -513,7 +515,9 @@ function load(){
       h+='</div>';
     }
     // 应收 / 应付
-    h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">';
+    // 第 63 轮：minmax(320px,…) 在 320px 窄屏上比容器还宽（容器只有 300），
+    // 两张「欠最多的客户/供应商」卡片把整页顶宽 10px。min() 里套 100% 就自动让到容器宽。
+    h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr))">';
     h+=topTable('欠最多的客户', ar.top, 'party', 'unpaid', 'days', '天', ar.total, ar.over90, ar.count, '应收');
     h+=topTable('欠最多的供应商', ap.top, 'party', 'unpaid', 'due', '到期', ap.total, 0, ap.count, '应付');
     h+='</div>';

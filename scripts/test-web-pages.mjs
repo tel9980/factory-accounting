@@ -248,6 +248,33 @@ console.log('\n[4c] 看账台：千分位 + 「最近 7 天要付」是全量')
   eq('due7_count 也一起给（前端文案要用）', Number(apAll.due7_count) >= 20, true)
 }
 
+// ── 4d. 手机上的四件事：字号、首屏按钮、常驻条、窄屏不溢出 ──
+// 第 63 轮：这几条全是「手机上用不了」的硬伤，靠人工量像素才发现，进 CI 才不会再退回去。
+console.log('\n[4d] 手机端：输入框 ≥16px、首屏能点、底部常驻、320px 不溢出')
+{
+  const dk = await page('/desk')
+  isTrue('看账台有底部常驻条（记收款 / 记支出）', dk.text.includes('id="qbar"') && dk.text.includes("tab('recv')") && dk.text.includes("tab('exp')"))
+  isTrue('看账台移动端输入框 ≥16px（小于 16px 时 iOS 一聚焦就整页放大）',
+    hasCss(dk.text, 'input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}'))
+  isTrue('看账台的「小号下拉」用 class 让位给 16px（内联 font-size 压不住媒体查询）',
+    hasCss(dk.text, '.mini{font-size:13px}') && hasCss(dk.text, '.mini{font-size:16px}'))
+  isTrue('看账台移动端 KPI 排两列（一列 6 张会把第一个按钮压到 1000px 以下）',
+    hasCss(dk.text, '.stats{grid-template-columns:repeat(2,minmax(0,1fr))'))
+  isTrue('看账台 320px 断点在（数字缩一号，否则 ¥14,811,777.74 顶出屏幕）', hasCss(dk.text, 'max-width:360px'))
+  isTrue('「最近记的几笔」自己滚（6 列表在 320px 上会撑破整页）', hasCss(dk.text, '#recent{overflow-x:auto'))
+  isTrue('表格里的单号点击区撑大了（19px 高的链接手指点不中）', hasCss(dk.text, 'padding:9px 4px;margin:-9px -4px'))
+
+  const pc = await page('/pc')
+  isTrue('/pc 的输入框也 ≥16px', hasCss(pc.text, 'input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px;max-width:100%'))
+  isTrue('/pc 的 <input type=file> 不许超出卡片（默认 302px 会顶宽整页）', hasCss(pc.text, 'input[type=file]{max-width:100%'))
+  isTrue('/pc 的两个下拉用 .mini 而不是内联字号', pc.text.includes('id="bk" class="mini"') && pc.text.includes('id="ak" class="mini"'))
+
+  const boss = await page('/web/boss')
+  isTrue('老板屏的共用样式里输入框 ≥16px', hasCss(boss.text, 'input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}'))
+  isTrue('老板屏两张客户榜卡片在 320px 上让到容器宽（minmax(min(320px,100%),1fr)）',
+    boss.text.includes('minmax(min(320px,100%),1fr)'))
+}
+
 // ── 5. 单个对账单：单号 + 应结日、改账期就失效 ──
 console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不开')
 {
@@ -303,9 +330,24 @@ console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不�
   const vWo = mSum(pick(/本期核销\/豁免<\/td><td class="n">([^<]+)/))
   const vClose = mSum(pick(/期末应收<\/b><\/td><td class="n big">([^<]+)/))
   isTrue('对账单五个数加减对得上（期初+新增+已收+核销=期末）', Math.abs(vOpen + vAdd + vGot + vWo - vClose) < 0.02)
-  const pc1 = await call('GET', '/party-capital?months=12')
-  const rowCap = ((pc1.d && pc1.d.rows) || []).find((r) => String(r.party || '').replace(/[\s\u3000\u00a0]+/g, '') === CUST.replace(/[\s\u3000\u00a0]+/g, ''))
-  isTrue('对账单期末应收 = 客户卡上的欠款（两个页面一个数）', !!rowCap && Math.abs(vClose - Number(rowCap.unpaid)) < 0.02)
+  // 第 63 轮：原来从 /party-capital 的 rows 里找这家 —— 那个接口按欠款排只回前 100 家，
+  // 2 万单的库上有 251 家，这家小额客户根本不在前 100，断言就假红。改成按定义自己算：
+  // 翻完 /ar?status=open 全量，把这家现在还欠的逐笔加起来。
+  const capTotal = Number(((await call('GET', '/party-capital?months=12')).d || {}).rows_total)
+  isTrue('/party-capital 说明自己一共多少家（不再静默截断前 100）', capTotal >= 1)
+  let owe = 0
+  for (let off = 0; off < 20000; off += 200) {
+    const pg = (await call('GET', '/ar?status=open&limit=200&offset=' + off)).d || {}
+    // /ar 回的是裸数组（不是 {rows}），以前这里写 pg.rows 直接拿到 undefined →
+    // 循环第一圈就 break，owe 恒为 0，断言假红。
+    const rs = Array.isArray(pg) ? pg : (pg.rows || [])
+    for (const r of rs) {
+      if (String(r.customer || '').replace(/[\s\u3000\u00a0]+/g, '') !== CUST.replace(/[\s\u3000\u00a0]+/g, '')) continue
+      owe += Math.max(0, Number(r.price || 0) - Number(r.paid || 0) - Number(r.written_off || 0))
+    }
+    if (rs.length < 200) break
+  }
+  isTrue('对账单期末应收 = 这个客户现在实际欠的（逐笔相加）', Math.abs(vClose - owe) < 0.02)
   isTrue('期初应收不是「整张单金额」（历史已收要扣掉）', vOpen <= vClose + 0.02 || Math.abs(vOpen - vClose) < 0.02)
 }
 
@@ -465,9 +507,12 @@ console.log('\n[10] 电脑端：能记一笔、带账套号、批量去重')
   eq('批量链接把重复的名字去掉了（2 家）', l1.d && l1.d.count, 2)
   isTrue('批量链接带上 type', /type=ar/.test(String((l1.d || {}).url || '')))
   // 第 60 轮：批量打对账单会校验单位在不在（名字打错的不印 0 元那张），先记一笔应付
-  const apNew = await call('POST', '/payables', { supplier: '某供应商', remark: '批量打印测试', amount: 300, date: MM + '-07' })
+  // 第 63 轮：这个名字以前写死 —— 同一本账上跑第二遍会撞「同天同额同单位」判重（409），
+  // 断言就假红。造数一律带时间戳。
+  const supTag = '某供应商' + Date.now().toString(36).slice(-4)
+  const apNew = await call('POST', '/payables', { supplier: supTag, remark: '批量打印测试', amount: 300, date: MM + '-07' })
   eq('先记一笔应付（不然后面要测的「名字在不在」过不去）', apNew.status, 200)
-  const l2 = await call('GET', '/statements-print-link?month=' + MM + '&type=ap&parties=' + encodeURIComponent('某供应商'))
+  const l2 = await call('GET', '/statements-print-link?month=' + MM + '&type=ap&parties=' + encodeURIComponent(supTag))
   isTrue('应付也能批量打（以前 type 写死应收）', l2.status === 200 && /type=ap/.test(String((l2.d || {}).url || '')))
   const p2 = await page(pathOf((l2.d || {}).url))
   isTrue('应付批量页能打开', p2.status === 200 && !/name="fa-error"/.test(p2.text))
