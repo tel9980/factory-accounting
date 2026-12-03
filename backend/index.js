@@ -5095,24 +5095,28 @@ app.patch('/prepaids/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-app.delete('/prepaids/:id', async (c) => {
-  const id = c.req.param('id')
-  const db = c.env.DB
+// 撤一笔预付（付房东/待摊）。id 是 prepaids.id。抽成函数，供 DELETE /ledger/:id 分派。
+async function delPrepaidById(db, id) {
   const p = await db.prepare('SELECT * FROM prepaids WHERE id=?').bind(id).first()
-  if (!p) return c.json({ error: '没找到' }, 404)
+  if (!p) return { status: 404, body: { error: '没找到（可能已经撤过了，刷新一下）' } }
   // 第 10 轮 D1：删预付会连带删掉它的付款流水和摊销流水。
   // 以前这里既不查月结锁、也不看流水落在哪个月 → 能在已结账的月份里把账抹掉，
   // 结果是「月报上那笔还在，明细里没了」，永远对不平。
   const amorts = await db.prepare("SELECT month, created_at FROM ledger WHERE ref_type IN ('prepaid','amort') AND ref_id=?").bind(id).all()
   const months = [String(p.start_date || p.created_at || '').slice(0, 7), ...(amorts.results || []).map((l) => String(l.month || (l.created_at || '').slice(0, 7)))]
   const lockM = await anyMonthLocked(db, months)
-  if (lockM) return c.json({ error: `这笔预付在 ${lockM} 有过账，那个月已结账锁定，删了报表就对不上了（先解锁 ${lockM}）`, code: 'month_locked' }, 403)
+  if (lockM) return { status: 403, body: { error: `这笔预付在 ${lockM} 有过账，那个月已结账锁定，删了报表就对不上了（先解锁 ${lockM}）`, code: 'month_locked' } }
   // 删预付和删它的流水放一批：以前分两步，流水那步失败就留下「预付没了、钱还挂着」的账
   await db.batch([
     db.prepare('DELETE FROM prepaids WHERE id=?').bind(id),
     db.prepare("DELETE FROM ledger WHERE ref_type IN ('prepaid','amort') AND ref_id=?").bind(id)
   ])
-  return c.json({ ok: true })
+  return { status: 200, body: { ok: true } }
+}
+
+app.delete('/prepaids/:id', async (c) => {
+  const out = await delPrepaidById(c.env.DB, c.req.param('id'))
+  return c.json(out.body, out.status)
 })
 
 app.post('/run-amort', async (c) => {
@@ -8586,19 +8590,24 @@ app.post('/advances', async (c) => {
   return c.json({ ok: true, id: aid })
 })
 
-app.delete('/advances/:id', async (c) => {
-  const id = c.req.param('id')
-  const db = c.env.DB
+// 撤一笔预收/预付（id 是 advances.id，不是流水 id）。抽成函数是为了让
+// DELETE /ledger/:id 也能按 ref_type 分派过来（第 58 轮）。
+async function delAdvanceById(db, id) {
   const ad = await db.prepare('SELECT * FROM advances WHERE id=?').bind(id).first()
-  if (!ad) return c.json({ error: '记录不存在' }, 404)
-  if (num(ad.used) > 0) return c.json({ error: '已经抵扣过，不能删' }, 400)
-  if (await isMonthLocked(db, (ad.created_at || '').slice(0, 7))) return c.json({ error: '该记录所在月份已结账锁定' }, 403)
+  if (!ad) return { status: 404, body: { error: '这笔预收/预付不存在（可能已经撤过了，刷新一下）' } }
+  if (num(ad.used) > 0) return { status: 400, body: { error: '这笔预收已经抵扣过一部分了，不能直接撤；先把它抵掉的那张单改回来' } }
+  if (await isMonthLocked(db, (ad.created_at || '').slice(0, 7))) return { status: 403, body: { error: '该记录所在月份已结账锁定' } }
   await db.batch([
     db.prepare('DELETE FROM advances WHERE id=?').bind(id),
     db.prepare("DELETE FROM ledger WHERE ref_type='advance' AND ref_id=?").bind(id)
   ])
   await logAudit(db, '删除预收预付', ad.party, `${ad.party} ¥${ad.amount}`)
-  return c.json({ ok: true })
+  return { status: 200, body: { ok: true } }
+}
+
+app.delete('/advances/:id', async (c) => {
+  const out = await delAdvanceById(c.env.DB, c.req.param('id'))
+  return c.json(out.body, out.status)
 })
 
 // 用预收款抵扣应收单（不动现金，只冲往来）
@@ -15413,16 +15422,20 @@ app.post('/incomes', async (c) => {
 })
 
 // 记错了要能撤。/ledger/:id 只认支出那几种 ref_type，所以这里单独开一条。
-app.delete('/incomes/:id', async (c) => {
-  const db = c.env.DB
-  const id = c.req.param('id')
+// 撤一笔「其他收入」/ 客户另付的税点（id 是流水 id）。抽成函数，供 DELETE /ledger/:id 分派。
+async function delIncomeById(db, id) {
   const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND direction='in' AND (ref_type='other_in' OR (ref_type='tax_ar' AND COALESCE(ref_id,0)=0))").bind(id).first()
-  if (!l) return c.json({ error: '这笔其他收入不存在（客户货款的收款要回单据上撤）' }, 404)
-  if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return c.json({ error: '这笔收入所在月份已结账锁定' }, 403)
+  if (!l) return { status: 404, body: { error: '这笔其他收入不存在（客户货款的收款要回单据上撤）' } }
+  if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return { status: 403, body: { error: '这笔收入所在月份已结账锁定' } }
   await intoTrash(db, 'ledger', l.id, l, uid())
   await db.prepare('DELETE FROM ledger WHERE id=?').bind(id).run()
   await logAudit(db, '删除其他收入', l.category || '其他', `${l.category || '其他'} ¥${num(l.amount)} 已撤回`)
-  return c.json({ ok: true })
+  return { status: 200, body: { ok: true } }
+}
+
+app.delete('/incomes/:id', async (c) => {
+  const out = await delIncomeById(c.env.DB, c.req.param('id'))
+  return c.json(out.body, out.status)
 })
 
 // 固定支出（工资、房租等每月自动记）
@@ -22542,15 +22555,13 @@ app.delete('/payables/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-// 删除支出流水（仅现付支出）
-app.delete('/ledger/:id', async (c) => {
-  const id = c.req.param('id')
-  const db = c.env.DB
+// 删除支出流水（仅现付支出）。抽成函数，供 DELETE /ledger/:id 分派。
+async function delExpenseLedger(db, id) {
   // 第 36 轮：上缴税金（tax_remit）也要能删 —— 记错了得能撤。
   // 但它不是「支出」：删掉只影响税金线的「已上缴」，不影响利润（本来就没进成本）。
   const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND ref_type IN ('expense','fixed','tax_remit')").bind(id).first()
-  if (!l) return c.json({ error: '支出记录不存在' }, 404)
-  if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return c.json({ error: '该支出所在月份已结账锁定' }, 403)
+  if (!l) return { status: 404, body: { error: '支出记录不存在（可能已经撤过了，刷新一下）' } }
+  if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return { status: 403, body: { error: '该支出所在月份已结账锁定' } }
   const b = uid()
   await intoTrash(db, 'ledger', l.id, l, b)
   // 「报销冲借支」是 cash=0 的 expense，ref_id 指向那笔 loan：删了它必须把 loans.used 退回去，
@@ -22567,7 +22578,41 @@ app.delete('/ledger/:id', async (c) => {
   } else {
     await logAudit(db, '删除支出', l.category || '其他', `${l.category || '其他'} ¥${l.amount}${loan ? '（同时把这笔报销冲掉的借支退回去了）' : ''}`)
   }
-  return c.json({ ok: true })
+  return { status: 200, body: { ok: true } }
+}
+
+// 第 58 轮：网页端「最近记的几笔」每行都有「撤掉」，但以前这里只认支出那三种 ref_type，
+// 于是其他收入 / 税点 / 内部转账 / 预收 这四类点「撤掉」全是 404「支出记录不存在」——
+// 用户看到的是「记错了撤不掉」。改成按 ref_type 分派到各自真正的删除逻辑：
+//   order / payable / tax_ap / 带单号的 tax_ar → 400，让人回单据上撤（撤了流水单子还欠着钱，账就乱了）
+//   advance → 撤预收/预付，transfer → 撤转账，prepaid/amort → 撤预付，
+//   other_in / ref_id=0 的 tax_ar → 撤其他收入，其余 → 原来的支出逻辑
+app.delete('/ledger/:id', async (c) => {
+  const id = c.req.param('id')
+  const db = c.env.DB
+  const l = await db.prepare('SELECT * FROM ledger WHERE id=?').bind(id).first()
+  if (!l) return c.json({ error: '这笔流水不存在（可能已经撤过了，刷新一下）' }, 404)
+  const rt = String(l.ref_type || '')
+  const rid = num(l.ref_id)
+  let out
+  if (rt === 'order') {
+    return c.json({ error: '这笔是客户的货款，挂在单据上：点开那张单，用「改单」把收款改掉，别在这儿撤', code: 'go_to_order' }, 400)
+  } else if (rt === 'payable' || rt === 'tax_ap') {
+    return c.json({ error: '这笔是付给供应商的钱，挂在应付单上：点开那张应付单去改，别在这儿撤', code: 'go_to_payable' }, 400)
+  } else if (rt === 'tax_ar' && rid > 0) {
+    return c.json({ error: '这笔是收款时一起记的税点，挂在单据上：点开那张单去改', code: 'go_to_order' }, 400)
+  } else if (rt === 'advance') {
+    out = await delAdvanceById(db, rid)
+  } else if (rt === 'transfer') {
+    out = await delTransferById(db, rid)
+  } else if (rt === 'prepaid' || rt === 'amort') {
+    out = await delPrepaidById(db, rid)
+  } else if (rt === 'other_in' || (rt === 'tax_ar' && rid === 0)) {
+    out = await delIncomeById(db, id)
+  } else {
+    out = await delExpenseLedger(db, id)
+  }
+  return c.json(out.body, out.status)
 })
 
 // 回收站列表（按批聚合）
@@ -25887,14 +25932,13 @@ app.get('/transfers', async (c) => {
   return c.json(rows.map((r) => ({ ...r, from_name: nm(r.from_id), to_name: nm(r.to_id) })))
 })
 
-app.delete('/transfers/:id', async (c) => {
-  const id = c.req.param('id')
-  const db = c.env.DB
+// 撤一笔内部转账（id 是 transfers.id）。抽成函数，供 DELETE /ledger/:id 分派。
+async function delTransferById(db, id) {
   const tr = await db.prepare('SELECT * FROM transfers WHERE id=?').bind(num(id)).first()
-  if (!tr) return c.json({ error: '这笔转账不存在' }, 404)
+  if (!tr) return { status: 404, body: { error: '这笔转账不存在（可能已经撤过了，刷新一下）' } }
   // 删转账会同时删掉两条流水 → 那个月的账户余额就变了，所以不能动已结账的月份
   const tm = (tr.created_at || '').slice(0, 7)
-  if (await isMonthLocked(db, tm)) return c.json({ error: `${tm} 已结账锁定，先解锁再删这笔转账`, code: 'month_locked' }, 403)
+  if (await isMonthLocked(db, tm)) return { status: 403, body: { error: `${tm} 已结账锁定，先解锁再删这笔转账`, code: 'month_locked' } }
   // 进回收站（其它删除都进，这里以前漏了 → 误删没法还原）
   const tb = uid()
   const rows = (await db.prepare("SELECT * FROM ledger WHERE ref_type='transfer' AND ref_id=?").bind(num(id)).all()).results
@@ -25905,7 +25949,12 @@ app.delete('/transfers/:id', async (c) => {
     db.prepare('DELETE FROM transfers WHERE id=?').bind(num(id))
   ])
   await logAudit(db, '删除内部转账', '', `#${id} ¥${round2(num(tr.amount))}`)
-  return c.json({ ok: true })
+  return { status: 200, body: { ok: true } }
+}
+
+app.delete('/transfers/:id', async (c) => {
+  const out = await delTransferById(c.env.DB, c.req.param('id'))
+  return c.json(out.body, out.status)
 })
 
 

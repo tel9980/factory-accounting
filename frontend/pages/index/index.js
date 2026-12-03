@@ -5698,7 +5698,7 @@ Page({
   delFlow(e) {
     const id = e.currentTarget.dataset.id
     wx.showModal({
-      title: '删掉这笔？', content: '这笔记错了就删掉，单据上已收/已付的金额会一起调回来。',
+      title: '删掉这笔？', content: '这笔记错了就撤掉，账上的数字会跟着变回去。（货款、付供应商这种挂在单据上的钱，要回那张单去改）',
       success: (r) => {
         if (!r.confirm) return
         this.req({ url: API_BASE + '/ledger/' + id, method: 'DELETE', success: () => { wx.showToast({ title: '删掉了', icon: 'none' }); this.loadFlows(); this.refresh() } })

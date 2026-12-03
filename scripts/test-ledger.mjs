@@ -251,9 +251,96 @@ const main = async () => {
     const types = Array.from(new Set(cbRows.map((x) => String(x.ref_type || '')).filter(Boolean)))
     const mapRef = { order: 'order', payable: 'payable', advance: 'advance', loan: 'loan', loan_return: 'loanReturn',
       prepaid: 'prepaid', expense: 'expense', fixed: 'expense', dispose: 'dispose', dep: 'expense', amort: 'expense',
-      debt: 'debt', debt_int: 'debt', transfer: 'other', tax_ar: 'tax', tax_ap: 'tax' }
+      debt: 'debt', debt_int: 'debt', transfer: 'other', tax_ar: 'tax', tax_ap: 'tax',
+      // 第 58 轮补：其他收入 / 上缴税金 也要有桥接行承接（other_in 行在第 55 轮就加了，这里漏了映射）
+      other_in: 'other_in', tax_remit: 'tax' }
     const unmapped = types.filter((t) => !mapRef[t])
     eq('P5 账本里每种 ref_type 都有桥接行承接', unmapped.join(',') || '无未归类', '无未归类')
+  }
+
+  // ── P6. 「撤掉」按钮：每一类流水都要能撤，挂在单据上的要回单据改 ──
+  // 第 58 轮实测：/desk 的「最近记的几笔」每行都有「撤掉」，但 DELETE /ledger/:id 只认支出那三种
+  // ref_type，其他收入 / 税点 / 内部转账 / 预收 点了全是 404「支出记录不存在」——用户看到的是「记错了撤不掉」。
+  console.log('\n［P6］撤掉：五类流水都能撤，单据上的钱回单据改')
+  {
+    const cashOf = async () => num0(((await get('/kpi')).d || {}).cash_now)
+    const rowsOf = async () => (((await get('/flows?month=' + M + '&limit=300')).d || {}).rows || [])
+    const findRow = async (pred) => (await rowsOf()).filter(pred)[0]
+
+    // ① 其他收入
+    const c0 = await cashOf()
+    const inc1 = await post('/incomes', { amount: 321.77, category: '废料', party: '撤掉测试', remark: 'P6', date: TODAY, confirm_dup: true })
+    eq('P6 记其他收入 321.77', inc1.status, 200)
+    const rInc = await findRow((r) => r.ref_type === 'other_in' && Math.abs(num0(r.amount) - 321.77) < 0.01)
+    eq('P6 /flows 里能看到这笔其他收入', !!rInc, true)
+    const uInc = await call('DELETE', '/ledger/' + (rInc ? rInc.id : 0))
+    eq('P6 撤其他收入 → 200（以前是 404）', uInc.status, 200)
+    near('P6 撤完现金退回去', (await cashOf()) - c0, 0, 0.01)
+
+    // ② 客户另付的税点（ref_id=0 的 tax_ar）
+    const inc2 = await post('/incomes', { amount: 88.55, category: '税点', party: '撤掉测试', remark: 'P6税', date: TODAY, confirm_dup: true })
+    eq('P6 记税点 88.55', inc2.status, 200)
+    const rTax = await findRow((r) => r.ref_type === 'tax_ar' && num0(r.ref_id) === 0 && Math.abs(num0(r.amount) - 88.55) < 0.01)
+    eq('P6 /flows 里能看到这笔税点', !!rTax, true)
+    const taxIn0 = num0(((await get('/tax-summary')).d || {}).tax_in)
+    const uTax = await call('DELETE', '/ledger/' + (rTax ? rTax.id : 0))
+    eq('P6 撤税点 → 200（以前是 404）', uTax.status, 200)
+    near('P6 税费台账的「另外收到的税」跟着少 88.55', taxIn0 - num0(((await get('/tax-summary')).d || {}).tax_in), 88.55, 0.01)
+
+    // ③ 内部转账（删一条会连带删两条流水）
+    const accs2 = ((await get('/accounts')).d || {}).accounts || []
+    if (accs2.length >= 2) {
+      const tr = await post('/transfers', { from: num0(accs2[0].id), to: num0(accs2[1].id), amount: 77.33, date: TODAY, remark: 'P6转账' })
+      eq('P6 记内部转账 77.33', tr.status, 200)
+      const rTr = await findRow((r) => r.ref_type === 'transfer' && Math.abs(num0(r.amount) - 77.33) < 0.01)
+      eq('P6 /flows 里能看到这笔转账', !!rTr, true)
+      const cTr = await cashOf()
+      const uTr = await call('DELETE', '/ledger/' + (rTr ? rTr.id : 0))
+      eq('P6 撤转账 → 200（以前是 404）', uTr.status, 200)
+      near('P6 转账进出对冲，撤完现金不变', (await cashOf()) - cTr, 0, 0.01)
+      const stillTr = (await rowsOf()).filter((r) => r.ref_type === 'transfer' && Math.abs(num0(r.amount) - 77.33) < 0.01)
+      eq('P6 转账两条流水都删干净了', stillTr.length, 0)
+    }
+
+    // ④ 预收
+    const adv = await post('/advances', { party: '撤掉测试预收', amount: 55.44, dir: 'in', date: TODAY })
+    eq('P6 记预收 55.44', adv.status, 200)
+    const rAdv = await findRow((r) => r.ref_type === 'advance' && Math.abs(num0(r.amount) - 55.44) < 0.01)
+    eq('P6 /flows 里能看到这笔预收', !!rAdv, true)
+    const cAdv = await cashOf()
+    const uAdv = await call('DELETE', '/ledger/' + (rAdv ? rAdv.id : 0))
+    eq('P6 撤预收 → 200（以前是 404）', uAdv.status, 200)
+    near('P6 撤预收后现金 −55.44', (await cashOf()) - cAdv, -55.44, 0.01)
+
+    // ⑤ 挂在单据上的钱：不许在这儿撤，要回单据改（否则单子还欠着钱，账就乱了）
+    const o6 = await post('/orders', { customer: '撤掉测试客户', item_name: 'P6', price: 5000, cost: 3000, date: TODAY, confirm_dup: true })
+    eq('P6 开单 5000', o6.status, 200)
+    const oid6 = await pickLast('/ar?status=open&limit=200', 'customer', '撤掉测试客户')
+    if (oid6) {
+      await post('/orders/' + oid6 + '/receive', { amount: 1000, date: TODAY })
+      const rOrd = await findRow((r) => r.ref_type === 'order' && num0(r.ref_id) === num0(oid6))
+      const uOrd = await call('DELETE', '/ledger/' + (rOrd ? rOrd.id : 0))
+      eq('P6 撤货款 → 400（不是 404，也不是真删了）', uOrd.status, 400)
+      eq('P6 提示让人回单据改', /单据/.test(String((uOrd.d || {}).error || '')), true)
+      const stillPaid = num0(((await get('/ar?status=open&limit=200')).d || []).filter((x) => num0(x.id) === num0(oid6))[0]?.paid)
+      near('P6 货款一分没被删掉', stillPaid, 1000, 0.01)
+    }
+
+    const p6 = await post('/payables', { supplier: '撤掉测试供应商', amount: 4000, category: '货款', date: TODAY, confirm_dup: true })
+    eq('P6 记应付 4000', p6.status, 200)
+    const apRow = (((await get('/ap?status=open&limit=200')).d) || []).filter((x) => String(x.supplier || '') === '撤掉测试供应商')[0]
+    if (apRow) {
+      await post('/payables/' + num0(apRow.id) + '/pay', { amount: 800, date: TODAY })
+      const rPay = await findRow((r) => r.ref_type === 'payable' && num0(r.ref_id) === num0(apRow.id))
+      const uPay = await call('DELETE', '/ledger/' + (rPay ? rPay.id : 0))
+      eq('P6 撤付供应商 → 400', uPay.status, 400)
+      eq('P6 提示让人回应付单改', /应付单/.test(String((uPay.d || {}).error || '')), true)
+    }
+
+    // ⑥ 不存在的流水：404 但要是人话
+    const uNo = await call('DELETE', '/ledger/99999999')
+    eq('P6 撤不存在的流水 → 404', uNo.status, 404)
+    eq('P6 404 文案是人话', /不存在/.test(String((uNo.d || {}).error || '')), true)
   }
 
   console.log(`\n=== 口径核验：${pass} 项通过${bad.length ? '，❌ ' + bad.length + ' 项没过' : '，✅ 全过'} ===`)
