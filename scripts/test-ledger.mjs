@@ -303,7 +303,7 @@ const main = async () => {
     }
 
     // ④ 预收
-    const adv = await post('/advances', { party: '撤掉测试预收', amount: 55.44, dir: 'in', date: TODAY })
+    const adv = await post('/advances', { party: '撤掉测试预收', amount: 55.44, type: 'in', date: TODAY })
     eq('P6 记预收 55.44', adv.status, 200)
     const rAdv = await findRow((r) => r.ref_type === 'advance' && Math.abs(num0(r.amount) - 55.44) < 0.01)
     eq('P6 /flows 里能看到这笔预收', !!rAdv, true)
