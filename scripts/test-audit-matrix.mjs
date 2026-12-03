@@ -38,6 +38,7 @@ const D = '丁零元客户' + TAG      // 本月 0 元单 → 0 元单
 const E = '戊重复客户' + TAG      // 本月两张同额 6600 → 重复
 const F = '己欠久客户' + TAG      // 三个月前欠 9000 未付，本月又开 4000 → 逾期仍在开单
 const G = '庚新客户' + TAG        // 只有本月 → 不该被点名
+const H = '辛月底客户' + TAG      // 每月 25 号才开单 → 月中之前不许报「漏录」
 
 const add = async (name, ym, price, extra) => {
   const r = await post('/orders', Object.assign({ customer: name, item_name: '测试件', price: price, date: day(ym, 15) }, extra || {}))
@@ -50,8 +51,13 @@ console.log('\n=== 造数据（往前 ' + P3 + ' / ' + P2 + ' / ' + P1 + '，本
 yes('甲 09 月 5200', (await add(A, P2, 5200)).status === 200)
 yes('甲 10 月 5100', (await add(A, P1, 5100)).status === 200)
 yes('甲 11 月 5000', (await add(A, MONTH, 5000)).status === 200)
-yes('乙 09 月 8000', (await add(B, P2, 8000)).status === 200)
-yes('乙 10 月 8000', (await add(B, P1, 8000)).status === 200)
+// 第 59 轮：乙的单改成每月 1 号 —— 月初漏录规则现在是「按每家自己的开单日算」，
+// 一家 1 号就开单的客户，4 号还没单才叫可疑；单子放 15 号的话，这个断言只有每月 18 号
+// 以后才跑得到，等于大半时间不测。
+yes('乙 09 月 8000（每月 1 号开单）', (await add(B, P2, 8000, { date: day(P2, 1) })).status === 200)
+yes('乙 10 月 8000（每月 1 号开单）', (await add(B, P1, 8000, { date: day(P1, 1) })).status === 200)
+// 辛：每月 25 号才开单的客户。月中之前「本月还没单」是正常的，不许报漏录。
+yes('辛 10 月 3000（每月 25 号开单）', (await add(H, P1, 3000, { date: day(P1, 25) })).status === 200)
 yes('丙 10 月 20000', (await add(C, P1, 20000)).status === 200)
 yes('丙 11 月 3000', (await add(C, MONTH, 3000)).status === 200)
 // 第 33 轮：第二张必须带 confirm_dup —— 「同一客户同金额 2 分钟内再记一张」是
@@ -95,13 +101,22 @@ eq('前三个月回显', JSON.stringify(au.d && au.d.prev_months), JSON.stringif
 // 所以这几天「漏录」不再逐家报，改验那条汇总。
 const DOM = new Date().getDate()
 if (DOM <= 3) {
-  console.log('  ⏭ 跳过「漏录」两条：今天 ' + MONTH + '-' + DOM + '，月初 3 天内不逐家报「这月还没开单」（这是设计）')
+  console.log('  ⏭ 跳过「漏录」两条：今天 ' + MONTH + '-' + DOM + '，乙是每月 1 号开单的，宽限 3 天，4 号才报（这是设计）')
   yes('月初给一条汇总提示', !!at('early', ''), items.filter((x) => x.kind === 'early'))
   yes('汇总提示不算「留意」', (au.d && au.d.counts && au.d.counts.ok) >= 1)
 } else {
   yes('抓到「漏录」', kinds.includes('missing'))
   yes('漏录点的是乙', !!at('missing', B), items.filter((x) => x.kind === 'missing'))
   yes('漏录语气包含「一张单都没有」', !!at('missing', B) && /一张单都没有/.test(at('missing', B).text))
+  // 第 59 轮：漏录要按每家自己的开单日算，不能光看「上月同期开过单」——
+  // 一家一个月做两三单，落进月初几天的概率本来就有一两成，那样会冤枉人。
+  yes('漏录说清「他平时每月几号开单」', !!at('missing', B) && /他平时每月 1 号前后就开单了/.test(at('missing', B).text), at('missing', B))
+}
+// 第 59 轮：每月 25 号才开单的客户，月中之前不许报漏录（今天 3 号/十几号都算正常）
+if (DOM < 28) {
+  yes('月底才开单的客户现在不报漏录', !at('missing', H), items.filter((x) => x.kind === 'missing' && x.party === H))
+} else {
+  console.log('  ⏭ 跳过「月底客户不报」：今天 ' + DOM + ' 号，已经过了辛的开单日 + 宽限，该报了')
 }
 // 第 38 轮：产品上改成了「月初不判骤降」—— 本月才过 1 天就说人家少了一半是瞎猜，
 // /month-audit 现在按进度折算（fraction = 已过天数/本月天数，最少 0.03）。

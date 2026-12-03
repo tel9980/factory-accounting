@@ -12714,12 +12714,36 @@ async function monthAuditData(db, month, type) {
   const earlyQuiet = []
   // monthsBack 返回的是数组（它是给 prev 用的），这里只要上一个月那一个字符串
   const lastM = monthsBack(month, 1)[0]
+  // 第 59 轮：光看「上月同期有没有单」还是不够 —— 一家一个月才做一两单，落在 1~3 号的概率
+  // 本来就有 10%，于是 12 月 3 号打开月体检，251 家里 57 家被报「这月一张单都没有」，
+  // 全是「他上个月正好 2 号开过一单」这种巧合。要真算「节奏」，得看**最近 3 个月里
+  // 有几个月是月初这几天开单**：2 个月以上才叫「他家就是这个节奏」。
+  // 实测同一份 2 万单的库：57 条 → 6 条，剩下的都是每月 1~3 号必开单的老客户。
+  // 第 59 轮再往回收一次：光数「最近 3 个月有几个月在月初开单」还是不够 —— 一家一个月做两三单，
+  // 落进 1~3 号的概率本来就有一两成，于是 12 月 3 号还是报了 32 家（251 家里 12%），
+  // 纯属巧合。真正的问题是「今天 3 号」这件事本身还不构成证据。
+  // 改成按每家自己的**开单日**算：取他最近 3 个月每个月最早那张单是几号，取中位数当「他一般几号开单」，
+  // 再留 3 天宽限。今天还没到他平时开单的日子 + 3 天，就不叫漏录。
+  // 每月 1 号做月结的客户（最早单日 = 1）→ 4 号还没单就报；平时 15 号才开单的 → 18 号才报。
   const earlyRows = curIsThisMonth
-    ? ((await db.prepare(`SELECT COALESCE(${cols.who},'') AS p, COUNT(*) AS n FROM ${cols.tbl}
-        WHERE substr(created_at,1,7)=? AND CAST(substr(created_at,9,2) AS INTEGER) <= ? GROUP BY p`).bind(lastM, domNow).all()).results || [])
+    ? ((await db.prepare(`SELECT COALESCE(${cols.who},'') AS p, substr(created_at,1,7) AS m,
+        MIN(CAST(substr(created_at,9,2) AS INTEGER)) AS d, COUNT(*) AS n
+        FROM ${cols.tbl} WHERE substr(created_at,1,7) IN (${prev.map(() => '?').join(',')}) GROUP BY p, m`).bind(...prev).all()).results || [])
     : []
+  const EARLY_GRACE = 3
   const earlyMap = {}
-  earlyRows.forEach((r) => { earlyMap[String(r.p || '')] = num(r.n) })
+  earlyRows.forEach((r) => {
+    const p = String(r.p || '')
+    const e = earlyMap[p] || (earlyMap[p] = { last: 0, days: [] })
+    if (String(r.m || '') === lastM) e.last += num(r.n)
+    if (num(r.d) > 0) e.days.push(num(r.d))
+  })
+  // 中位数：他一般每月几号开出第一张单
+  const usualDayOf = (p) => {
+    const ds = (earlyMap[p] && earlyMap[p].days || []).slice().sort((a, b) => a - b)
+    if (!ds.length) return 0
+    return ds[Math.floor((ds.length - 1) / 2)]
+  }
 
   // ①②③ 逐家过一遍
   Object.keys(map).forEach((p) => {
@@ -12733,12 +12757,14 @@ async function monthAuditData(db, month, type) {
     // 但「一张单都没有」是另一回事 —— 不管月初月尾，有历史就在做的一家人间蒸发，
     // 就是漏录了，不能也不受「本月才过几天」的进度折算影响（那个折算只用在下面的「骤降」）。
     if (cur <= 0 && lastHas > 0) {
-      const earlyLast = earlyMap[p] || 0
-      // 当月 + 上月同期也没开单 → 月初先不报，攒成一行提示
-      if (curIsThisMonth && earlyLast <= 0) { earlyQuiet.push(round2(lastHas)); return }
-      // 本月还没开单，但上月同期已经开过 → 这才叫「按节奏该有却没有」，最该看
-      const sameTime = earlyLast > 0
-        ? `上月同期（${lastM} 前 ${domNow} 天）已经做了 ${earlyLast} 单，`
+      const em = earlyMap[p] || { last: 0, days: [] }
+      const earlyLast = em.last
+      const usual = usualDayOf(p)
+      // 今天还没到他平时开单的日子 + 宽限 → 现在报就是冤枉人，攒成一行提示
+      if (curIsThisMonth && (usual <= 0 || domNow < usual + EARLY_GRACE)) { earlyQuiet.push(round2(lastHas)); return }
+      // 已经过了他平时开单的日子 + 3 天，还是一张单没有 → 这才叫该有却没有，最该看
+      const sameTime = usual > 0
+        ? `他平时每月 ${usual} 号前后就开单了（上月同期 ${earlyLast} 单），今天 ${domNow} 号，`
         : ''
       items.push({
         tone: 'bad', kind: 'missing', party: p, cur: 0, prev: round2(lastHas),
@@ -12801,7 +12827,7 @@ async function monthAuditData(db, month, type) {
     const q = round2(earlyQuiet.reduce((a, x) => a + x, 0))
     items.push({
       tone: 'ok', kind: 'early', party: '', cur: 0, prev: q,
-      text: `今天 ${domNow} 号：${earlyQuiet.length} 家上个月还在做（合计 ${moneyText(q)}）这个月还没开单；上月同期（前 ${domNow} 天）他们本来也没开单 —— 不是月初漏录，月中再看。`
+      text: `今天 ${domNow} 号：${earlyQuiet.length} 家上个月还在做（合计 ${moneyText(q)}）这个月还没开单；但按他们自己的开单日算，现在还没到该有单的时候 —— 不是月初漏录，过几天再看。`
     })
   }
 
@@ -15610,8 +15636,15 @@ app.get('/search', async (c) => {
   if (!kw) return c.json({ kw: '', orders: [], payables: [], ledger: [], total: 0 })
   const like = '%' + kw + '%'
   const db = c.env.DB
-  const orders = await db.prepare('SELECT * FROM orders WHERE customer LIKE ? OR item_name LIKE ? OR COALESCE(operator,\'\') LIKE ? ORDER BY id DESC LIMIT 20').bind(like, like, like).all()
-  const payables = await db.prepare('SELECT * FROM payables WHERE supplier LIKE ? OR COALESCE(remark,\'\') LIKE ? OR COALESCE(operator,\'\') LIKE ? ORDER BY id DESC LIMIT 20').bind(like, like, like).all()
+  // 第 59 轮：单号搜不到。老板嘴里说的「单号 22380 那笔」，以前 sql 只比客户名/品名/经手人，
+  // 输一串数字永远是 0 条，看着像搜索坏了。纯数字时连 id 一起比（id 就是单号，#22380 那个号）。
+  const isNum = /^\d{1,12}$/.test(kw)
+  // 打一半也要能找：输 2238 既能找到 #2238，也能看到 #22380、#22381…
+  const idHit = isNum ? ' OR id = ? OR CAST(id AS TEXT) LIKE ?' : ''
+  const oBind = isNum ? [like, like, like, Number(kw), kw + '%'] : [like, like, like]
+  const pBind = isNum ? [like, like, like, Number(kw), kw + '%'] : [like, like, like]
+  const orders = await db.prepare('SELECT * FROM orders WHERE customer LIKE ? OR item_name LIKE ? OR COALESCE(operator,\'\') LIKE ?' + idHit + ' ORDER BY id DESC LIMIT 20').bind(...oBind).all()
+  const payables = await db.prepare('SELECT * FROM payables WHERE supplier LIKE ? OR COALESCE(remark,\'\') LIKE ? OR COALESCE(operator,\'\') LIKE ?' + idHit + ' ORDER BY id DESC LIMIT 20').bind(...pBind).all()
   const ledger = await db.prepare('SELECT * FROM ledger WHERE COALESCE(remark,\'\') LIKE ? OR COALESCE(category,\'\') LIKE ? OR COALESCE(operator,\'\') LIKE ? ORDER BY id DESC LIMIT 20').bind(like, like, like).all()
   const o = orders.results.map((r) => ({ ...r, unpaid: round2(r.price - r.paid - num(r.written_off)) }))
   const p = payables.results.map((r) => ({ ...r, unpaid: round2(r.amount - r.paid - num(r.written_off)) }))

@@ -687,6 +687,24 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
 
   // C1 / C2 / C4 / C6 / C10 / C11 / C12
   isTrue('C1 能搜单号/客户/产品', d.includes('function doSearch(') && d.includes('/search?kw='))
+  // 第 59 轮：单号搜索。老板说的「单号 22380 那笔」，以前 sql 只比客户名/品名/经手人，
+  // 输一串数字永远 0 条，看着像搜索坏了。现在纯数字时连 id（单号）一起比，打一半也能找到。
+  {
+    // POST /orders 只回 {ok:true}，不给 id —— 先按品名搜回来拿 id（这个库刚建，品名是唯一的）
+    const ITEM59 = TAG + '单号搜索件'
+    await call('POST', '/orders', { customer: CUST, item_name: ITEM59, price: 321.09, date: MM + '-01' })
+    const s0 = await call('GET', '/search?kw=' + encodeURIComponent(ITEM59))
+    const sid = (s0.d && (s0.d.orders || [])[0] || {}).id
+    isTrue('C1b 建了一张单用来搜单号', !!sid)
+    const s1 = await call('GET', '/search?kw=' + encodeURIComponent(String(sid)))
+    isTrue('C1b 输完整单号能找到这张单', !!(s1.d && (s1.d.orders || []).some((x) => Number(x.id) === Number(sid))))
+    const s2 = await call('GET', '/search?kw=' + encodeURIComponent(String(sid).slice(0, 2)))
+    isTrue('C1b 单号打一半也能找到', !!(s2.d && (s2.d.orders || []).some((x) => Number(x.id) === Number(sid))))
+    const s3 = await call('GET', '/search?kw=' + encodeURIComponent(CUST))
+    isTrue('C1b 按客户名照样能搜', !!(s3.d && (s3.d.orders || []).length >= 1))
+    const s4 = await call('GET', '/search?kw=zzz找不到zzz')
+    isTrue('C1b 搜不到时返回空、不报错', !!(s4.d && s4.d.total === 0))
+  }
   isTrue('C2 记收款下拉能打字找单', d.includes('function filterDocs(') && d.includes('id="rcFind"'))
   isTrue('C2 没命中说「查全部」而不是「没有逾期」', d.includes('function findAllDocs('))
   isTrue('C4 显示「现在先做这一件」', d.includes('id="nextCard"') && d.includes('function renderNext('))
@@ -694,6 +712,14 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
   isTrue('C10 能直接打这一张单', d.includes('function printOrder(') && d.includes("api('/order-print-link?id='+encodeURIComponent(id)"))
   isTrue('C11 有「等你处理」', d.includes('function renderRem('))
   isTrue('C12 空账套给「三步开账」', d.includes('id="emptyGuide"') && d.includes('三步就开了张'))
+  // 第 59 轮：年度页客户榜以前只铺前 10 家、一个字都不提「一共多少家」，
+  // 老板以为今年就 10 个客户，想找第 11 家（比如欠他钱那家）在页面上根本找不到。
+  {
+    const wy = (await page('/web/year')).text || ''
+    isTrue('C13 客户榜能点开看剩下的家数', wy.includes('id="yrCMore"') && wy.includes('还有 '))
+    isTrue('C13 客户榜写清「一共多少家、只列前几家」', wy.includes('这里只列最赚的前') && wy.includes('这本账今年一共'))
+    isTrue('C13 客户榜指向「客户×月」看全部', wy.includes('/web/matrix'))
+  }
   isTrue('C3 逾期行能拨号', d.includes('href="tel:') && d.includes('r.phone'))
   isTrue('C3 能记「催过了，答应哪天付」', d.includes('function chase(') && d.includes("post('/dunning-log'"))
 

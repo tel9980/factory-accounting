@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.17'
+const WEB_VER = '30.8.18'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -511,8 +511,8 @@ function load(){
     }
     // 应收 / 应付
     h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">';
-    h+=topTable('欠最多的客户', ar.top, 'party', 'unpaid', 'days', '天', ar.total, ar.over90);
-    h+=topTable('欠最多的供应商', ap.top, 'party', 'unpaid', 'due', '到期', ap.total, 0);
+    h+=topTable('欠最多的客户', ar.top, 'party', 'unpaid', 'days', '天', ar.total, ar.over90, ar.count, '应收');
+    h+=topTable('欠最多的供应商', ap.top, 'party', 'unpaid', 'due', '到期', ap.total, 0, ap.count, '应付');
     h+='</div>';
     if((d.alerts||[]).length){
       h+='<div class="card"><h2>要留意的</h2><ul style="margin:0;padding-left:20px">'+
@@ -536,10 +536,15 @@ function kpi(k,v,n,cls,raw){
   return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+show+
     '</div><div class="n">'+W.esc(n||'')+'</div></div>';
 }
-function topTable(title,rows,kn,vn,dn,dunit,total,over90){
-  var h='<div class="card"><h2>'+W.esc(title)+' <span class="sub">合计 '+W.money(total)+'</span></h2>';
+function topTable(title,rows,kn,vn,dn,dunit,total,over90,count,where){
+  // 第 59 轮：以前表头写「合计 ¥555,334,966.34」，下面却只列 3 家 —— 老板会以为「这 3 家
+  // 欠了 5.5 亿」。合计是整本账的，不是这 3 家的。现在表头把「几笔没结清」写出来，
+  // 下面再补一句「只列欠得最多的 N 家」。
+  var cnt=Number(count||0)||0;
+  var h='<div class="card"><h2>'+W.esc(title)+' <span class="sub">合计 '+W.money(total)+(cnt?'（'+cnt.toLocaleString('zh-CN')+' 笔没结清）':'')+'</span></h2>';
   if(over90)h+='<div class="line warn" style="margin-bottom:10px">其中超 90 天 '+W.money(over90)+' —— 这部分最该催。</div>';
   if(!rows||!rows.length)return h+'<div class="empty">没有欠款</div></div>';
+  if(cnt>rows.length)h+='<div class="note" style="margin:-4px 0 8px">下面只列欠得最多的 '+rows.length+' 家；全部未结清单在「电脑看账台」的「'+(where||'应收')+'」里。</div>';
   h+='<table class="t"><thead><tr><th>单位</th><th class="num">欠</th><th class="num">'+W.esc(dunit)+'</th></tr></thead><tbody>';
   rows.forEach(function(r){
     var d=r[dn];
@@ -1311,18 +1316,36 @@ function load(){
     h+='<div id="openMsg" class="note">'+W.esc(FLASH.open)+'</div></div>';
 
     // ── 客户榜
-    var cs=(U.rows||[]).slice(0,10);
-    if(cs.length){
+    // 第 59 轮：以前只铺前 10 家，页面上一个字都没提「一共多少家」，老板以为今年就 10 个客户，
+    // 想找第 11 家（比如欠他钱的那家）在页面上根本找不到。现在：先铺 10 家，能点开看接口给的
+    // 前 30 家；接口只给 30 家这件事也写在页面上，并指向「客户×月」页（那里全年每家每月都有数）。
+    var allC=(U.rows||[]);
+    if(allC.length){
       h+='<div class="card"><div class="hd"><h2>今年客户榜</h2><div class="r">前 3 家占 '+W.esc(String(U.top3_share||0))+'%</div></div>';
-      h+='<table><thead><tr><th>客户</th><th class="num">开单额</th><th class="num">还没收</th></tr></thead><tbody>';
+      h+='<table><thead><tr><th>客户</th><th class="num">开单额</th><th class="num">还没收</th></tr></thead><tbody id="yrCustBody"></tbody></table>';
+      h+='<p class="note" id="yrCustMore"></p></div>';
+    }
+    host.innerHTML=h;
+    if(allC.length){
       // 第 50 轮：这里以前写 x.amt||x.total，而 /year-customers 回的字段叫 income —— 客户榜
       // 「开单额」整列显示成「—」；「还没收」用 x.unpaid||x.left，客户一分不欠时 unpaid=0 被当成
       // 空值，又掉到不存在的 x.left，于是欠款 0 的客户显示「—」而不是 0.00。改成只认 null/undefined。
       var pick=function(o){ for(var i=1;i<arguments.length;i++){ var k=arguments[i]; if(o&&o[k]!=null) return o[k] } return null };
-      cs.forEach(function(x){ h+='<tr><td>'+W.esc(x.party||x.name||'')+'</td><td class="num">'+money(pick(x,'income','amt','total'))+'</td><td class="num">'+money(pick(x,'unpaid','left'))+'</td></tr>' });
-      h+='</tbody></table></div>';
+      var rowOf=function(x){ return '<tr><td>'+W.esc(x.party||x.name||'')+'</td><td class="num">'+money(pick(x,'income','amt','total'))+'</td><td class="num">'+money(pick(x,'unpaid','left'))+'</td></tr>' };
+      var cbody=document.getElementById('yrCustBody'), cmore=document.getElementById('yrCustMore');
+      var paintCust=function(n){
+        cbody.innerHTML=allC.slice(0,n).map(rowOf).join('');
+        var left=allC.length-n, total=Number(U.count||0)||allC.length;
+        var t='';
+        if(left>0) t+='<button type="button" id="yrCMore">还有 '+left+' 家没列出来，点这里看</button>　';
+        if(total>allC.length) t+='这本账今年一共 <b>'+total+'</b> 家，这里只列最赚的前 '+allC.length+' 家；要看全部，去「<a href="#/web/matrix">客户×月</a>」页（全年每家每月都有数）。';
+        else if(left<=0) t+='这本账今年一共 '+total+' 家，都列出来了。';
+        cmore.innerHTML=t;
+        var b=document.getElementById('yrCMore');
+        if(b) b.onclick=function(){ paintCust(allC.length) };
+      };
+      paintCust(Math.min(10, allC.length));
     }
-    host.innerHTML=h;
 
     var bc=document.getElementById('doClose');
     if(bc) bc.onclick=function(){
