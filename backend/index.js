@@ -9533,8 +9533,36 @@ app.get('/import-template-xlsx', async (c) => {
   if (t === 'ar_recon') dv = [{ sq: 'E2:E200', list: AR_CATS }]
   if (t === 'prepaid') dv = [{ sq: 'D2:D200', list: PREPAID_CATS }]
   const sheetName = t === 'expense' ? '支出' : t === 'reimb' ? '报销' : t === 'prepaid' ? '预付' : t === 'ar_recon' ? '应收对账' : t === 'ap_recon' ? '应付对账' : '导入'
-  const xlsx = await makeXlsxSheets([{ name: sheetName, rows: T.rows, dv }])
-  return c.json({ ok: true, name: T.name + '.xlsx', b64: toB64(xlsx), dv: dv.length > 0 })
+  // 第 62 轮：/pc 上「只下应收对账 / 只下应付对账」两个按钮，正下方就写着
+  // 「把系统里已有的客户 / 供应商名字先填好（你只填金额）」，勾选框默认还是勾上的 ——
+  // 但这个路由从来没读过 fill，也从来没填过名字：251 家客户下下来是张 3 行的空表，
+  // 老板只能一家一家手打名字。模板包那套（/import-template-pack）早就会填，这里补齐。
+  let rows = T.rows
+  let fillTotal = 0
+  let fillNote = ''
+  if (String(c.req.query('fill') || '') === '1' && (t === 'ar_recon' || t === 'ap_recon')) {
+    // 上限 500：一本账真有几千家客户时，一次全铺进去这张表就没法看了。
+    // 但裁了就得说出来 —— 以前 300 是硬上限，多出来的家数一个字都不提，
+    // 老板会以为「表里没有的那家 = 账上没有这家」。
+    const NAME_CAP = 500
+    const col2 = t === 'ar_recon' ? 'customer' : 'supplier'
+    const tbl2 = t === 'ar_recon' ? 'orders' : 'payables'
+    const cond = `TRIM(COALESCE(${col2},''))<>''`
+    const names = []
+    try {
+      const rs = (await c.env.DB.prepare(`SELECT DISTINCT ${col2} AS n FROM ${tbl2} WHERE ${cond} ORDER BY n LIMIT ${NAME_CAP}`).all()).results || []
+      rs.forEach((x) => {
+        const n = String(x.n || '').trim()
+        if (n && names.indexOf(n) < 0) names.push(n)
+      })
+      const cnt = await c.env.DB.prepare(`SELECT COUNT(DISTINCT ${col2}) AS n FROM ${tbl2} WHERE ${cond}`).first()
+      fillTotal = num(cnt && cnt.n)
+    } catch (e) { noteFail(e, '对账模板预填名字') }
+    if (names.length) rows = [T.rows[0]].concat(names.map((n) => [n, '', '', '', '']))
+    if (fillTotal > names.length) fillNote = '这本账一共 ' + fillTotal + ' 家，模板里先填了按名字排的前 ' + names.length + ' 家；没列到的几家，把名字照着单子打上去就行'
+  }
+  const xlsx = await makeXlsxSheets([{ name: sheetName, rows, dv }])
+  return c.json({ ok: true, name: T.name + '.xlsx', b64: toB64(xlsx), dv: dv.length > 0, filled: rows === T.rows ? 0 : rows.length - 1, fill_total: fillTotal, fill_note: fillNote })
 })
 
 // 下载「模板包」：一个工作簿里好几个页签（开账全套 / 日常台账）
@@ -9567,11 +9595,11 @@ app.get('/import-template-pack', async (c) => {
         }
       } catch (e) { /* 某一张表不在（老库）就当没有，别把别的也带崩 */ }
     }
-    await addName("SELECT DISTINCT customer AS n FROM orders WHERE TRIM(COALESCE(customer,''))<>'' ORDER BY n LIMIT 300", custs)
-    await addName("SELECT DISTINCT party AS n FROM party_profiles WHERE TRIM(COALESCE(party,''))<>'' ORDER BY n LIMIT 300", custs)
-    await addName("SELECT DISTINCT supplier AS n FROM payables WHERE TRIM(COALESCE(supplier,''))<>'' ORDER BY n LIMIT 300", sups)
-    custs = custs.slice(0, 300)
-    sups = sups.slice(0, 300)
+    await addName("SELECT DISTINCT customer AS n FROM orders WHERE TRIM(COALESCE(customer,''))<>'' ORDER BY n LIMIT 500", custs)
+    await addName("SELECT DISTINCT party AS n FROM party_profiles WHERE TRIM(COALESCE(party,''))<>'' ORDER BY n LIMIT 500", custs)
+    await addName("SELECT DISTINCT supplier AS n FROM payables WHERE TRIM(COALESCE(supplier,''))<>'' ORDER BY n LIMIT 500", sups)
+    custs = custs.slice(0, 500)
+    sups = sups.slice(0, 500)
     // 员工名：借支 / 报销的「员工」列、支出的「经手人」列做成下拉。
     // 名字打错一个字，这一笔就对不上人 —— 员工的借支余额、「只看自己录的单」全靠这个字串对。
     try {
@@ -18893,6 +18921,29 @@ app.get('/due-schedule', async (c) => {
   return c.json(Object.assign({ ok: true, type }, r))
 })
 
+// 第 62 轮：到期表导出统一走这里。
+// 以前 /due-schedule-xlsx 和月报包各自调一次 dueRows，都不传 limit ——
+// dueRows 里 `num(limit) || 60`，所以每份「应收到期表」只有 60 行明细；
+// 而表底「合计未结」是全量 SQL 算的，打印出来看着完全自洽：
+// 2 万单的账上，老板以为 60 张就是全部，实际未结 15,122 张。
+// 那个 truncated 标记早就是死字段（第 23 轮 B10 改成 SQL 汇总后没再赋值），
+// 所以连「这份不全」这句提示也从来没出现过。
+const DUE_EXPORT_CAP = 2000
+async function dueExportRows(db, type, months, scope, cap) {
+  const head = await dueRows(db, type, months, '', 1, 0, scope)
+  const total = num(head.rows_total) || 0
+  const want = Math.min(total, cap || DUE_EXPORT_CAP)
+  let all = []
+  for (let off = 0; off < want; off += 300) {
+    const pg = await dueRows(db, type, months, '', 300, off, scope)
+    if (!pg.rows.length) break
+    all = all.concat(pg.rows)
+    if (pg.rows.length < 300) break
+  }
+  if (all.length > want) all = all.slice(0, want)
+  return { rows: all, total, head }
+}
+
 app.get('/due-schedule-xlsx', async (c) => {
   const db = c.env.DB
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
@@ -18900,15 +18951,18 @@ app.get('/due-schedule-xlsx', async (c) => {
   const sc = await scopeOwn(c)
   if (sc.on) { try { await partyStaffTable(db) } catch (e) { noteFail(e, '·到期表客户归属') } }
   const scope = sc.on ? { on: true, sql: `${col} IN (SELECT party FROM party_staff WHERE staff=?)`, binds: [sc.name] } : null
-  const r = await dueRows(db, type, num(c.req.query('months')) || 6, (c.req.query('party') || '').trim(), undefined, undefined, scope)
+  // cap 是给回归测试用的（造 2000 张未结单太慢），生产上不传就按 DUE_EXPORT_CAP
+  const capQ = num(c.req.query('cap'))
+  const ex = await dueExportRows(db, type, num(c.req.query('months')) || 6, scope, capQ ? Math.max(10, Math.min(5000, capQ)) : 0)
+  const r = ex.head
   const head = ['单号', '单位', '产品/说明', '金额', '未结', '开单日', '到期日', '状态']
-  const rows = [head].concat(r.rows.map((x) => [x.id, x.party, x.item, x.amount, x.left, x.created_at, x.due || '', x.state + (x.guess ? '（按账期推算）' : '')]))
+  const rows = [head].concat(ex.rows.map((x) => [x.id, x.party, x.item, x.amount, x.left, x.created_at, x.due || '', x.state + (x.guess ? '（按账期推算）' : '')]))
   rows.push([])
   rows.push(['合计未结', r.total, '已逾期', r.overdue_total, '7天内', r.soon_total, '没到期日', r.no_due_total])
-  if (r.truncated) {
+  if (ex.total > ex.rows.length) {
     // 表里就写着「这份不全」，免得打印出来当全量用
     rows.push([])
-    rows.push(['【注意】账本太大，这份只按前 ' + num(r.rows_fetched) + ' 行算，上面的合计不是全量'])
+    rows.push(['【注意】这本账未结 ' + ex.total + ' 张，这份只列最急的 ' + ex.rows.length + ' 张（上面的合计是全量）；要按客户逐笔看，用「应收对账」或页面上的到期表'])
   }
   const b64 = toB64(await makeXlsxSheets([{ name: type === 'ap' ? '应付到期表' : '应收到期表', rows }]))
   return c.json({ ok: true, name: (type === 'ap' ? '应付到期表_' : '应收到期表_') + now().slice(0, 10) + '.xlsx', b64, truncated: r.truncated, warn: r.warn })
@@ -18960,32 +19014,54 @@ async function histRate(db) {
   return { rate: Math.round(rate * 100) / 100, order_add: round2(add), got: round2(got), months: 6 }
 }
 
+// 第 62 轮：未来三个月现金预测以前是「把 dueRows 回的 60 行加起来」。
+// dueRows 是按到期日升序分页的，60 行全是最急的那批（几乎都是逾期的），
+// 于是「接下来三个月大概能收回多少」只剩个零头 —— 而且没有任何提示。
+// 这是算数不是列表，截断直接算错，所以汇总一律交给 SQL 一次算。
+async function dueMonthSum(db, type) {
+  const tbl = type === 'ap' ? 'payables' : 'orders'
+  const col = type === 'ap' ? 'supplier' : 'customer'
+  const amt = type === 'ap' ? 'amount' : 'price'
+  const de = `COALESCE(NULLIF(t.due_date,''), date(t.created_at, '+' || (CASE WHEN pt.term_days > 0 THEN pt.term_days ELSE 30 END) || ' day'))`
+  const L = `t.${amt}-COALESCE(t.paid,0)-COALESCE(t.written_off,0)`
+  const from = ` FROM ${tbl} t LEFT JOIN party_terms pt ON pt.party = t.${col}`
+    + ` WHERE COALESCE(t.paid,0)+COALESCE(t.written_off,0) < t.${amt}`
+  const todayS = now().slice(0, 10)
+  const byMonth = {}
+  const soon = {}
+  // 还没到期（含今天到期）的，按到期月份分组 —— 逾期的不进这里，单独算 overdue
+  const r1 = await db.prepare(`SELECT substr(${de},1,7) AS m, ${SUM_MONEY(L)} AS s` + from + ` AND ${de} >= ? GROUP BY substr(${de},1,7)`).bind(todayS).all()
+  ;(r1.results || []).forEach((x) => { const m = String(x.m || ''); if (m) byMonth[m] = round2(num(x.s)) })
+  const r2 = await db.prepare(`SELECT ${SUM_MONEY(L)} AS s` + from + ` AND ${de} < ?`).bind(todayS).first()
+  // 7 天内到期（含今天），页面拿它提示「这几天能进多少」
+  const r3 = await db.prepare(`SELECT substr(${de},1,7) AS m, ${SUM_MONEY(L)} AS s` + from + ` AND ${de} >= ? AND ${de} <= date(?, '+7 day') GROUP BY substr(${de},1,7)`).bind(todayS, todayS).all()
+  ;(r3.results || []).forEach((x) => { const m = String(x.m || ''); if (m) soon[m] = round2(num(x.s)) })
+  return { byMonth, soon, past: round2(num(r2 && r2.s)) }
+}
+
 app.get('/forecast', async (c) => {
   const db = c.env.DB
   const n = Math.min(6, Math.max(1, num(c.req.query('months')) || 3))
   const hr = await histRate(db)
-  const ar = await dueRows(db, 'ar', 12, '')
-  const ap = await dueRows(db, 'ap', 12, '')
+  const arSum = await dueMonthSum(db, 'ar')
+  const apSum = await dueMonthSum(db, 'ap')
   const base = new Date(Date.now() + TZ_MS)
   const buckets = []
   for (let i = 0; i < n; i++) {
     const d = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + i, 1))
     buckets.push({ month: d.toISOString().slice(0, 7), ar_raw: 0, ap_raw: 0, ar_soon: 0 })
   }
-  const thisMonth = now().slice(0, 7)
-  let overdue = 0
-  ar.rows.forEach((r) => {
-    const due = r.due || ''
-    if (!due) return
-    if (due.slice(0, 7) < thisMonth || (r.days !== null && r.days > 0 && due.slice(0, 7) <= thisMonth)) { overdue = round2(overdue + r.left); return }
-    const b = buckets.find((x) => x.month === due.slice(0, 7))
-    if (b) { b.ar_raw = round2(b.ar_raw + r.left); if (r.days !== null && r.days <= 0 && r.days >= -7) b.ar_soon = round2(b.ar_soon + r.left) }
+  const overdue = round2(arSum.past)
+  Object.keys(arSum.byMonth).forEach((m) => {
+    const b = buckets.find((x) => x.month === m)
+    if (!b) return
+    b.ar_raw = round2(b.ar_raw + num(arSum.byMonth[m]))
+    const sc = num(arSum.soon[m])
+    if (sc) b.ar_soon = round2(b.ar_soon + sc)
   })
-  ap.rows.forEach((r) => {
-    const due = r.due || ''
-    if (!due) return
-    const b = buckets.find((x) => x.month === due.slice(0, 7))
-    if (b) b.ap_raw = round2(b.ap_raw + r.left)
+  Object.keys(apSum.byMonth).forEach((m) => {
+    const b = buckets.find((x) => x.month === m)
+    if (b) b.ap_raw = round2(b.ap_raw + num(apSum.byMonth[m]))
   })
   const months = buckets.map((b) => ({
     month: b.month,
@@ -19116,8 +19192,13 @@ async function packSheets(db, m) {
     bk[bi][0] = round2(bk[bi][0] + left); bk[bi][1] += 1
   })
   sheets.push({ name: '账龄', rows: [['账龄档', '金额', '笔数']].concat(AGE_BUCKETS.map((b, i) => [b.label, bk[i][0], bk[i][1]])) })
-  const ds = await dueRows(db, 'ar', 6, '')
-  sheets.push({ name: '应收到期表', rows: [['单号', '客户', '产品', '未结', '到期日', '状态']].concat(ds.rows.map((x) => [x.id, x.party, x.item, x.left, x.due || '', x.state])) })
+  const ds = await dueExportRows(db, 'ar', 6, null)
+  const dsRows = [['单号', '客户', '产品', '未结', '到期日', '状态']].concat(ds.rows.map((x) => [x.id, x.party, x.item, x.left, x.due || '', x.state]))
+  if (ds.total > ds.rows.length) {
+    dsRows.push([])
+    dsRows.push(['【注意】这本账未结 ' + ds.total + ' 张，这页只列最急的 ' + ds.rows.length + ' 张；完整清单用「下载 → 应收到期表」'])
+  }
+  sheets.push({ name: '应收到期表', rows: dsRows })
   return sheets
 }
 

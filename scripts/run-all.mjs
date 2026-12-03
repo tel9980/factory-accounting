@@ -57,6 +57,7 @@ export const ONLINE = [
   'test-perm',
   'test-pack',
   'test-template-fill',
+  'test-exports',
   'test-preview',
   'test-undo',
   'test-impact',
