@@ -89,17 +89,17 @@ class D1Stmt {
   async run() {
     const st = this.owner._begin()
     try {
-    await Promise.resolve()
-    const info = this._prep().run(...this.args)
-    return {
-      success: true,
-      results: [],
-      meta: {
-        changes: Number(info && info.changes != null ? info.changes : 0),
-        last_row_id: Number(info && info.lastInsertRowid != null ? info.lastInsertRowid : 0),
-        rows_written: Number(info && info.changes != null ? info.changes : 0),
-      },
-    }
+      await Promise.resolve()
+      const info = this._prep().run(...this.args)
+      return {
+        success: true,
+        results: [],
+        meta: {
+          changes: Number(info && info.changes != null ? info.changes : 0),
+          last_row_id: Number(info && info.lastInsertRowid != null ? info.lastInsertRowid : 0),
+          rows_written: Number(info && info.changes != null ? info.changes : 0),
+        },
+      }
     } finally { this.owner._end(st) }
   }
 }
