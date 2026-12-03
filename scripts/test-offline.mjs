@@ -80,6 +80,16 @@ function boot(opts) {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 12))
+// 机器忙的时候（run-all 里同时还有别的进程）12ms 不一定够一轮补发跑完，
+// 断言就会读到「一笔都没清掉」的中间状态。等条件成立、最多等 3 秒。
+const until = async (fn, ms = 3000) => {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    if (fn()) return true
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  return fn()
+}
 
 const mkOp = (label) => ({ url: 'https://x/api/orders', method: 'POST', label, data: { customer: label, amount: 100 } })
 
@@ -153,7 +163,7 @@ const mkOp = (label) => ({ url: 'https://x/api/orders', method: 'POST', label, d
   ctx.enqueueOp(mkOp('乙'))
   ctx.enqueueOp(mkOp('丙'))
   ctx.flushPending(false)
-  await tick()
+  await until(() => storage.pending_ops.length === 1)
   eq('补发途中新记的那笔还在', storage.pending_ops.map((x) => x.label), ['途中新记'])
 }
 

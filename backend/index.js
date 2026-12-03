@@ -3890,6 +3890,9 @@ app.get('/statement-link', async (c) => {
   const party = String(c.req.query('party') || '').trim()
   const type = String(c.req.query('type') || 'ar') === 'ap' ? 'ap' : 'ar'
   if (!party) return c.json({ error: '缺少对账单位' }, 400)
+  // 名字打错的别生成链接（客户打开会是一页「本期没有发生 / 应收 0.00」）
+  const kpSl = await knownParties(db, [party], type)
+  if (kpSl.miss.length) return c.json({ error: `这本账里没有叫「${party}」的${type === 'ap' ? '供应商' : '客户'}，名字可能打错了`, code: 'party_not_found' }, 404)
   const expS = linkExpOf(LINK_TTL.statement)
   // 第 19 轮 B4：账期也进签名。以前签名只覆盖 party+type，客户拿到「11 月」的链接，
   // 把 &from=2026-11-01&to=2026-11-30 改成 0000-01-01 / 9999-12-31 就能看全部历史往来
@@ -3937,6 +3940,9 @@ app.get('/track-link', async (c) => {
   const saved = await getKey(mainDb)
   const party = String(c.req.query('party') || '').trim()
   if (!party) return c.json({ error: '缺少客户名' }, 400)
+  // 名字打错的别发：客户打开是一页「还没有单」，他还以为自己没下单
+  const kpT = await knownParties(c.env.DB, [party], 'ar')
+  if (kpT.miss.length) return c.json({ error: `这本账里没有叫「${party}」的客户，名字可能打错了`, code: 'party_not_found' }, 404)
   const expT = linkExpOf(LINK_TTL.track)
   const t = await sigBook(mainDb, c.env.BOOK, party, 'track', expT)
   const base = new URL(c.req.url).origin
@@ -3956,6 +3962,11 @@ app.get('/track', async (c) => {
   if (!good || want !== good || linkExpired(expT)) {
     const tp = await getTitle(db).catch(() => ({}))
     return c.html(errorPage({ title: '这个进度链接已经失效', why: '这种链接 30 天后自动作废（以前是永久有效）', how: '请对方在小程序里 <b>客户 → 发进度链接</b> 重新发一次。', phone: tp && tp.phone }))
+  }
+  const kpT2 = await knownParties(db, [party], 'ar')
+  if (kpT2.miss.length) {
+    const tp2 = await getTitle(db).catch(() => ({}))
+    return c.html(errorPage({ title: '这一家的单没找到', why: '可能是客户名改过，或者这条链接不是最新的一条', how: '请老板在小程序里 <b>客户 → 发进度链接</b> 重新发一次。', phone: tp2 && tp2.phone, code: 'party_not_found' }))
   }
   const t = await getTitle(db)
   const docs = await db.prepare('SELECT * FROM orders WHERE customer=? ORDER BY id DESC LIMIT 40').bind(party).all().then((r) => r.results)
@@ -4424,6 +4435,28 @@ h1{font-size:19px;margin:0 0 10px;color:#b3261e;text-align:center}.why{color:#55
 .tip2{color:#8a94a6;font-size:12.5px;margin-top:14px;text-align:center}.code{color:#aaa;font-size:11.5px;margin-top:8px;text-align:center}</style></head>
 <body><div class="card"><h1>${escHtml(title)}</h1>${why ? `<p class="why">${escHtml(why)}</p>` : ''}${how ? `<div class="how">${how}</div>` : ''}${code ? `<p class="code">${escHtml(code)}</p>` : ''}<p class="tip2">${phone ? '有疑问直接打 <a href="tel:' + escHtml(String(phone).replace(/[^0-9+\-]/g, '')) + '" style="color:#1f6feb;text-decoration:none">' + escHtml(phone) + '</a>，不用客气' : '有疑问直接打电话问老板，不用客气'}</p></div></body></html>`
 
+// 名字打错时不要生成一张全是 0 的对账单。
+// 这本账没有客户主档，客户名只存在于单据上，所以「认不认识这个名字」就看单据：
+// 应收看 orders.customer、应付看 payables.supplier。
+// 起因：/statement?name=打错的名字 回「共 0 笔未结清：合计欠款 0 元」，
+// /statements-print?parties=打错的名字 会正正经经印一页「本期没有发生 / 期末应收 0.00」——
+// 这种纸发给客户，比不发还糟。
+async function knownParties(db, names, type) {
+  const list = Array.from(new Set((names || []).map((x) => String(x == null ? '' : x)).filter((x) => x.trim())))
+  if (!list.length) return { ok: [], miss: [] }
+  const ap = type === 'ap'
+  const tbl = ap ? 'payables' : 'orders'
+  const col = ap ? 'supplier' : 'customer'
+  // 原样和 trim 过的一起查，任一对上就算「这本账认识这个名字」——
+  // 库里存的客户名可能带尾空格（导入时常见），只按 trim 过的查会误判成不存在。
+  const probe = Array.from(new Set(list.concat(list.map((x) => x.trim()))))
+  const ph = probe.map(() => '?').join(',')
+  const rs = (await db.prepare(`SELECT DISTINCT COALESCE(${col},'') AS p FROM ${tbl} WHERE ${col} IN (${ph})`).bind(...probe).all()).results || []
+  const has = new Set(rs.map((r) => String(r.p == null ? '' : r.p)))
+  const known = (p) => has.has(p) || has.has(p.trim())
+  return { ok: list.filter(known), miss: list.filter((p) => !known(p)) }
+}
+
 // 第 18 轮 B4：把「一家对账单怎么算、怎么排」抽成函数，
 // /statement-print（一家）和 /statements-print（一次多家）共用同一份渲染，
 // 免得两边口径哪天又走岔（这一页是客户拿去核对钱的东西，两套算法最要命）。
@@ -4574,6 +4607,8 @@ app.get('/statement-print', async (c) => {
   const good = saved ? await sigBook(mainDb, c.env.BOOK, ranged ? party + '@' + qFrom + '~' + qTo : party, type, expS) : ''
   if (!good || want !== good || linkExpired(expS)) return c.html(errorPage({ title: '这份对账单的链接已经失效', why: '这种链接 7 天后自动作废（防止被转发出去一直能看）', how: '回小程序 → <b>报表 → 批量发对账单</b> → 找到这家 → 点「打印版」，会生成一条新链接。' }))
   if (!party) return c.html(errorPage({ title: '这条链接少了单位名', why: '链接不完整，多半是聊天软件转发时截断了', how: '让老板在<b>报表 → 批量发对账单</b>里重新发一次完整链接。' }))
+  const kpS = await knownParties(db, [party], type)
+  if (kpS.miss.length) return c.html(errorPage({ title: '这本账里没有这个单位', why: `「${party}」在${type === 'ap' ? '应付' : '应收'}单据里找不到`, how: '名字可能打错了，也可能客户改过名。回小程序 → <b>报表 → 批量发对账单</b> → 重新点这一家，会生成新链接。', code: 'party_not_found' }))
   const today = now().slice(0, 10)
   let from = ranged ? qFrom : (today.slice(0, 7) + '-01')
   let to = ranged ? qTo : today
@@ -4599,6 +4634,12 @@ app.get('/statements-print-link', async (c) => {
   const parties = Array.from(new Set(String(c.req.query('parties') || '').split(',').map((x) => x.trim()).filter(Boolean)))
   if (!parties.length) return c.json({ error: '要指定打哪几家（parties=张三,李四）' }, 400)
   if (parties.length > BULK_MAX) return c.json({ error: '一次最多 ' + BULK_MAX + ' 家（多了浏览器会卡；分两次打）' }, 400)
+  // 名字打错的先拦下来：以前会正正经经印一页「本期没有发生 / 期末应收 0.00」发给客户
+  const kpL = await knownParties(c.env.DB, parties, type)
+  if (kpL.miss.length) {
+    const who = kpL.miss.slice(0, 6).join('、') + (kpL.miss.length > 6 ? ' 等' : '')
+    return c.json({ error: (kpL.ok.length ? `有 ${kpL.miss.length} 家在这本账里找不到：${who} —— 去掉它们再打一次` : `这本账里找不到这些单位：${who}（名字可能打错了；去「单位」页重新勾一次）`), miss: kpL.miss, code: 'party_not_found' }, 400)
+  }
   const exp = linkExpOf(LINK_TTL.statement)
   const t = await sigBook(mainDb, c.env.BOOK, bulkKeyOf(month, parties, type), 'bulk', exp)
   const base = new URL(c.req.url).origin
@@ -4626,13 +4667,24 @@ app.get('/statements-print', async (c) => {
   if (!good || want !== good || linkExpired(expB)) return c.html(errorPage({ title: '这批对账单的链接已经失效', why: '这种链接 7 天后自动作废', how: '回小程序 → <b>报表 → 批量发对账单</b> → 重新点「批量打印」。' }))
   const from = month + '-01'
   const to = String(monthEndOf(month) || (month + '-31')).slice(0, 10) // 该月最后一天
+  // 链接是签过名的，但单位可能事后改名/删单 —— 名字对不上的不印，免得印出一叠「0.00」
+  const kpP = await knownParties(db, parties, type)
+  const partiesOk = parties.filter((p) => kpP.ok.indexOf(p) >= 0)
+  if (!partiesOk.length) {
+    return c.html(errorPage({
+      title: '这批对账单一家都对不上',
+      why: '这本账里找不到这些单位：' + kpP.miss.slice(0, 6).join('、') + (kpP.miss.length > 6 ? ' 等' : ''),
+      how: '名字可能打错了，或者客户改过名。回小程序 → <b>报表 → 批量发对账单</b> → 重新勾一次再打。',
+      code: 'party_not_found',
+    }))
+  }
   const sheets = []
   const failed = []
   const preTitle = await getTitle(db).catch(() => null)
   // 第 23 轮 B12：以前 20 家一家一家 await（每家 2 条 SQL），打一批要等 3 秒以上。
   // 现在每 6 家一批并发 —— 不用 Promise.all 全开，是怕 20 家同时打把 D1 连接打满。
-  for (let bi = 0; bi < parties.length; bi += 6) {
-    const batchP = parties.slice(bi, bi + 6)
+  for (let bi = 0; bi < partiesOk.length; bi += 6) {
+    const batchP = partiesOk.slice(bi, bi + 6)
     const got = await Promise.all(batchP.map((party) => statementSheetData(db, party, type, from, to, preTitle)
       .then((sh) => ({ party, sh }))
       .catch((e) => { noteFail(e, '批量打对账单'); return { party, sh: null } })))
@@ -4644,6 +4696,7 @@ app.get('/statements-print', async (c) => {
   // 勾了 20 家、打出 17 家，老板不知道少的是哪 3 家，那 3 家这月就漏了。
   const titleTxt = `${month} ${type === 'ap' ? '应付' : '应收'}对账单 ${sheets.length} 家`
     + (failed.length ? `（另有 ${failed.length} 家没生成出来：${failed.slice(0, 6).join('、')}${failed.length > 6 ? ' 等' : ''} —— 过一会儿单独重打）` : '')
+    + (kpP.miss.length ? `（${kpP.miss.length} 家名字对不上、没印：${kpP.miss.slice(0, 6).join('、')}${kpP.miss.length > 6 ? ' 等' : ''}）` : '')
   return c.html(a4MultiPage({ title: titleTxt, sheets }))
 })
 
@@ -6458,6 +6511,8 @@ app.get('/recon-print-link', async (c) => {
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
   const month = (String(c.req.query('month') || '').slice(0, 7)) || now().slice(0, 7)
   if (!party) return c.json({ error: '缺少对账单位' }, 400)
+  const kpR = await knownParties(c.env.DB, [party], type)
+  if (kpR.miss.length) return c.json({ error: `这本账里没有叫「${party}」的${type === 'ap' ? '供应商' : '客户'}，名字可能打错了`, code: 'party_not_found' }, 404)
   // 第 12 轮 A4：对账确认单链接 7 天失效。
   const expN = linkExpOf(LINK_TTL.statement)
   const t = await sigBook(mainDb, c.env.BOOK, party, 'recon:' + month + ':' + type, expN)
@@ -6477,6 +6532,9 @@ app.get('/recon-print', async (c) => {
   const expN = numTs(c.req.query('x'))
   const good = saved && party ? await sigBook(mainDb, c.env.BOOK, party, 'recon:' + month + ':' + type, expN) : ''
   if (!good || want !== good || linkExpired(expN)) return c.html(errorPage({ title: '这张对账确认单的链接已经失效', why: '这种链接 7 天后自动作废', how: '回小程序 → <b>报表 → 对账确认单</b> → 重新生成。' }))
+  // 名字对不上的，别印一张「期末 0.00」让双方签字的确认单 —— 这张纸是要盖章留档的
+  const kpRc = await knownParties(db, [party], type)
+  if (kpRc.miss.length) return c.html(errorPage({ title: '这本账里没有这个单位', why: `「${party}」在${type === 'ap' ? '应付' : '应收'}单据里找不到`, how: '名字可能打错了，也可能客户改过名。回小程序 → <b>报表 → 对账确认单</b> → 重新生成。', code: 'party_not_found' }))
   const o = await conclusionOf(db, type, party, month)
   // 第 23 轮 A2：这是要双方签字的那张纸，算不出来绝不能印成「期末 0 元」
   if (!o) return c.html(errorPage({ title: '这张对账确认单这次没生成出来', why: '账没算出来（数据库刚抖了一下），不是链接的问题，也不是你点错了', how: '过一会儿再点一次这条链接；一直不行就让老板在小程序里重新生成。', code: 'no_concl' }))
@@ -12883,11 +12941,18 @@ app.get('/audit-print', async (c) => {
   const t = await getTitle(c.env.DB)
   const money = fmtMoney
   const cell = (v) => (v == null ? '—' : money(v))
+  // 要立刻看的全印；「留意」「正常」各印前 30 条 —— 251 家客户的账上「留意」能有 300 条，
+  // 全印出来是十来页纸，真正要处理的 19 条被埋在中间。屏幕上每档也只铺 10 条。
+  const PRINT_CAP = 30
   const block = (tone, label) => {
     const list = d.items.filter((x) => x.tone === tone)
     if (!list.length) return ''
-    const rows = list.map((x) => `<tr><td>${escHtml(x.party || '（未填）')}</td><td>${escHtml(x.text || '')}</td><td class="n">${cell(x.cur)}</td><td class="n">${cell(x.prev)}</td></tr>`).join('')
-    return `<h2>${label}（${list.length} 条）</h2><table><thead><tr><th>客户</th><th>怎么回事</th><th class="n">本月</th><th class="n">上月</th></tr></thead><tbody>${rows}</tbody></table>`
+    const shown = tone === 'bad' ? list : list.slice(0, PRINT_CAP)
+    const rows = shown.map((x) => `<tr><td>${escHtml(x.party || '（未填）')}</td><td>${escHtml(x.text || '')}</td><td class="n">${cell(x.cur)}</td><td class="n">${cell(x.prev)}</td></tr>`).join('')
+    const more = list.length > shown.length
+      ? `<p class="sub" style="text-align:left">另有 ${list.length - shown.length} 条「${label}」，纸上只印前 ${PRINT_CAP} 条；完整清单在电脑看账台 → 月度体检 → 点开「还有 N 条」。</p>`
+      : ''
+    return `<h2>${label}（${list.length} 条）</h2><table><thead><tr><th>客户</th><th>怎么回事</th><th class="n">本月</th><th class="n">上月</th></tr></thead><tbody>${rows}</tbody></table>${more}`
   }
   const body = `<h1>${escHtml(month)} 月度体检</h1>
 <div class="sub">${escHtml(t.title || '')}${t.phone ? ' · ' + escHtml(t.phone) : ''}　制表日期 ${now().slice(0, 10)}</div>
@@ -16369,6 +16434,9 @@ app.get('/statement', async (c) => {
   const name = String(c.req.query('name') || '').trim()
   if (!name) return c.json({ error: '要看哪一家？在单位页点客户名字旁边的「🧾 对账单」' }, 400)
   const db = c.env.DB
+  // 名字对不上就直说 —— 以前回「共 0 笔未结清：合计欠款 0 元」，客户收到会以为你算错了
+  const kp0 = await knownParties(db, [name], type)
+  if (kp0.miss.length) return c.json({ error: `这本账里没有叫「${name}」的${type === 'ap' ? '供应商' : '客户'}。名字可能打错了（改过名的话用新名字重新生成），也可以在「单位」页点名字旁边的「🧾 对账单」。`, code: 'party_not_found' }, 404)
   const lines = []
   let total = 0
   if (type === 'ar') {
@@ -18344,6 +18412,10 @@ app.get('/statement-ack-link', async (c) => {
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
   const party = String(c.req.query('party') || '').trim()
   if (!party) return c.json({ error: '要指定是哪一家' }, 400)
+  // 名字打错的不要生成客户链接：客户打开会看到「我这边记您还欠 ¥0.00」，
+  // 还会点「对得上，没问题」—— 等于让客户替你确认一笔不存在的账。
+  const kpA = await knownParties(c.env.DB, [party], type)
+  if (kpA.miss.length) return c.json({ error: `这本账里没有叫「${party}」的${type === 'ap' ? '供应商' : '客户'}，名字可能打错了`, code: 'party_not_found' }, 404)
   // 第 12 轮 A5：以前签名是 'ack:'+type 不带 month 也不带 exp —— 拿到一次链接，
   // 改 month 就能看该客户任意月份的对账，转发后永远有效。
   // 现在签名串带 month + exp（30 天），改 month 的链接自动失效。
@@ -18371,6 +18443,9 @@ app.get('/statement-ack', async (c) => {
   const t = await getTitle(db)
   const telLine = t.phone ? '<br>着急就直接打 <a href="tel:' + escHtml(t.phone) + '" style="color:#1f6feb;font-weight:600">' + escHtml(t.phone) + '</a>' : ''
   if (!good || want !== good || linkExpired(xq)) return c.html(ackPage('<div class="card"><h3>链接已失效或已过期</h3><div class="tip">请让老板在小程序里重新发一次确认链接。' + telLine + '</div></div>'))
+  // 名字对不上的，别给客户看一张「您还欠 ¥0.00」的确认页（客户点「对得上」等于替你确认了笔假账）
+  const kpA2 = await knownParties(db, [party], type)
+  if (kpA2.miss.length) return c.html(ackPage('<div class="card"><h3>这一家的账没找到</h3><div class="tip">可能是单位名改过，或者链接不是最新的一条。请让老板重新发一次。' + telLine + '</div></div>'))
   const d = await conclusionOf(db, type, party, month)
   // 第 23 轮 A2：客户页算不出来时，以前会显示「您还欠 ¥0.00」——客户截图说「我不欠了」。
   if (!d) return c.html(ackPage('<div class="card"><h3>这一页这次没打开</h3><div class="tip">账没算出来（服务器刚抖了一下），不是你的问题。过一会儿再点一次这条链接，或者直接打电话问老板。' + telLine + '</div></div>'))

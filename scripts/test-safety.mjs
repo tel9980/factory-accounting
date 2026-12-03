@@ -288,6 +288,9 @@ console.log('\n[11] 备份没变化就跳过、付款承诺只算这一家')
 console.log('\n[12] 作废所有已发出的打印链接')
 {
   const party = TAG + '链接客户'
+  // 第 60 轮：生成链接前会校验「这本账里有没有这个单位」（名字打错的不生成 0 元对账单），
+  // 所以先给这个客户开一张单。
+  await newOrder(party, 100)
   // 先造一条链接（这一步就是客户手里那张对账单）
   const l1 = await call('GET', '/statement-link?type=ar&party=' + encodeURIComponent(party))
   eq('能生成对账单链接', !!(l1.d && l1.d.url), true)

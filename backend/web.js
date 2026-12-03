@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.18'
+const WEB_VER = '30.8.19'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -480,7 +480,10 @@ function load(){
     h+=kpi('这个月到手',t.profit,'收 '+W.money0(t.cash_in)+' − 付 '+W.money0(t.cash_out)+W.fxUpDown({up:t.up,delta:t.delta,month:m}),W.num(t.profit)>=0?'ok':'bad');
     // 毛利率也分两种：卡上这个跟「到手」同口径；开单口径的放在小字里说清楚，免得被当成同一个数。
     h+=kpi('现金毛利率',W.num(t.margin_cash).toFixed(2)+'%','按开单额算另为 '+W.num(t.margin).toFixed(2)+'%',W.num(t.margin_cash)>=30?'ok':'warn',true);
-    h+=kpi('账上现金',t.cash,'按近三个月花法能撑 '+(t.months_left||0)+' 个月',W.num(t.months_left)>=3?'ok':'bad');
+    // 近三个月一笔支出都没记时，months_left 会被算成 0 —— 卡片上就成了「能撑 0 个月」，
+    // 旁边却写着账上有上千万，自相矛盾。没有花销数据就直说算不出来。
+    h+=kpi('账上现金',t.cash, W.num(t.avg_out)>0 ? ('按近三个月花法能撑 '+(t.months_left||0)+' 个月') : '近三个月没记支出，算不出能撑多久',
+      W.num(t.avg_out)>0 ? (W.num(t.months_left)>=3?'ok':'bad') : '');
     h+=kpi('没收回来',t.ar,(t.ar_count||0)+' 笔，其中超 90 天 '+W.money0(t.ar_over90),'warn');
     h+=kpi('还没付出去',t.ap,(t.ap_count||0)+' 笔，7 天内到期 '+W.money0(t.ap_due7),'warn');
     h+='</div>';

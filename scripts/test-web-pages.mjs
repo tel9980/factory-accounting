@@ -189,6 +189,37 @@ console.log('\n[4] 批量打对账单：最后一张带 .last')
   }
 }
 
+// ── 4b. 名字打错：不许印出一张全是 0 的对账单（第 60 轮） ──
+console.log('\n[4b] 名字打错：不许印出一张全是 0 的对账单')
+{
+  const bad = '打错的名字' + TAG
+  const s1 = await call('GET', '/statement?name=' + encodeURIComponent(bad))
+  eq('对账单接口回 404', s1.status, 404)
+  eq('带 party_not_found', s1.d && s1.d.code, 'party_not_found')
+  isTrue('没有给出「合计欠款 0 元」的正文', !String((s1.d || {}).text || '').includes('合计欠款'))
+
+  const l1 = await call('GET', '/statements-print-link?month=' + MM + '&parties=' + encodeURIComponent(bad))
+  eq('批量打对账单被拦下', l1.status, 400)
+  isTrue('说清是哪个名字找不到', String((l1.d || {}).error || '').includes(bad))
+
+  const l2 = await call('GET', '/statements-print-link?month=' + MM + '&parties=' + encodeURIComponent(CUST + ',' + bad))
+  eq('一家真一家假也拦（不印那张 0 元的）', l2.status, 400)
+  eq('回 missing 名单', JSON.stringify((l2.d || {}).miss || []), JSON.stringify([bad]))
+
+  const r1 = await call('GET', '/recon-print-link?party=' + encodeURIComponent(bad))
+  eq('对账确认单链接也被拦', r1.status, 404)
+
+  const s2 = await call('GET', '/statement-link?type=ar&party=' + encodeURIComponent(bad))
+  eq('对账单打印链接也被拦', s2.status, 404)
+  const a1 = await call('GET', '/statement-ack-link?type=ar&party=' + encodeURIComponent(bad) + '&month=' + MM)
+  eq('客户确认链接也被拦（不然客户点「对得上」等于替你确认一笔假账）', a1.status, 404)
+  const t1 = await call('GET', '/track-link?party=' + encodeURIComponent(bad))
+  eq('查单进度链接也被拦', t1.status, 404)
+
+  const p1 = await page('/statement-print?party=' + encodeURIComponent(bad) + '&type=ar&t=deadbeef&x=1&book=1')
+  isTrue('单家打印页对假名不印 0 元（签名先失效）', p1.status === 200 && /name="fa-error"/.test(p1.text))
+}
+
 // ── 5. 单个对账单：单号 + 应结日、改账期就失效 ──
 console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不开')
 {
@@ -405,6 +436,8 @@ console.log('\n[10] 电脑端：能记一笔、带账套号、批量去重')
   const l1 = await call('GET', '/statements-print-link?month=' + MM + '&parties=' + encodeURIComponent(CUST + ',' + CUST + ',' + TAG + '客户二'))
   eq('批量链接把重复的名字去掉了（2 家）', l1.d && l1.d.count, 2)
   isTrue('批量链接带上 type', /type=ar/.test(String((l1.d || {}).url || '')))
+  // 第 60 轮：批量打对账单会校验单位在不在（名字打错的不印 0 元那张），先记一笔应付
+  await call('POST', '/payables', { supplier: '某供应商', item_name: '批量打印测试', amount: 300, date: MM + '-07' })
   const l2 = await call('GET', '/statements-print-link?month=' + MM + '&type=ap&parties=' + encodeURIComponent('某供应商'))
   isTrue('应付也能批量打（以前 type 写死应收）', l2.status === 200 && /type=ap/.test(String((l2.d || {}).url || '')))
   const p2 = await page(pathOf((l2.d || {}).url))
@@ -462,6 +495,8 @@ console.log('\n[10] 电脑端：能记一笔、带账套号、批量去重')
   isTrue('教程页脚不显示「版本 dev」', !/版本\s*dev/.test(g.text))
 
   // D5：确认页的 P 变量不会把 </script> 断出来
+  // 第 60 轮：确认链接现在会校验单位在不在，先给这个怪名字开一张单
+  await call('POST', '/orders', { customer: 'A<B</script>', item_name: '转义测试', price: 88, date: MM + '-08' })
   const ackLink = await call('GET', '/statement-ack-link?type=ar&party=' + encodeURIComponent('A<B</script>') + '&month=' + MM)
   const ackUrl = (ackLink.d || {}).url
   if (ackUrl) {
