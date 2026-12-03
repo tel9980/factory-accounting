@@ -275,6 +275,62 @@ console.log('\n[4d] 手机端：输入框 ≥16px、首屏能点、底部常驻�
     boss.text.includes('minmax(min(320px,100%),1fr)'))
 }
 
+console.log('\n[4e] 员工口令：体检页看不见、说明文字看得清')
+{
+  // 背景：员工口令地址栏直达 /web/audit 时页面照常出数，第一条就是「53 家上个月还在做
+  // （合计 ¥2,379,562.92）这个月还没开单」——全公司营收；打印按钮也在，点了才弹「只有老板能看」。
+  // 导航里本来就对员工藏了体检页，直达却能看 → 页面必须自己认身份。
+  const wj = await page('/static/w.js')
+  isTrue('共用脚本提供 W.onRole（身份是 gate 并发拿的，页面不能自己再问一次）',
+    wj.text.includes('W.onRole') && wj.text.includes('ROLE_CB'))
+  const au = await page('/web/audit')
+  isTrue('体检页对员工有专门的拦截页（blockStaff）', au.text.includes('function blockStaff'))
+  isTrue('拦截页说明里写明只有老板能看', /这一页只有老板能看/.test(au.text))
+  isTrue('拦截页告诉员工能看什么（客户×月 / 客户确认）', /客户×月|客户确认/.test(au.text))
+  isTrue('体检页的控制卡有独立 id，员工进来要能整块藏掉', au.text.includes('id="audCtl"'))
+  isTrue('体检页先等身份再取数（onRole，别抢在 /me 前面把数拉出来）', au.text.includes('W.onRole('))
+  isTrue('月初汇总行印「（全部）」而不是「（未填）」', au.text.includes("x.kind === 'early' ? '（全部）'"))
+
+  // 说明文字对比度：12px 的灰字在白底、浅灰条上都要 ≥ 4.5（WCAG AA）
+  const lum = (hex) => {
+    const m = String(hex).replace('#', '').match(/../g) || []
+    if (m.length < 3) return null
+    return m.slice(0, 3).map((h) => {
+      const v = parseInt(h, 16) / 255
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+    }).reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0)
+  }
+  const ratio = (fg, bg) => { const a = lum(fg), b = lum(bg); return a == null || b == null ? 0 : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }
+  const pick = (txt, re) => { const m = txt.match(re); return m ? m[1] : '' }
+  const dk2 = await page('/desk')
+  const n2 = pick(dk2.text, /\.stat \.n2\{color:(#[0-9a-fA-F]{6})/)
+  const tip2 = pick(dk2.text, /\.tip2\{color:(#[0-9a-fA-F]{6})/)
+  eq('看账台 KPI 小字有明确色值', /^#[0-9a-f]{6}$/i.test(n2), true)
+  isTrue('看账台 KPI 小字在白底上 ≥ 4.5（' + n2 + ' ' + ratio(n2, '#ffffff').toFixed(2) + '）', ratio(n2, '#ffffff') >= 4.5)
+  isTrue('看账台 KPI 小字在浅灰条上也 ≥ 4.5（' + ratio(n2, '#f2f3f5').toFixed(2) + '）', ratio(n2, '#f2f3f5') >= 4.5)
+  isTrue('看账台说明文字在白底上 ≥ 4.5（' + tip2 + ' ' + ratio(tip2, '#ffffff').toFixed(2) + '）', ratio(tip2, '#ffffff') >= 4.5)
+  isTrue('看账台说明文字在浅灰条上也 ≥ 4.5（' + ratio(tip2, '#f2f3f5').toFixed(2) + '）', ratio(tip2, '#f2f3f5') >= 4.5)
+
+  // 打印页（签名链接）：浅灰 #888 是 3.54:1，纸上打出来更淡
+  const L2 = await call('GET', '/audit-print-link?month=' + MM)
+  const pu = String((L2.d && L2.d.url) || '').replace(/^https?:\/\/[^/]+/, '')
+  if (pu) {
+    const PH2 = await fetch(BASE + pu, { headers: UA })
+    const ph = await PH2.text()
+    isTrue('体检打印页里没有 #888 这种浅灰字（那是 3.54:1）', !/color:\s*#888/i.test(ph))
+  }
+
+  // 毛利类接口员工一律 403（守住 STAFF_MONEY_DENY，别哪天被移出去）
+  const pin = '8888' === KEY ? '5150' : '5150'
+  const st = await fetch(BASE + '/auth/staff', { method: 'POST', headers: H, body: JSON.stringify({ key: KEY, password: pin }) })
+  eq('能设一个员工口令（用来验证员工边界）', st.status, 200)
+  const HS = { 'X-Access-Key': pin, 'Content-Type': 'application/json' }
+  for (const u of ['/kpi', '/boss-board', '/tax-summary', '/audit-print-link?month=' + MM, '/year-customers?year=' + YY]) {
+    const r = await fetch(BASE + u, { headers: HS })
+    eq('员工口令打 ' + u.split('?')[0] + ' 要 403', r.status, 403)
+  }
+}
+
 // ── 5. 单个对账单：单号 + 应结日、改账期就失效 ──
 console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不开')
 {

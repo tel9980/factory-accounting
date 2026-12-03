@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.19'
+const WEB_VER = '30.8.20'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -215,6 +215,8 @@ const W_JS = `
   W.month=function(){ if(typeof window!=='undefined' && window.__SRV_MONTH) return String(window.__SRV_MONTH); var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
   W.addMonth=function(mm,n){var p=mm.split('-');var d=new Date(Number(p[0]),Number(p[1])-1+n,1);
     return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+  // 身份到了就回调一次（立刻知道就立刻回调）。
+  W.onRole=function(fn){ try{ if(W.role){ fn(W.role); return } (W.ROLE_CB=W.ROLE_CB||[]).push(fn) }catch(e){} };
   W.gate=function(onok){
     var host=document.getElementById('gate');
     if(!host)return;
@@ -222,6 +224,10 @@ const W_JS = `
     // 换到别的页就全丢了。现在两条路都去问一次 /me（很轻，一次请求），把身份补上。
     function mark(me,books){
       W.role=(me&&me.role)||'';
+      // 第 65 轮：有的页面要按身份决定能不能看（体检页会把全公司开单额摊开），
+      // 而身份是并发拿的（不能挡住取数）。这里把「身份到了」广播出去，
+      // 页面自己决定画什么，不必各自再问一次 /me（那就又多一趟往返）。
+      try { var _cb=W.ROLE_CB||[]; W.ROLE_CB=[]; for(var _i=0;_i<_cb.length;_i++){ try{ _cb[_i](W.role) }catch(e){} } } catch(e) {}
       // 账套下拉只有老板能拿（/books-all 对员工/演示是 403）。在这里一次决定，
       // 别让每个页面自己调 W.books —— 少一次请求，也不会在控制台留一条红色 403。
       if(W.role==='owner') W.books(document.getElementById('wbk'), books);
@@ -577,7 +583,7 @@ document.addEventListener('DOMContentLoaded',function(){
 // ---------------------------------------------------------------- 月度体检
 function auditPage() {
   const body = `
-<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+<div class="card" id="audCtl" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
   <label>体检哪个月 <input type="month" id="bm"></label>
   <button type="button" id="prev">← 上个月</button>
   <button type="button" id="next">下个月 →</button>
@@ -586,7 +592,23 @@ function auditPage() {
 </div>
 `
   const script = `
-function PAGE_INIT(){ load() }
+// 第 65 轮：这一页会把全公司的开单额摊开（「53 家上个月还在做（合计 ¥237 万）」），
+// 导航里本来就对员工藏了它，但地址栏直达还能看全 —— 而且「打印这一页」点下去才弹 403。
+// 现在按身份挡在渲染之前：身份还没到就先别画（宁可晚 0.4 秒，也不能先闪一下营收）。
+var DREW=0;
+function PAGE_INIT(){
+  if(W.role){ DREW=1; if(W.role==='staff') return blockStaff(); return load() }
+  W.onRole(function(r){ DREW=1; if(r==='staff') blockStaff(); else load() });
+  // /me 万一没回来（网络抖），别让人对着空白页 —— 兜底照常取数
+  setTimeout(function(){ if(!DREW){ DREW=1; load() } }, 3000);
+}
+function blockStaff(){
+  var c=document.getElementById('audCtl'); if(c) c.style.display='none';
+  var host=document.getElementById('app');
+  if(host) host.innerHTML='<div class="card"><div class="empty">这一页只有老板能看 —— 这里会把全公司的开单额、'+
+    '利润异常摊在一起。<br>你能看的是「<a href="/web/matrix">客户×月</a>」和「<a href="/web/acks">客户确认</a>」；'+
+    '记单、收款、报支出用「<a href="/desk">看账台</a>」或手机小程序。</div></div>';
+}
 var cur='';
 // 第 52 轮：体检页以前把查出来的每一条都铺出来。2 万单的库上有 251 家客户被点名，
 // 手机上就是 5 万像素长的一页 —— 老板不会翻到第 80 行。现在每档先给 20 条，
@@ -609,7 +631,9 @@ function render(){
     h+='<div class="card"><h2>'+title+' <span class="sub">'+list.length+' 条</span></h2>';
     h+='<table class="t"><thead><tr><th style="width:34%">单位</th><th>怎么回事</th><th class="num" style="width:90px">本月</th><th class="num" style="width:90px">上月</th></tr></thead><tbody>';
     list.slice(0,cap).forEach(function(x){
-      h+='<tr><td>'+W.esc(x.party||'（未填）')+'</td><td>'+W.esc(x.text||'')+'</td>'+
+      // 月初那条汇总是「全部单位合起来」的提示，没有单位名 —— 印「（未填）」像是在说漏填了
+      var who = x.party ? x.party : (x.kind === 'early' ? '（全部）' : '（未填）');
+      h+='<tr><td>'+W.esc(who)+'</td><td>'+W.esc(x.text||'')+'</td>'+
         '<td class="num">'+(x.cur==null?'—':W.money0(x.cur))+'</td>'+
         '<td class="num">'+(x.prev==null?'—':W.money0(x.prev))+'</td></tr>';
     });

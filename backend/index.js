@@ -4011,10 +4011,10 @@ app.get('/track', async (c) => {
     // status 存的是 0/1/2，不能直接显示数字
     const ST = ['待加工', '加工中', '已交付']
     const st = esc(ST[num(d.status)] || '待加工')
-    const prog = lastP ? '<br><span style="color:#888;font-size:13px">' + esc(String(lastP.created_at || '').slice(5, 10)) + ' ' + esc(lastP.progress || '') + '</span>' : ''
+    const prog = lastP ? '<br><span style="color:#5b6472;font-size:13px">' + esc(String(lastP.created_at || '').slice(5, 10)) + ' ' + esc(lastP.progress || '') + '</span>' : ''
     return '<tr><td>' + esc(String(d.created_at || '').slice(5, 10)) + '</td><td>' + esc(d.item_name || '加工') +
       '<br><span style="color:#2d6cdf;font-size:13px">' + st + '</span>' + prog + '</td>' +
-      '<td style="text-align:right">' + fmtMoney(num(d.price)) + (!paysFail && paid ? '<br><span style="color:#888;font-size:13px">已收 ' + fmtMoney(paid) + '</span>' : '') +
+      '<td style="text-align:right">' + fmtMoney(num(d.price)) + (!paysFail && paid ? '<br><span style="color:#5b6472;font-size:13px">已收 ' + fmtMoney(paid) + '</span>' : '') +
       (paysFail
         ? '<br><span style="color:#8a5a00">收款记录这次没取到</span>'
         : (left ? '<br><span style="color:#c0392b">未收 ' + fmtMoney(left) + ' ' + late + '</span>' : '<br><span style="color:#27ae60">已结清</span>')) +
@@ -4024,7 +4024,7 @@ app.get('/track', async (c) => {
   const payRows = pays.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 30).map((p2) => {
     const doc = docs.find((d) => d.id === p2.ref_id)
     return '<tr><td>' + esc(String(p2.created_at || '').slice(5, 10)) + '</td><td>' + esc((doc && doc.item_name) || '加工费') +
-      (p2.remark ? '<br><span style="color:#888;font-size:13px">' + esc(String(p2.remark).slice(0, 24)) + '</span>' : '') +
+      (p2.remark ? '<br><span style="color:#5b6472;font-size:13px">' + esc(String(p2.remark).slice(0, 24)) + '</span>' : '') +
       '</td><td style="text-align:right">¥' + fmtMoney(num(p2.amount)) + '</td></tr>'
   }).join('')
   // 本月对账结论（期初 + 新增 − 已收 − 核销 = 期末）
@@ -4042,7 +4042,7 @@ app.get('/track', async (c) => {
   const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<meta name="color-scheme" content="light only"><meta name="robots" content="noindex,nofollow">' + FAVICON_LINK + '<title>' + esc(t.title || '') + ' 对账明细</title><style>body{margin:0;background:#f4f5f7;font-family:-apple-system,"PingFang SC",sans-serif;color:#222}' +
     '.wrap{max-width:640px;margin:0 auto;padding:14px}.card{background:#fff;border-radius:10px;padding:14px;margin-bottom:10px}' +
-    'h1{font-size:17px;margin:0 0 4px}.sub{color:#888;font-size:13px}.big{font-size:26px;font-weight:700;color:#c0392b}' +
+    'h1{font-size:17px;margin:0 0 4px}.sub{color:#5b6472;font-size:13px}.big{font-size:26px;font-weight:700;color:#c0392b}' +
     'table{width:100%;border-collapse:collapse;font-size:14px}td{padding:8px 4px;border-bottom:1px solid #eee;vertical-align:top}' +
     '.foot{color:#999;font-size:12px;text-align:center;padding:10px 0 24px}' +
     '.fb{flex:1;padding:12px 8px;font-size:15px;border:1px solid #d7dbe2;background:#fff;border-radius:10px;color:#222}' +
@@ -4317,7 +4317,7 @@ th { background:#f0f2f5; font-weight:600; text-align:left; border-bottom:2px sol
 .btn.gray { background:#6b7280; }
 .sign { margin-top:26px; display:flex; justify-content:space-between; font-size:12.5px; color:#333; }
 .sign span { flex:1; margin-right:18px; }
-.tip { text-align:center; font-size:12px; color:#888; margin-top:18px; }
+.tip { text-align:center; font-size:12px; color:#5b6472; margin-top:18px; }
 .foot { margin-top:14px; text-align:center; font-size:11.5px; color:#777; border-top:1px dashed #ccc; padding-top:8px; }
 /* 第 18 轮 B1：跨页时别把一行切两半，表头每页重复，标题别孤零零留在页尾 */
 tr { page-break-inside: avoid; }
@@ -4433,7 +4433,7 @@ ${FAVICON_LINK}
 .card{max-width:520px;margin:7vh auto 0;background:#fff;border-radius:14px;padding:26px 22px;box-shadow:0 4px 20px rgba(0,0,0,.08)}
 h1{font-size:19px;margin:0 0 10px;color:#b3261e;text-align:center}.why{color:#555;font-size:14px;margin:0 0 14px;text-align:center}
 .how{background:#f7f8fa;border-radius:10px;padding:14px 16px;font-size:14px;color:#333}.how b{color:#1f6feb}
-.tip2{color:#8a94a6;font-size:12.5px;margin-top:14px;text-align:center}.code{color:#aaa;font-size:11.5px;margin-top:8px;text-align:center}</style></head>
+.tip2{color:#667085;font-size:12.5px;margin-top:14px;text-align:center}.code{color:#667085;font-size:11.5px;margin-top:8px;text-align:center}</style></head>
 <body><div class="card"><h1>${escHtml(title)}</h1>${why ? `<p class="why">${escHtml(why)}</p>` : ''}${how ? `<div class="how">${how}</div>` : ''}${code ? `<p class="code">${escHtml(code)}</p>` : ''}<p class="tip2">${phone ? '有疑问直接打 <a href="tel:' + escHtml(String(phone).replace(/[^0-9+\-]/g, '')) + '" style="color:#1f6feb;text-decoration:none">' + escHtml(phone) + '</a>，不用客气' : '有疑问直接打电话问老板，不用客气'}</p></div></body></html>`
 
 // 名字打错时不要生成一张全是 0 的对账单。
@@ -4562,7 +4562,7 @@ async function statementSheetData(db, party, type, from, to, preTitle) {
 ${prof && (prof.phone || prof.addr || prof.note) ? `<div class="meta2">${prof.phone ? '联系电话：' + esc(prof.phone) + '　' : ''}${prof.addr ? '地址：' + esc(prof.addr) + '　' : ''}${prof.note ? '备注：' + esc(prof.note) : ''}</div>` : ''}
 <table>
 <thead><tr><th class="w70">单号</th><th class="w92">日期</th><th class="w70 m-hide">应结日</th><th>项目/备注</th><th class="w88">金额</th><th class="w88">本期${type === 'ar' ? '已收' : '已付'}</th><th class="w70 m-hide">核销</th><th class="w88">未结</th></tr></thead>
-<tbody>${body || '<tr><td colspan="8" style="text-align:center;color:#888">本期没有发生</td></tr>'}</tbody>
+<tbody>${body || '<tr><td colspan="8" style="text-align:center;color:#5b6472">本期没有发生</td></tr>'}</tbody>
 </table>
 <div class="sum"><table>
 <tr><td>期初${type === 'ar' ? '应收' : '应付'}</td><td class="n">${money(openingB)}</td></tr>
@@ -9742,7 +9742,7 @@ app.get('/guide', async (c) => {
   const ver = /^\d{8}-\d{4}$|^v?\d+\.\d+\.\d+$/.test(verRaw) ? verRaw : ''
   const html = GUIDE_HTML
     .replace('<head>', '<head><meta name="color-scheme" content="light only">' + FAVICON_LINK)
-    .replace('</body>', '<div style="max-width:880px;margin:0 auto 40px;padding:0 22px;color:#9aa3af;font-size:12.5px;line-height:1.8">'
+    .replace('</body>', '<div style="max-width:880px;margin:0 auto 40px;padding:0 22px;color:#667085;font-size:12.5px;line-height:1.8">'
       + (ver ? '这份教程对应版本 ' + escHtml(ver) + '。' : '')
       + '界面文字有小改动时以小程序里实际看到的为准；'
       + '真找不到按钮，就把这一节的标题发给技术，让他更新教程。</div></body>')
@@ -9768,12 +9768,12 @@ ${FAVICON_LINK}
  .sub{color:#6b7280;font-size:13px;margin-bottom:18px}
  .card{background:#fff;border-radius:12px;padding:16px 18px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
  .ct{font-size:15px;font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px}
- .ct small{font-weight:400;color:#8a94a6;font-size:12.5px}
+ .ct small{font-weight:400;color:#5b6472;font-size:12.5px}
  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}
  .stat{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
  .stat .k{color:#6b7280;font-size:12.5px}
  .stat .v{font-size:24px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
- .stat .n2{color:#8a94a6;font-size:12px;margin-top:2px}
+ .stat .n2{color:#5b6472;font-size:12px;margin-top:2px}
  .v.red{color:#b3261e}.v.green{color:#0a7d32}.v.blue{color:#1f6feb}
  table{width:100%;border-collapse:collapse;font-size:14px}
  th,td{padding:8px 6px;border-bottom:1px solid #eef0f3;text-align:left}
@@ -9795,7 +9795,7 @@ ${FAVICON_LINK}
  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
  input[type=month],input[type=password]{padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px;font-family:inherit}
  #gate input{width:100%;box-sizing:border-box;margin-bottom:10px}
- .tip2{color:#8a94a6;font-size:12.5px;margin-top:10px}
+ .tip2{color:#5b6472;font-size:12.5px;margin-top:10px}
  .err{background:#fff1f0;color:#b3261e;border-radius:10px;padding:12px 14px;font-size:14px;margin-bottom:12px}
  .ok{background:#eaf7ee;color:#0a7d32;border-radius:10px;padding:12px 14px;font-size:14px;margin-bottom:12px}
  /* 第 19 轮 C1：快速记一笔的表单。输入框 16px —— 手机上小于 16px 聚焦会被 iOS 强制放大且不复原。 */
@@ -14740,7 +14740,7 @@ function decide(ok){
       /* 第 19 轮 A7：客户把报价单存成 PDF 转给老板时，以前会连着「✓ 这个价可以 / ✗ 价不合适」
          两个按钮和「点一下就行，不用打字」一起印在纸上。给人签字的报价单上不该有这些。 */
       @media print{ .pick, .tip2 { display:none } }
-      .tip2{text-align:center;font-size:12px;color:#888} .tip2.done{color:#0a7a3d;font-weight:600}`,
+      .tip2{text-align:center;font-size:12px;color:#5b6472} .tip2.done{color:#0a7a3d;font-weight:600}`,
     sign: '',
     btn: '打印 / 存 PDF',
     tip: '这份报价由「加工厂账本」生成，金额和有效期以本页为准'
@@ -18559,7 +18559,7 @@ const ACK_CSS = 'body{margin:0;background:#f5f6f8;font:15px/1.65 -apple-system,B
   + '.kv:last-child{border:0}.kv b{font-variant-numeric:tabular-nums}'
   + '.big{font-size:20px;color:#1f6feb}'
   + '.doc{font-size:13px;color:#444;padding:5px 0;border-bottom:1px dashed #f0f1f3}'
-  + '.doc i{color:#888;font-style:normal}'
+  + '.doc i{color:#5b6472;font-style:normal}'
   + '.btn{display:block;width:100%;box-sizing:border-box;text-align:center;border:0;border-radius:10px;padding:13px;font-size:16px;margin-top:10px;color:#fff;background:#1f6feb}'
   + '.btn.gray{background:#6b7280}.btn.red{background:#d9534f}'
   // 第 19 轮 D14：15px 在 iOS 上一点就整页放大、缩不回去。这一页 100% 在手机上填。
