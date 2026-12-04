@@ -147,6 +147,8 @@ CREATE TABLE IF NOT EXISTS backups (
   -- parts 是这份备份被切成几片。
   sha256 TEXT DEFAULT '',
   parts INTEGER DEFAULT 0,
+  -- 第 68 轮 P2-1：1 = 这份备份落库时用备份口令加密了（读的时候必须给口令）。
+  enc INTEGER DEFAULT 0,
   created_at TEXT NOT NULL
 );
 

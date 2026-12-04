@@ -237,10 +237,21 @@ console.log('\n[4c] 看账台：千分位 + 「最近 7 天要付」是全量')
     await call('POST', '/payables', { supplier: tag + i, amount: 100 + i, date: MM + '-02', due_date: dayAgo(30) })
   }
   await call('POST', '/payables', { supplier: tag + 'Z', amount: 5000, date: MM + '-02', due_date: dayAgo(-2) })
+  // 第 68 轮：单页最多 300 行（CAP.scan/10），账上未结应付超过 300 张时
+  // 一次拿不全 —— 这里按 next_offset 翻页取全，否则断言比的是「前 300 张」而不是全量。
   const apAll = (await call('GET', '/due-schedule?type=ap&limit=300')).d || {}
   const ap20 = (await call('GET', '/due-schedule?type=ap&limit=20')).d || {}
+  let allRows = (apAll.rows || []).slice()
+  for (let guard = 0; guard < 50 && apAll.has_more; guard++) {
+    const nx = (await call('GET', '/due-schedule?type=ap&limit=300&offset=' + (apAll.next_offset || allRows.length))).d || {}
+    const rs = nx.rows || []
+    if (!rs.length) break
+    allRows = allRows.concat(rs)
+    apAll.has_more = nx.has_more
+    apAll.next_offset = nx.next_offset
+  }
   const near = (r) => r.days !== null && r.days >= -7 && Number(r.left) > 0.005
-  const sumAll = (apAll.rows || []).filter(near).reduce((s, r) => s + Number(r.left), 0)
+  const sumAll = allRows.filter(near).reduce((s, r) => s + Number(r.left), 0)
   const sum20 = (ap20.rows || []).filter(near).reduce((s, r) => s + Number(r.left), 0)
   isTrue('这本账的应付未结超过一页（否则这条断言没意义）', Number(apAll.rows_total) > 20)
   isTrue('due7_total = 全部未结单里「7 天内到期 + 已逾期」的合计', Math.abs(Number(apAll.due7_total) - sumAll) < 0.02)

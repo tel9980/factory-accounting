@@ -276,6 +276,7 @@ export const FIELD_CONTRACT = {
         "book",
         "confirm",
         "id",
+        "pass",
         "t"
       ]
     },
@@ -388,7 +389,7 @@ export const FIELD_CONTRACT = {
     },
     "POST /cloud-backup": {
       "fields": [
-        "*"
+        "pass"
       ]
     },
     "POST /collect-config": {
@@ -736,18 +737,15 @@ export const FIELD_CONTRACT = {
     "POST /onboarding/apply": {
       "fields": [
         "accounts",
-        "amount",
         "ap",
         "ap_text",
         "ar",
         "ar_text",
         "client_id",
         "date",
-        "k",
-        "label",
+        "map",
         "month_add",
         "open",
-        "pct",
         "term"
       ]
     },
@@ -1082,6 +1080,7 @@ export const FIELD_CONTRACT = {
       "fields": [
         "*",
         "data",
+        "pass",
         "text"
       ]
     },

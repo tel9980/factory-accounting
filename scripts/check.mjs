@@ -42,6 +42,9 @@ const beSrc = [
   fs.readFileSync(BE, 'utf8'),
   readClientJs(path.join(ROOT, 'backend/desk_client.js')),
   readClientJs(path.join(ROOT, 'backend/pc_client.js')),
+  // 第 68 轮 P2-4：/desk、/pc 的页面壳搬到 backend/pages.js 了。下面很多条断言是「按字符串
+  // 找页面里的 id / 文案」，只拼 index.js 就会假报「/pc 没有记一张单」。所以把它也拼进来。
+  (() => { try { return fs.readFileSync(path.join(ROOT, 'backend/pages.js'), 'utf8') } catch (e) { return '' } })(),
 ].join('\n')
 // 同样的拼接给后面那十几段「按行号/按函数名切片」的检查用：客户端脚本追加在 index.js 之后，
 // 后端部分的 indexOf/slice 偏移完全不受影响。
@@ -1416,6 +1419,51 @@ for (const [f, name] of [['backend/desk_client.js', 'DESK_JS'], ['backend/pc_cli
     }
   } catch (e) {
     warn.push('页面 json 检查没跑成：' + e.message)
+  }
+}
+
+// [8c] 小程序金额必须走 money.wxs 的 fmt()，不许直接插原值
+// 第 68 轮 P2-5：以前 wxml 里是 `¥{{item.unpaid}}`，1234567.89 会原样印出来 —— 没有千分位，
+// 和网页端（money()/moneyT() 都带逗号）对不上，客户对账时数错一位就是大事故。
+// 规则：wxml 里凡是 `¥{{ ... }}`，花括号里必须是 `M.fmt(...)`（或已预格式化的 xxx_t 字段）。
+{
+  const wxmlPath = path.join(ROOT, 'frontend/pages/index/index.wxml')
+  const badYen = []
+  try {
+    const src = fs.readFileSync(wxmlPath, 'utf8')
+    if (!/<wxs\s+src="\.\/money\.wxs"/.test(src)) badYen.push('没引入 money.wxs')
+    if (!fs.existsSync(path.join(ROOT, 'frontend/pages/index/money.wxs'))) badYen.push('money.wxs 不存在')
+    for (const m of src.matchAll(/¥\{\{([^}]*)\}\}/g)) {
+      const expr = m[1].trim()
+      if (/^M\.fmt\(/.test(expr)) continue
+      if (/_t$/.test(expr)) continue
+      const ln = src.slice(0, m.index).split('\n').length
+      badYen.push('index.wxml:' + ln + ' → ¥{{' + expr + '}}')
+    }
+    // 顺带把 money.wxs 真的跑一遍：格式化错一个字符，全站金额全错，光靠「有没有用 M.fmt」看不出来
+    const wxsPath = path.join(ROOT, 'frontend/pages/index/money.wxs')
+    if (fs.existsSync(wxsPath)) {
+      const mod = { exports: {} }
+      new Function('module', 'exports', fs.readFileSync(wxsPath, 'utf8'))(mod, mod.exports)
+      const F = mod.exports.fmt
+      const cases = [[1234567.891, '1,234,567.89'], [-1234.5, '-1,234.50'], [0, '0.00'], [0.005, '0.01'],
+        [1234.565, '1,234.57'], ['', ''], [null, ''], [1234, '1,234.00'], [-0.001, '0.00'],
+        [100000000, '100,000,000.00'], ['1,234.5', '1,234.50']]
+      const wrong = []
+      for (const [inp, want] of cases) {
+        const got = F(inp)
+        if (got !== want) wrong.push(JSON.stringify(inp) + '→' + got + '（应为 ' + want + '）')
+      }
+      if (wrong.length) badYen.push('money.wxs 格式化不对：' + wrong.join('、'))
+    }
+    if (badYen.length) {
+      bad.push('小程序金额没走千分位格式化：' + badYen.slice(0, 8).join('、'))
+      say(false, '小程序金额都走 money.wxs 的 fmt()', badYen.slice(0, 8).join('、'))
+    } else {
+      say(true, '小程序金额都走 money.wxs 的 fmt()（带千分位）')
+    }
+  } catch (e) {
+    warn.push('money.wxs 检查没跑成：' + e.message)
   }
 }
 

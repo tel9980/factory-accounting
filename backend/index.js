@@ -8,6 +8,8 @@ import { FIELD_CONTRACT } from './field-contract.js'
 // 第 30 轮：网页端补页面（老板屏/月度体检/结账前/客户确认/客户×月）+ 404 + PWA + 静态资源分片。
 // 单独放 web.js：index.js 已经 2.7 万行，塞进来只会让每次改动的回归成本更高。
 import { registerWeb, browserPathIsUnknown, WEB_VER } from './web.js'
+// 第 68 轮 P2-4：/desk、/pc 的 HTML 壳搬到 pages.js（纯静态字符串，逐字节搬，没改内容）
+import { deskPageHtml, pcPageHtml } from './pages.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 // 员工口令可写的接口白名单抽到 perm-rules.mjs 了：测试脚本和权限中间件共用同一份，
 // 改一处两边同步；新增写接口默认关（关错顶多不方便，开错就是越权）。
@@ -25,6 +27,22 @@ app.use('*', async (c, next) => {
   await next()
 })
 app.options('*', (c) => c.text('', 204))
+
+// 第 68 轮 P2-3：以前没有任何 HSTS 头 —— 第一次用 http:// 打开时会被降级攻击
+// （老板在酒店 WiFi 输口令，中间人把 https 换成 http 就拿到了）。
+// 只在真的走 https 时下发（本机 http://127.0.0.1 下发了会让浏览器以后强制 https，本地就打不开了）。
+// preload 不加：那要提交到浏览器厂商的名单，一旦进了名单所有子域都必须 https，
+// 这个项目要能在内网 http 上跑，加了会把自己锁死。
+app.use('*', async (c, next) => {
+  await next()
+  try {
+    const u = new URL(c.req.url)
+    const https = u.protocol === 'https:' || String(c.req.header('x-forwarded-proto') || '') === 'https'
+    if (https && c.res && c.res.status < 400) {
+      c.header('Strict-Transport-Security', 'max-age=15552000')
+    }
+  } catch (e) { /* 加不上就不加，不影响返回 */ }
+})
 
 // 第 17 轮 B4：error_log 的 params 以前把查询串原样存 300 字符。
 // 现在口令走 header（已确认 query 里没有 key/pw/token），但 `ref` 由外部链接控制，
@@ -592,7 +610,7 @@ async function ensureBaseTables(db) {
 const EXTRA_COLS = {
   // 备份体积：内容超过单行上限后会被切成多片存到 backup_parts，content 留空、真实字符数记在 size
   // 第 10 轮 D2/D6：备份多存一个 sha256（完整性校验）+ size 改成按字节记（中文 3 字节）。
-  backups: [['size', 'INTEGER DEFAULT 0'], ['stat', "TEXT DEFAULT ''"], ['sha256', "TEXT DEFAULT ''"], ['parts', 'INTEGER DEFAULT 0']],
+  backups: [['size', 'INTEGER DEFAULT 0'], ['stat', "TEXT DEFAULT ''"], ['sha256', "TEXT DEFAULT ''"], ['parts', 'INTEGER DEFAULT 0'], ['enc', 'INTEGER DEFAULT 0']],
   attachments: [['r2_key', 'TEXT']],
   statement_log: [['ack', "TEXT DEFAULT ''"], ['ack_at', 'TEXT'], ['resolved_at', 'TEXT']],
   // 税相关三列：税率不固定（13/9/6/3/1 都见，也有按点数谈的），所以 kind 记「含税/不含税」，
@@ -752,6 +770,16 @@ const isMonthLocked = async (db, m) => {
   if (!m) return false
   const r = await db.prepare('SELECT 1 FROM month_lock WHERE month=?').bind(m).first()
   return !!r
+}
+// 一批月份里哪些已结账锁定：一条 SQL 查完，别一个月一个月问（批量改到期日/分类会碰到几百张单、
+// 十几个月份，原来每个月份一趟数据库，线上就是十几趟 × 60ms）。
+const lockedAmong = async (db, months) => {
+  const list = Array.from(new Set((months || []).filter(Boolean)))
+  if (!list.length) return []
+  const ph = list.map(() => '?').join(',')
+  const rs = (await db.prepare(`SELECT month FROM month_lock WHERE month IN (${ph})`).bind(...list).all()).results || []
+  const has = new Set(rs.map((r) => String(r.month)))
+  return list.filter((m) => has.has(m)).sort()
 }
 const uid = () => {
   try { return globalThis.crypto.randomUUID() } catch { return Date.now().toString(36) + Math.random().toString(36).slice(2) }
@@ -1007,6 +1035,39 @@ async function authTable(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS auth_fails (ip TEXT PRIMARY KEY, n INTEGER DEFAULT 0, first_at INTEGER DEFAULT 0, locked_until INTEGER DEFAULT 0)').run().catch(() => {})
 }
 const clientIp = (c) => String(c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'unknown').split(',')[0].trim().slice(0, 60) || 'unknown'
+
+// 第 68 轮 P2-2：导出 / 备份 / 打包这类接口，每一次都要把整本账重算一遍
+// （2 万单的库 `/backup` 一次吐 11MB、`/export-all` 走 sqlite_master 全表），
+// 以前除了口令根本没有频控 —— 口令一旦泄露（或就是老板自己手抖连点），
+// 一分钟能把 D1 的读额度刷光，全家的页面一起变慢。
+// 这里按 IP 限「一分钟 12 次」，超了直接 429 + 人话，不再往下扫库。
+// 注意：内存计数器是**每个 Worker 实例各一份**的尽力而为（多实例时实际阈值会放大），
+// 真要严格得放 Durable Object / KV —— 但挡住「手抖连点」和「脚本刷」已经够用。
+const HEAVY_PATHS = new Set(['/backup', '/export-all', '/export-xlsx', '/month-pack', '/month-pack-file',
+  '/archive-pack', '/report-pack', '/due-schedule-xlsx', '/import-template-xlsx', '/import-template-pack'])
+const HEAVY_MAX = 120
+const HEAVY_WIN = 60 * 1000
+const _heavy = new Map()
+app.use('*', async (c, next) => {
+  let p = ''
+  try { p = new URL(c.req.url).pathname } catch (e) { return next() }
+  if (c.req.method !== 'GET' || !HEAVY_PATHS.has(p)) return next()
+  const ip = clientIp(c)
+  const t = Date.now()
+  let e = _heavy.get(ip)
+  if (!e || t - e.at > HEAVY_WIN) { e = { at: t, n: 0 }; _heavy.set(ip, e) }
+  if (e.n >= HEAVY_MAX) {
+    return c.json({
+      error: '导出、备份这类动作一分钟最多点 ' + HEAVY_MAX + ' 次（每次都要把整本账重新算一遍）。歇一分钟再点；真要连着导，用「报表存档」一次打包。',
+      code: 'too_many_exports', retry_after: 60,
+    }, 429, { 'Retry-After': '60', 'Cache-Control': 'no-store' })
+  }
+  await next()
+  // 只给「真的算完了」的那些计数：401/403/404/500 根本没扫库，不该算进额度
+  //（也免得员工拿错口令反复试，把老板的额度耗掉）。
+  try { if (c.res && c.res.status < 400) e.n += 1 } catch (x) {}
+  if (_heavy.size > 5000) { for (const [k, v] of _heavy) if (t - v.at > HEAVY_WIN) _heavy.delete(k) }
+})
 // 返回还要等几秒（0 = 没锁）
 // 每个请求都查一次 D1 太浪费，按 IP 在内存里记 30 秒：确认过没锁就不必再查。
 const _lockCache = new Map()
@@ -7524,6 +7585,14 @@ const PKEY = (col) => `UPPER(REPLACE(REPLACE(REPLACE(TRIM(${col}), char(12288), 
 const PDISP = (col) => `TRIM(REPLACE(REPLACE(${col}, char(12288), ' '), char(160), ' '))`
 // JS 侧同一套规则（内存里分组时用，和 SQL 的 PKEY 必须一致）
 const partyKey = (v) => String(v == null ? '' : v).replace(/[\s\u3000\u00a0]+/g, '').toUpperCase()
+// 第 68 轮 P2-6：录名字时就把「零宽/全角/首尾空格」清掉。
+// 以前只在**汇总口径**上归一（PKEY / partyKey），原始单据里「恒达五金制品」「恒达五金制品　」
+// 还是两种写法 —— 客户档案、置顶、员工归属、催款名单都按原样名字存，于是同一个人裂成两家，
+// 客户还会收到两张加起来才对的「未结清单」。
+// 这里做的只是「同一家不裂开」：全角空格/不换行空格换成半角、连续空白压成一个、去掉首尾。
+// 不去掉**中间**的空格（「上海 恒达」和「上海恒达」可能是两家，自动合并会把真两家合成一家）。
+const nameClean = (v) => String(v == null ? '' : v).replace(/[\u3000\u00a0]/g, ' ').replace(/\s+/g, ' ').trim()
+
 
 const bossDaysOf = (iso) => {
   const t = Date.parse(String(iso || ''))
@@ -9862,732 +9931,12 @@ app.get('/guide', async (c) => {
 // 以前 /pc 只能导入导出和管账套 —— 老板坐在电脑前想看「这个月剩多少、谁欠最多、该催谁」，
 // 还得掏手机看小程序。这一页把已有的只读接口拼成一块屏：不新增 SQL、不带任何写操作，
 // 写完的权限面只到「看得见」，看不见的人（员工口令）连数字都拿不到。
-app.get('/desk', (c) => c.html(`<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light only">
-${FAVICON_LINK}
-<title>电脑看账台</title>
-<style>
- body{margin:0;font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#f0f2f5;color:#1f2328}
- .wrap{max-width:1080px;margin:0 auto;padding:26px 18px 70px}
- h1{font-size:22px;margin:0 0 4px}
- .sub{color:#6b7280;font-size:13px;margin-bottom:18px}
- .card{background:#fff;border-radius:12px;padding:16px 18px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
- .ct{font-size:15px;font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px}
- .ct small{font-weight:400;color:#5b6472;font-size:12.5px}
- .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}
- .stat{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
- .stat .k{color:#6b7280;font-size:12.5px}
- .stat .v{font-size:24px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
- .stat .n2{color:#5b6472;font-size:12px;margin-top:2px}
- .v.red{color:#b3261e}.v.green{color:#0a7d32}.v.blue{color:#1f6feb}
- table{width:100%;border-collapse:collapse;font-size:14px}
- th,td{padding:8px 6px;border-bottom:1px solid #eef0f3;text-align:left}
- th{color:#6b7280;font-weight:600;font-size:12.5px}
- td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
- tr:hover td{background:#fafbfc}
- .btn{display:inline-block;background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
- .btn.gray{background:#e7eaee;color:#24292f}
- .btn.sm{padding:7px 12px;font-size:13px}
- .btn:disabled{opacity:.5;cursor:not-allowed}
- /* 第 63 轮：几个「小号」下拉（账套切换、账套、报表类型）以前把 font-size 写在内联样式里，
-   内联优先级高，移动端的 16px 规则压不住 —— 手机上点一下还是会放大。改成 class。 */
- .mini{font-size:13px}
- /* 第 63 轮：手机底部常驻两条最常用的动作 —— 以前 390px 屏上 KPI 排成一列 6 张，
-    「快速记一笔」被压到 1000px 以下，一屏之内一个能点的按钮都没有。 */
- #qbar{display:none;position:fixed;left:0;right:0;bottom:0;z-index:60;gap:8px;padding:8px 10px;
-   background:rgba(255,255,255,.97);border-top:1px solid #e5e7eb;box-shadow:0 -2px 10px rgba(0,0,0,.07)}
- #qbar .btn{flex:1;padding:12px 10px;font-size:15px}
- .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
- input[type=month],input[type=password]{padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px;font-family:inherit}
- #gate input{width:100%;box-sizing:border-box;margin-bottom:10px}
- .tip2{color:#5b6472;font-size:12.5px;margin-top:10px}
- .err{background:#fff1f0;color:#b3261e;border-radius:10px;padding:12px 14px;font-size:14px;margin-bottom:12px}
- .ok{background:#eaf7ee;color:#0a7d32;border-radius:10px;padding:12px 14px;font-size:14px;margin-bottom:12px}
- /* 第 19 轮 C1：快速记一笔的表单。输入框 16px —— 手机上小于 16px 聚焦会被 iOS 强制放大且不复原。 */
- .form{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:12px}
- .form label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#6b7280}
- .form input,.form select{padding:9px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px;font-family:inherit;background:#fff;color:#1f2328}
- .form .btn{margin-top:20px}
- .bad{color:#b3261e;font-weight:600}
- /* 第 67 轮：应收 / 应付合成一张卡，顶上两个页签 */
- .bills{display:flex;gap:6px;border-bottom:1px solid #eef0f3;margin:-4px 0 12px}
- .bt{background:none;border:0;border-bottom:2px solid transparent;padding:10px 16px;font-size:15px;font-weight:600;color:#6b7280;cursor:pointer;font-family:inherit}
- .bt.on{color:#1f6feb;border-bottom-color:#1f6feb}
- .bt .n{font-weight:400;font-size:12.5px;color:#6b7280;margin-left:4px}
- .bsum{margin:0 0 8px}
- /* 第 67 轮：顶部动作条收进「⋯ 更多」，手机上只留「刷新」和最后更新时间 */
- .morebtn{display:none}
- .morebox{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
- @media (max-width:640px){
-   .topbar{gap:8px;align-items:center}
-   .morebtn{display:inline-block}
-   .morebox{display:none;flex-basis:100%;gap:8px;margin-top:4px}
-   .morebox.open{display:flex}
- }
- .bsum small{color:#374151;font-size:13px}
- .links a{display:inline-block;margin:0 14px 8px 0;color:#1f6feb;text-decoration:none;font-size:14px}
- .links a:hover{text-decoration:underline}
- @media (max-width:640px){
-   /* 第 63 轮：输入框一律 ≥16px。小于 16px 一聚焦，iOS 会把整页放大而且不缩回 ——
-      老板每填一个框都得捏一下屏幕。勾选框/单选框不算（它们是点选的，另用 width/height 放大）。 */
-   input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}
-   .mini{font-size:16px}
-   /* 第 63 轮：KPI 从一列 6 张改成两列 3 行，把「快速记一笔」从 1000px 提到一屏附近 */
-   .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-   .stat{padding:11px 12px}
-   /* 第 63 轮：两列之后，320px 屏上一格只有 145px，而「¥14,811,777.74」这种数字
-     是连着写的、不肯断，会把整页顶宽 18px。数字允许在必要时断行，窄屏再缩一号。 */
-   .stat .v{overflow-wrap:anywhere}
-   body{padding-bottom:calc(64px + env(safe-area-inset-bottom))}
-   #qbar{display:flex;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
-   /* 第 19 轮 D16：触控下限 44px。以前 .btn 约 39px、.btn.sm 约 32px、
-      勾选框是 13px 原生尺寸 —— 20 家要一个个点，点偏一格就漏打一家。 */
-   .btn{padding:12px 16px}
-   .btn.sm{padding:10px 14px}
-   input[type=checkbox]{width:20px;height:20px} .wrap{padding:16px 10px 60px} .stat .v{font-size:20px} table{font-size:13px} th,td{padding:6px 4px}
-   /* 第 24 轮 C10：逾期表 7 列 + 操作列 three 个按钮（nowrap），375px 屏上会把
-      卡片撑破、右上角「发确认/催过了」被切掉看不见 —— 给表格自己一个横向滚动容器。 */
-   #undoBox{overflow-x:auto;-webkit-overflow-scrolling:touch}
-   #undoBox table{min-width:560px}
-   /* 第 67 轮：应收/应付两张表在手机上不再横滑 —— 实测 560px 宽的表格里
-      「情况」右缘 443、「操作」443→588，全在 390px 屏外，老板根本不知道右边还有
-      「发确认 / 催过了 / 付了」。改成卡片式：一行一张单，每个单元格自带标签，
-      所有字段和按钮一屏看全，不用横滑。 */
-   #dueBox table, #apBox table{min-width:0;width:100%}
-   #dueBox thead, #apBox thead{display:none}
-   #dueBox tbody, #apBox tbody{display:block}
-   #dueBox tr, #apBox tr{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;
-     border:1px solid #eef0f3;border-radius:10px;padding:8px 10px;margin-bottom:8px}
-   #dueBox tr:hover td, #apBox tr:hover td{background:transparent}
-   #dueBox td, #apBox td{display:flex;justify-content:space-between;align-items:center;gap:6px;
-     border:0;padding:1px 0;text-align:right;min-width:0}
-   #dueBox td::before, #apBox td::before{content:attr(data-l);color:#6b7280;font-size:12px;
-     font-weight:400;text-align:left;flex:0 0 auto;margin-right:4px}
-   #dueBox td.ckc, #apBox td.ckc{grid-column:1/-1;justify-content:flex-start;
-     border-bottom:1px dashed #eef0f3;padding-bottom:5px;margin-bottom:3px;font-weight:600}
-   #dueBox td.ckc::before, #apBox td.ckc::before{content:''}
-   #dueBox td.ckc .ckn, #apBox td.ckc .ckn{overflow-wrap:anywhere}
-   #dueBox td.ops, #apBox td.ops{grid-column:1/-1;justify-content:flex-end;gap:6px;
-     flex-wrap:wrap;padding-top:5px;border-top:1px dashed #eef0f3;margin-top:3px}
-   #dueBox td.ops::before, #apBox td.ops::before{content:''}
-   /* 第 63 轮：320px 窄屏上「最近记的几笔」那张 6 列表没包滚动容器，把整页撑宽 18px
-      （页面能左右拖、按钮错位）。给它自己滚。 */
-   #recent{overflow-x:auto;-webkit-overflow-scrolling:touch}
-   #recent table{min-width:420px}
-   /* 第 63 轮：表格里的单号是可点的链接，但只有 19px 高 —— 手指点不中。
-     用负 margin 把点击区撑到 ~37px，又不改变行高和排版。 */
-   #recent td a, .tb td a{display:inline-block;padding:9px 4px;margin:-9px -4px}
-   /* 第 63 轮：「其它」那三行链接只有 23px 高，同样是手指点不中 */
-   .links a{display:flex;align-items:center;min-height:44px}
- }
- /* 第 63 轮：320px 的老机器（还不少）—— 两列 KPI 每格只有 145px，数字缩一号才不至于顶出去 */
- @media (max-width:360px){
-   .stat{padding:9px 10px}
-   .stat .v{font-size:16px}
-   .stat .k,.stat .n2{font-size:11.5px}
- }
-</style></head><body><div class="wrap">
-<h1>📊 电脑看账台 <select id="bookSel" class="mini" onchange="switchBook(this.value)" style="display:none;font-weight:400;padding:3px 8px;border:1px solid #d1d5db;border-radius:6px;background:#fff;color:#374151;vertical-align:middle"></select> <span id="bookTag" style="font-size:14px;font-weight:400;color:#6b7280"></span></h1>
-<div class="sub">看账 + 记收款/记支出（改单、删单、月结还是在小程序里）</div>
-<!-- 第 20 轮 C3：以前报错里让人「点刷新」，可这一页根本没有刷新按钮；
-     也从不显示「这些数是什么时候的」，老板盯着半小时前的数字做决定。 -->
-<!-- 第 67 轮：这一排按钮在 390px 屏上折成 3 行、144px 高，把 KPI 顶到 400px 以下。
-     平常只用「刷新」，其余收进「⋯ 更多」。 -->
-<div class="row topbar" style="margin:6px 0 14px">
-  <button class="btn sm gray" onclick="load()">🔄 刷新</button>
-  <span id="lastUpd" class="tip2" style="margin:0"></span>
-  <button class="btn sm gray morebtn" onclick="toggleMore(this)">⋯ 更多</button>
-  <div id="moreBox" class="morebox">
-    <button class="btn sm gray" id="expBtn" onclick="exportDesk()" title="把这本账导出成 Excel（单据+应付+流水+核销+借款）">⬇ 导出 Excel</button>
-    <a href="/web/boss" class="btn sm gray" style="text-decoration:none" title="一屏看完赚多少、欠多少、钱够不够">📊 老板屏</a>
-    <a href="/web/ar" class="btn sm gray" style="text-decoration:none" title="应收一盘棋：账龄、风险客户、逐张明细">💰 应收管理</a>
-    <a href="/web/ap" class="btn sm gray" style="text-decoration:none" title="应付一盘棋：账龄、几家最急、逐张明细">💸 应付管理</a>
-    <a href="/web/audit" class="btn sm gray" style="text-decoration:none" title="这个月哪几家不对，逐条列出来">🩺 月度体检</a>
-    <a href="/web/precheck" class="btn sm gray" style="text-decoration:none" title="能不能结账，卡在哪一项">🧾 结账前</a>
-    <a href="/glossary" target="_blank" class="btn sm gray" style="text-decoration:none">📖 看不懂的词</a>
-  </div>
-</div>
-<!-- 第 33 轮：演示身份进来时明确标出来，不然审核员以为这就是他自己的账，
-     而且演示账里导出/备份是被拒的，得先说清楚「只看不改」。 -->
-<div id="demoBar" style="display:none;background:#fef3c7;border:1px solid #fcd34d;color:#78350f;border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:13px">
-  👀 <b>演示账套</b>：这是示例数据，不是你的账。可以随便试记，导出和备份是关掉的。要记自己的账，换自己的口令进来。
-</div>
-<div id="err" class="err" style="display:none"></div>
-<div id="ok" class="ok" style="display:none"></div>
-
-<div id="gate" class="card" style="display:none">
-  <div class="ct">先输访问口令</div>
-  <input id="key" type="password" placeholder="就是小程序里那个访问口令" autocomplete="current-password">
-  <button class="btn" onclick="saveKey()">进来</button>
-  <!-- 第 20 轮 A6：新机器还没设过口令的人，以前只会被告知「口令不对」，
-       而网页端没有任何设口令/找回的入口。这里直接给路。 -->
-  <div class="tip2"><a href="/pc">第一次用 / 忘了口令 →</a>（电脑端那一页有「用恢复码重设」）</div>
-  <div class="tip2">口令只存在这台电脑的浏览器里，不会发到别的地方。公用电脑请用完点「退出」。</div>
-</div>
-
-<noscript>
-  <!-- 第 19 轮 D12：这一页的内容全靠脚本填。脚本被拦/加载失败时以前就是一片白，
-       用户以为网站坏了。 -->
-  <div style="max-width:560px;margin:12vh auto;background:#fff;border-radius:14px;padding:24px;font-size:15px;line-height:1.8;color:#222">
-    <b>这一页需要浏览器打开 JavaScript</b><br/>
-    现在浏览器把脚本关掉了（或者被插件拦了），所以看不到数字。<br/>
-    打开办法：点地址栏左边的图标 → 允许这个网站运行 JavaScript → 刷新。
-  </div>
-</noscript>
-<div id="main" style="display:none">
-  <!-- 第 23 轮 C12：新账套打开是 6 张 ¥0.00 + 绿字「没有逾期没收回的钱 👍」，
-       没有一句「第一步做什么」。空账套时换成三步开账。 -->
-  <div class="card" id="emptyGuide" style="display:none">
-    <div class="ct">这本账还是空的 —— 三步就开了张</div>
-    <div style="line-height:1.7">
-      <b>第 1 步</b>：把客户和供应商录进去（手机小程序「客户」→ 新建，或在这儿上传 Excel 名单）<br>
-      <b>第 2 步</b>：记第一张单 —— 就在这页 <a href="/pc">电脑填表</a> 的「3.4 记一张单」里填四个框（客户 / 做什么 / 多少钱 / 什么时候结），或者手机「单据 → 新建」；以前欠的钱先录成「开账应收」<br>
-      <b>第 3 步</b>：收到钱就在上面「💰 记收款」记一笔 —— 数字立刻跟着变
-    </div>
-    <div class="tip2" style="margin-top:8px">想先拿一套假数据练手？<a href="/guide">新手教程 7.9</a> 有一份演示账套，一键导入，练完再清掉。</div>
-  </div>
-
-  <div class="stats" id="stats"></div>
-
-  <!-- 第 23 轮 C1：电脑上一直没有「搜一下」。客户电话问「上个月那批法兰多少钱」，
-       以前只能掏手机翻。后端 /search 早就有（客户名/产品/备注/流水），这里只补入口。 -->
-  <div class="card">
-    <div class="ct">查一下<small>客户名、产品、备注、单号都能搜</small></div>
-    <div class="row">
-      <input id="sq" placeholder="比如「恒达」或者 128" onkeydown="if(event.key==='Enter'){doSearch()}">
-      <button class="btn sm" onclick="doSearch()">🔍 搜</button>
-    </div>
-    <div id="sBox"></div>
-  </div>
-
-  <!-- 第 19 轮 C1：电脑上终于能「动手」了。以前这一页只能看，老板在电脑前
-       发现客户刚转来一笔钱，还得掏手机 —— 而手机输入金额比键盘慢十倍。
-       现在记收款（记到某张单上）和记支出（记到分类上）都能在这儿做。
-       改单/删单/月结仍然只在小程序里：那些操作要看到整月上下文，不适合这一页。 -->
-  <div class="card">
-    <div class="ct">快速记一笔<small>收款记到单上、支出记到分类上；改单删单还是回小程序</small></div>
-    <div class="row">
-      <button class="btn sm" id="tabRecv" onclick="tab('recv')">💰 记收款</button>
-      <button class="btn sm gray" id="tabExp" onclick="tab('exp')">💸 记支出</button>
-      <!-- 第 56 轮：客户货款以外的钱（卖废料、房租、补贴、退税、利息、客户另付的税点）。
-           以前进钱只有「开单+收款」一条路，这些钱要么漏记（到手偏少），要么编个客户开假单
-           （应收虚高、对账单上多出人家不欠的钱）。 -->
-      <button class="btn sm gray" id="tabInc" onclick="tab('inc')">💵 记收入（不是货款）</button>
-      <button class="btn sm gray" id="tabPay" onclick="tab('pay')">🏭 付供应商</button>
-      <!-- 第 24 轮 C12：客户先打钱（定金、预付料款）以前网页上记不了，
-           只能记成「记收款」挂到某张单上 —— 而那时单子可能还没开，只好先不记，现金就对不上。 -->
-      <button class="btn sm gray" id="tabAdv" onclick="tab('adv')">🧾 记预收（客户先给的钱）</button>
-      <!-- 第 30 轮 B：客户一次付一笔、要冲好几张单 —— 以前只能一张张点，或者先记预收再回小程序抵。
-           /receive-batch、/pay-batch 早就有了（还带防连点、月结锁、>45 张自动分批），网页端一直没接。 -->
-      <button class="btn sm gray" id="tabBR" onclick="tab('br')">🏦 整户收款</button>
-      <button class="btn sm gray" id="tabBP" onclick="tab('bp')">🏦 整户付款</button>
-      <!-- 第 36 轮：这家厂税是另外一条线（另外收、另外付、另外上缴）。
-           以前交完税只能记成「支出·其他」，利润被扣一次、税金台账也不知道交过。 -->
-      <button class="btn sm gray" id="tabTX" onclick="tab('tx')">🧾 记上缴税金</button>
-    </div>
-    <div id="fRecv" class="form" style="display:none">
-      <!-- 第 23 轮 C2：以前下拉只有「逾期最久的前 20 张」，客户刚转钱的那张单还没到期就找不到，
-           只能点「别的单」手敲单号（敲错就记到别家）。现在打两个字就能筛，筛不到还能查全部。 -->
-      <label>哪张单（还欠钱的）
-        <input id="rcFind" placeholder="打两个字找：客户名 / 产品 / 单号" oninput="filterDocs()">
-        <select id="rcDoc"></select>
-        <span id="rcNoHit" class="tip2" style="display:none;color:#8a5a00">这 20 张里没有。
-          <a href="#" onclick="findAllDocs();return false" style="color:#1f6feb">查全部还欠钱的单</a></span>
-      </label>
-      <label>收多少<input id="rcAmt" inputmode="decimal" placeholder="比如 3000"></label>
-      <label>进哪个账户<select id="rcAcc"></select></label>
-      <label>哪天收的<input id="rcDate" type="date"></label>
-      <label>&nbsp;<button class="btn" onclick="doRecv(this)">记上</button></label>
-    </div>
-    <div id="fExp" class="form" style="display:none">
-      <label>花在什么上<select id="exCat"></select></label>
-      <label>多少钱<input id="exAmt" inputmode="decimal" placeholder="比如 380"></label>
-      <label>从哪个账户出<select id="exAcc"></select></label>
-      <label>哪天花的<input id="exDate" type="date"></label>
-      <label>备注<input id="exNote" placeholder="选填，比如「交电费」"></label>
-      <label>&nbsp;<button class="btn" onclick="doExp(this)">记上</button></label>
-    </div>
-    <div id="fInc" class="form" style="display:none">
-      <label>这是什么钱<select id="icCat">
-        <option>废料</option><option>租金</option><option>补贴</option><option>退税</option>
-        <option>利息</option><option>税点</option><option>其他</option>
-      </select></label>
-      <label>收了多少<input id="icAmt" inputmode="decimal" placeholder="比如 800"></label>
-      <label>进哪个账户<select id="icAcc"></select></label>
-      <label>哪天收的<input id="icDate" type="date"></label>
-      <label>谁给的<input id="icParty" placeholder="选填，比如「废品站」「租客小王」"></label>
-      <label>备注<input id="icNote" placeholder="选填"></label>
-      <label>&nbsp;<button class="btn" onclick="doInc(this)">记上</button></label>
-      <div class="tip2" style="grid-column:1/-1">客户给的<b>货款</b>别记这儿 —— 那个要开单再收款（上面「记收款」），
-        不然应收减不掉。分类选「税点」= 客户另外付给你的税，这笔会自动进税费台账的「另外收到的税」。</div>
-    </div>
-    <!-- 第 23 轮 A13/C5：付给供应商的货款必须记在「应付单」上，不能记成「支出」。
-         以前网页只有「记支出」，老板顺手把 2 万材料款记成费用 → 现金对了、费用多一笔、
-         应付那张单一分没减，月底桥接和催款清单全对不上。 -->
-    <div id="fPay" class="form" style="display:none">
-      <label>付哪一张（还欠钱的）<select id="pyDoc"></select></label>
-      <label>付多少<input id="pyAmt" inputmode="decimal" placeholder="比如 4200"></label>
-      <label>从哪个账户出<select id="pyAcc"></select></label>
-      <label>哪天付的<input id="pyDate" type="date"></label>
-      <label>&nbsp;<button class="btn" onclick="doPay(this)">记上</button></label>
-      <div class="tip2" style="grid-column:1/-1">付货款、加工费、材料款都记在这里 —— <b>别用上面的「记支出」</b>：那样这笔欠款不会减，费用却多了一笔，月底对不上。当天现结的新料，也不用在这儿，直接记支出就行。</div>
-    </div>
-    <div id="fAdv" class="form" style="display:none">
-      <label>哪个客户<input id="avName" placeholder="比如 恒达机械" autocomplete="off"></label>
-      <label>收了多少<input id="avAmt" inputmode="decimal" placeholder="比如 5000"></label>
-      <label>进哪个账户<select id="avAcc"></select></label>
-      <label>哪天收的<input id="avDate" type="date"></label>
-      <label>备注<input id="avNote" placeholder="选填，比如「定金」"></label>
-      <label>&nbsp;<button class="btn" onclick="doAdv(this)">记上</button></label>
-      <div class="tip2" style="grid-column:1/-1">这是<b>还没干的活先收的钱</b>：钱到账了、但还没抵到具体单子上。
-        以后开单了，在手机上把这张单「抵预收」，两边才同时减。别用「记收款」——那条要挂在单子上。</div>
-    </div>
-    <div id="fBR" class="form" style="display:none">
-      <label>哪一家（欠得多的排前面）<select id="brParty" onchange="brHint('ar')"></select></label>
-      <label>收了多少<input id="brAmt" inputmode="decimal" placeholder="比如 50000"></label>
-      <label>进哪个账户<select id="brAcc"></select></label>
-      <label>哪天收的<input id="brDate" type="date"></label>
-      <label>备注<input id="brNote" placeholder="选填，比如「11月货款」"></label>
-      <label>&nbsp;<button class="btn" onclick="doBatchRecv(this)">整户收</button></label>
-      <div class="tip2" id="brTip" style="grid-column:1/-1"></div>
-    </div>
-    <div id="fBP" class="form" style="display:none">
-      <label>哪一家（欠得多的排前面）<select id="bpParty" onchange="brHint('ap')"></select></label>
-      <label>付了多少<input id="bpAmt" inputmode="decimal" placeholder="比如 20000"></label>
-      <label>从哪个账户出<select id="bpAcc"></select></label>
-      <label>哪天付的<input id="bpDate" type="date"></label>
-      <label>备注<input id="bpNote" placeholder="选填"></label>
-      <label>&nbsp;<button class="btn" onclick="doBatchPay(this)">整户付</button></label>
-      <div class="tip2" id="bpTip" style="grid-column:1/-1"></div>
-    </div>
-    <div id="fTX" class="form" style="display:none">
-      <label>交了多少<input id="txAmt" inputmode="decimal" placeholder="比如 1300"></label>
-      <label>什么税<select id="txKind">
-        <option value="vat">增值税</option><option value="cit">所得税</option>
-        <option value="stamp">印花税</option><option value="surtax">附加税</option>
-        <option value="personal">个税</option><option value="other">其他税</option>
-      </select></label>
-      <label>从哪个账户出<select id="txAcc"></select></label>
-      <label>哪天交的<input id="txDate" type="date"></label>
-      <label>备注<input id="txNote" placeholder="选填，比如 11 月增值税"></label>
-      <label>&nbsp;<button class="btn" onclick="doTax(this)">记上缴</button></label>
-      <div class="tip2" id="txTip" style="grid-column:1/-1">交税不是做生意花掉的钱 —— 记在这里，利润不会被扣，但账户余额会减。</div>
-    </div>
-    <div class="tip2">记完上面的数字会自动跟着变。同一个按钮连点两下只会记一笔。</div>
-  </div>
-
-  <!-- 第 23 轮 C11：/reminders 早就算好「等你处理」的事（员工改单申请、未认领流水、
-       待开发票、超 90 天欠款），电脑上一条都不显示 —— 员工在手机上干等老板点同意。 -->
-  <div class="card" id="remCard" style="display:none">
-    <div class="ct">等你处理<span id="remSum"></span></div>
-    <div id="remBox"></div>
-  </div>
-
-  <!-- 第 23 轮 C6：刚记错的一笔（3000 打成 30000）以前网页上撤不掉，只能掏手机翻流水。 -->
-  <div class="card" id="undoCard" style="display:none">
-    <div class="ct">最近记的几笔<span id="undoSum"></span></div>
-    <div id="undoBox"></div>
-  </div>
-
-  <!-- 第 23 轮 C4：后端 /next-step 早就算好了「现在先做这一件」，手机上有，电脑上一直没显示。
-       老板打开电脑版看到 6 个数字，自己判断先动哪件，判断不出来就关掉。 -->
-  <div class="card" id="nextCard" style="display:none">
-    <div class="ct">现在先做这一件<span id="nextHint"></span></div>
-    <div id="nextBox"></div>
-  </div>
-
-  <!-- 第 67 轮：应收 / 应付以前是两张独立的卡，中间还隔着「等你处理」「最近记的几笔」
-      三张卡 —— 手机上量的结果是两张卡隔着 1,606px，加起来 2,847px（全页 47%），
-      而且表格 7 列挤在 560px 里，「情况」「操作」两列（发确认 / 催过了 / 付了）
-      整段在首屏之外，老板得先横着滑才知道右边还有按钮。现在合成一张卡，
-      顶上两个页签切换，手机上每行改成两行卡片式（不横滑也能看见所有字段和按钮）。 -->
-  <div class="card" id="billCard">
-    <div class="bills">
-      <button type="button" class="bt on" id="btAr" onclick="billTab('ar')">该收的钱</button>
-      <button type="button" class="bt" id="btAp" onclick="billTab('ap')">该付的钱</button>
-    </div>
-
-    <div id="dueCard">
-      <div id="dueSum" class="bsum"></div>
-      <!-- 第 20 轮 C7/C11：找单位 + 按条件勾。放在 dueBox 外面 —— 表格重画时不能把
-           正在输入的搜索框也一起换掉（那样每打一个字就失焦）。 -->
-      <div class="row" style="margin-bottom:8px">
-        <input id="dueQ" placeholder="找单位（打两个字就筛）" style="max-width:220px;padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px" oninput="filterDue(this.value)">
-        <button class="btn sm gray" onclick="checkOverdue(30)">只勾逾期 30 天以上</button>
-        <button class="btn sm gray" onclick="toggleAll(false)">全不勾</button>
-        <button class="btn sm gray" onclick="toggleAll(true)">全勾</button>
-      </div>
-      <div id="dueBox">正在取…</div>
-      <div class="row">
-        <label>账期 <input id="bm" type="month"></label>
-        <button class="btn sm" id="bulkBtn" onclick="bulkPrint()">🖨 打印勾选的对账单</button>
-        <button class="btn sm gray" onclick="openReport()">📄 看这个月的报表</button>
-        <button class="btn sm gray" onclick="logout()">退出</button>
-      </div>
-      <!-- 第 19 轮 C3：这句话以前写着「链接 7 天有效，可以发给客户」，
-           而它就在批量按钮底下 —— 批量链接一打开是几十家在一起，照做就把别家的
-           欠款发给了客户。分开说清楚：单家的能发，批量的不能发。 -->
-      <div class="tip2">每家后面「发确认」那条链接可以发给客户（只显示这一家）。<b>批量打印这条链接别外发</b>：它打开是几十家在一起，客户能看到别人的欠款。</div>
-    </div>
-
-    <!-- 第 23 轮 C5：电脑上一直只有「该催谁」，没有「该付谁」—— 付钱那半拉只能在手机上做。
-         第 67 轮：并到同一张卡里当第二个页签，并且补上了搜索框和批量付款
-         （以前应付没有搜索、只能一张张点「付了」，43 张单要来回翻好几屏）。 -->
-    <div id="apCard" style="display:none">
-      <div id="apSum" class="bsum"></div>
-      <div class="row" style="margin-bottom:8px">
-        <input id="apQ" placeholder="找供应商（打两个字就筛）" style="max-width:220px;padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px" oninput="filterAp(this.value)">
-        <button class="btn sm gray" onclick="apCheckAll(false)">全不勾</button>
-        <button class="btn sm gray" onclick="apCheckAll(true)">全勾</button>
-        <button class="btn sm" onclick="bulkPay(this)">💸 批量标记已付</button>
-      </div>
-      <div id="apBox">正在取…</div>
-      <div class="tip2">点「付了」会把单号填到上面的「付供应商」里，填个金额就行；勾几行再点「批量标记已付」= 这几张都按还欠的数一次付清。</div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="ct">最近的单<small>点单号看这一家的对账单</small></div>
-    <div id="recent">正在取…</div>
-  </div>
-
-  <div class="card links">
-    <div class="ct">其它</div>
-    <a href="/pc">💻 电脑填表 / 导入导出 / 切账套</a>
-    <a href="/guide">📖 使用教程</a>
-    <a href="/">🏠 首页</a>
-  </div>
-</div>
-</div>
-<div id="qbar">
-  <button class="btn" onclick="tab('recv')">💰 记收款</button>
-  <button class="btn gray" onclick="tab('exp')">💸 记支出</button>
-</div>
-<script>window.__SRV_MONTH='${month()}';window.__SRV_TODAY='${now().slice(0,10)}'</script>
-<script src="/static/desk.js?v=${WEB_VER}"></script>
-</body></html>`))
+app.get('/desk', (c) => c.html(deskPageHtml({
+  favicon: FAVICON_LINK, monthStr: month(), todayStr: now().slice(0, 10), webVer: WEB_VER
+})))
 
 app.get('/pc', async (c) => {
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<meta name="color-scheme" content="light only"/>
-${FAVICON_LINK}
-<title>电脑端 · 填表 / 导入导出 / 账套</title>
-<style>
- body{margin:0;font:15px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#222}
- .wrap{max-width:860px;margin:0 auto;padding:28px 20px 60px}
- h1{font-size:22px;margin:0 0 6px}
- .sub{color:#777;font-size:13px;margin-bottom:22px}
- .card{background:#fff;border-radius:12px;padding:20px 22px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
- .card h2{font-size:16px;margin:0 0 12px}
- .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
- input[type=password],input[type=text]{flex:1;min-width:220px;padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px;font-size:16px}
- button{padding:9px 16px;border:1px solid #d8dbe0;background:#fff;border-radius:8px;font-size:15px;cursor:pointer}
- button.p{background:#2f6fed;border-color:#2f6fed;color:#fff}
- button:disabled{opacity:.55;cursor:default}
- .tip{color:#777;font-size:13px;margin-top:10px}
- .ok{color:#197a3a}.bad{color:#c0392b}
- table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}
- th,td{border-bottom:1px solid #eef0f3;padding:8px 6px;text-align:left;vertical-align:top}
- th{color:#666;font-weight:500;font-size:13px}
- .hide{display:none}
- code{background:#f0f2f5;padding:1px 5px;border-radius:4px}
- /* 第 24 轮 C2：所有提示都走顶部固定条，滚到哪儿都看得见 */
- .toast{position:fixed;left:50%;transform:translateX(-50%);top:10px;z-index:99;display:none;
-   max-width:92vw;padding:10px 16px;border-radius:10px;font-size:14px;line-height:1.5;
-   background:#1f2937;color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.18)}
- .mini{font-size:15px}
- .toast.ok{background:#12643a}
- .toast.bad{background:#a4262c}
- /* 第 24 轮 C10：手机上这一页以前完全没有断点，两个输入框各 min-width:220px 就撑出屏幕 */
- @media screen and (max-width:640px){
-   .wrap{padding:16px 12px 48px}
-   .card{padding:16px 14px;border-radius:10px}
-   .row{gap:8px}
-   input[type=password],input[type=text]{min-width:0;flex:1 1 100%}
-   /* 第 63 轮：输入框 ≥16px，否则 iOS 一聚焦就整页放大且缩不回来 */
-   input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px;max-width:100%;box-sizing:border-box}
-   /* 第 63 轮：三个 <input type=file> 默认宽度跟着浏览器走，320px 屏上是 302px，
-      比卡片宽 6px，把整页顶宽 8px */
-   input[type=file]{max-width:100%;box-sizing:border-box}
-   .mini{font-size:16px}
-   .row button{flex:1 1 auto}
-   table{font-size:13px}
-   th,td{padding:6px 4px}
-   .tb{overflow-x:auto;-webkit-overflow-scrolling:touch}
- }
-</style></head><body><div id="toast" class="toast"></div><div class="wrap">
-<h1>电脑上填表，填完传回来</h1>
-<div class="sub">下载 → 用 Excel / WPS 在电脑上填 → 保存成 xlsx → 在这里上传。手机上不用一个个敲。
-  <a href="/guide" style="margin-left:6px">📖 使用教程（从建账套开始）</a>
-  <a href="/desk" style="margin-left:6px">📊 电脑看账台</a>
-  <!-- 第 19 轮 C11：以前这页没有「退出」—— 公用电脑上记过口令就一直在，
-       下一个人打开就能导全量数据。 -->
-  <button onclick="logoutPc()" style="margin-left:10px;padding:7px 12px;font-size:13px;min-height:34px">退出（清掉这台电脑上的口令）</button></div>
-
-<div class="card">
-  <h2>1. 口令</h2>
-  <div class="row">
-    <input type="password" id="key" placeholder="就是你记账用的那个口令"/>
-    <button onclick="saveKey()">记住</button>
-  </div>
-  <div class="tip">只存在这台电脑的浏览器里。公用电脑用完请点上面的「退出」。</div>
-</div>
-
-<!-- 第 19 轮 C10：小程序里写着「忘记口令可以在这台电脑上打开 /pc 页最下面用恢复码重设」，
-     而这一页根本没有恢复码入口 —— 用户照着做只能干瞪眼。现在真做出来了。 -->
-<div class="card">
-  <h2>1.1 忘记口令了？用恢复码重设</h2>
-  <div class="tip">恢复码是当初设口令时给的那串 16 位（形如 <code>ABCD-EFGH-JKLM-NPQR</code>），抄在纸上的那个。</div>
-  <div class="row">
-    <input type="text" id="rc_code" placeholder="恢复码（16 位，带不带横杠都行）" autocomplete="off"/>
-    <input type="password" id="rc_pw" placeholder="新口令（至少 8 位）" autocomplete="new-password"/>
-    <button class="p" onclick="doRecover()">重设口令</button>
-  </div>
-  <div id="rc_msg" class="tip"></div>
-  <div class="tip">重设成功后，这台电脑上记的口令会自动换成新的。已经发出去的打印链接不受影响（它们用的是另一把「链接密钥」）。</div>
-</div>
-
-<!-- 第 23 轮 C12：老板娘第一次开电脑版，不知道口令 → 点「第一次用」→ 要 16 位恢复码
-     → 恢复码在手机里 → 掏手机。从来没设过口令的，这条路直接走不通。
-     现在真做出来：设完当场显示一次性恢复码。部署配了 INSTALL_TOKEN 的，必须同时填令牌
-     （否则谁先打开这个网址谁就成了老板）—— 密码学上这道闸不能拆。 -->
-<div class="card">
-  <h2>1.2 第一次用：在这儿设访问口令</h2>
-  <div class="tip">只在这台机器<b>还没设过口令</b>时有用。设完会给你一串 16 位恢复码，抄到纸上放抽屉 —— 忘了口令只有它能救。</div>
-  <div class="row">
-    <input type="password" id="newk" placeholder="新的访问口令（至少 4 位）" autocomplete="new-password"/>
-    <input type="password" id="newk2" placeholder="再输一遍" autocomplete="new-password"/>
-  </div>
-  <div class="row">
-    <input type="text" id="newtok" placeholder="安装令牌（部署时配了才要填，没配就留空）" autocomplete="off"/>
-    <button class="p" onclick="doSetup()">设口令</button>
-  </div>
-  <div id="setupMsg" class="tip"></div>
-</div>
-
-<div class="card" id="quickCard">
-  <h2>★ 快捷面板（今天要盯的数，一屏看完）</h2>
-  <div class="row">
-    <button class="p" onclick="quickLoad()">刷新数据</button>
-    <button onclick="quickMonth()">一键出本月月报 Excel</button>
-    <button onclick="quickDue('ar')">下应收到期表</button>
-    <button onclick="quickDue('ap')">下应付到期表</button>
-  </div>
-  <div id="quick_msg" class="tip"></div>
-  <div id="quick_nums" class="tip">填好上面的口令点「刷新数据」：本月收 / 付 / 剩、应收应付、逾期单数一屏看完。</div>
-  <div id="quick_top"></div>
-  <div id="quick_recon"></div>
-</div>
-
-<div class="card">
-  <h2>2. 下载模板</h2>
-  <div class="row">
-    <button class="p" onclick="dl('open')">开账全套（7 页签）</button>
-    <button class="p" onclick="dl('daily')">日常台账（6 页签）</button>
-    <button onclick="dlSheet('ar_recon')">只下应收对账</button>
-    <button onclick="dlSheet('ap_recon')">只下应付对账</button>
-  </div>
-  <label class="tip"><input type="checkbox" id="fill" checked/> 把系统里已有的客户 / 供应商名字先填好（你只填金额）</label>
-  <div class="tip">页签名别改 · 一家一行只填金额 · 月份可以留空（留空算当月）· 没填金额的行会自己跳过<br/>只认 <b>.xlsx</b>（Excel 2007 以后）；如果你的文件是 .xls，用 Excel 打开后「另存为」选 .xlsx 再传。单个文件上限 12MB。</div>
-</div>
-
-<div class="card">
-  <h2>3. 上传填好的表</h2>
-  <div class="row">
-    <input type="file" id="f" accept=".xlsx,.xls"/>
-    <button class="p" id="btn1" onclick="preview()">先看看要导什么</button>
-  </div>
-  <div id="msg" class="tip"></div>
-  <div id="res"></div>
-  <div class="row" id="confirmRow" style="margin-top:14px">
-    <button class="p hide" id="btn2" onclick="doImport()">确认导入</button>
-    <button class="hide" id="btn0" onclick="reset()">重选文件</button>
-  </div>
-  <label class="tip" style="display:block;margin-top:8px"><input type="checkbox" id="force1"/> 这份表我确实要再导一遍（同一份文件默认只导一次，防止手抖翻倍）</label>
-</div>
-
-<!-- 第 23 轮 C9：账单只能手机上「粘贴文本」再一笔笔认领。电脑上导出的 xlsx
-     传不进来 —— 后端 /import-xlsx 早就支持 type:'bank'，只是没人接。 -->
-<div class="card">
-  <h2>3.1 导入账单（微信 / 支付宝 / 银行）</h2>
-  <div class="row">
-    <input type="file" id="bf" accept=".xlsx,.xls,.csv"/>
-    <button class="p" onclick="bankPreview()">先看看认出几笔</button>
-  </div>
-  <div id="bankMsg" class="tip"></div>
-  <div id="bankRes"></div>
-  <div class="row" id="bankRow" style="margin-top:10px">
-    <button class="p hide" id="bankGo" onclick="bankImport()">确认入库</button>
-    <button class="hide" id="bankRe" onclick="bankReset()">重选文件</button>
-    <button class="hide" id="bankAuto" onclick="bankAuto()">一键自动认领</button>
-  </div>
-  <div class="tip">从微信 / 支付宝 / 银行导出的对账单 Excel 直接传上来，认出多少笔、收多少付多少先给你看，你点「确认入库」才真的写进账。<br/>入库以后还要一笔笔认到单子上（认领在下面这块）。</div>
-</div>
-
-<div class="card">
-  <h2>3.2 还没认领的流水</h2>
-  <div class="row">
-    <button onclick="bankUnmatched()">看看还有多少笔</button>
-  </div>
-  <div id="umMsg" class="tip"></div>
-  <div id="umBox"></div>
-</div>
-
-<!-- 第 23 轮 C8：月底收尾七件事、能不能结账，后端 /month-end 与 /close-precheck 都写好了，
-     电脑上一直看不见 —— 月初想结账只能掏手机一条条看。
-     按方案的风险提示，这里只做「看七件事 + 看能不能结」，真结账仍回手机（点错要解锁，代价大）。 -->
-<div class="card">
-  <h2>3.3 本月收尾（七件事 · 能不能结账）</h2>
-  <div class="row">
-    <input type="month" id="meM" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px;font-size:16px"/>
-    <button class="p" onclick="monthEnd()">看看还差什么</button>
-  </div>
-  <div id="meMsg" class="tip"></div>
-  <div id="meBox"></div>
-  <div class="tip">真结账回手机做（报表 → 月结）：结完这个月就锁死，网页上点错要解锁，代价比省这几步大。</div>
-</div>
-
-<!-- 第 24 轮 C7：以前电脑上一个写操作都没有 —— /desk 的空账套引导偏偏让人
-     「去电脑上记第一张单」，点过去却发现电脑上根本开不了单。这里补一个最小表单：
-     客户、做什么、多少钱、什么时候结，四个框（跟小程序里开单最常用的那四个一模一样）。 -->
-<div class="card">
-  <h2>3.4 记一张单（应收 · 开单）</h2>
-  <div class="row">
-    <input type="text" id="noCust" placeholder="客户名（比如 恒达机械）" autocomplete="off"/>
-    <input type="text" id="noItem" placeholder="做什么（比如 法兰盘，可不填）" autocomplete="off"/>
-  </div>
-  <div class="row" style="margin-top:10px">
-    <input type="text" id="noAmt" placeholder="金额（比如 12500 或 12500.50）" inputmode="decimal"/>
-    <input type="date" id="noDue" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px;font-size:16px"/>
-  </div>
-  <div class="row" style="margin-top:10px">
-    <button class="p" onclick="newOrder(this)">记上这张单</button>
-    <span class="tip" style="margin:0">收款日不填就按这家设的账期自动算</span>
-  </div>
-  <div id="noMsg" class="tip"></div>
-  <div class="tip">这里的「金额」是<b>报价/开单额</b>（不含税也行，税在手机上补），不是收到的钱。
-    收到钱用 <a href="/desk">看账台</a> 的「快速记一笔 → 记收款」。开完单想改、想删、想记成本，回手机小程序。</div>
-</div>
-
-<!-- 第 24 轮 C11：报价单后端四个接口（建/列/发/转单）全在，网页上零入口。
-     老板常在电脑上算价、发报价，这里给最常用的两件事：发链接给客户、客户点头后转成单。 -->
-<div class="card">
-  <h2>3.5 报价单（发出去 · 客户点头就转成单）</h2>
-  <div class="row">
-    <button class="p" onclick="qList()">看报价单</button>
-    <span class="tip" style="margin:0">新建报价还在手机小程序里（要算成本、挑价）</span>
-  </div>
-  <div id="qBox"></div>
-  <div class="tip">「发给客户」生成的链接 7 天有效，客户在手机上点「这个价可以」你这边就能看到；
-    他点头之后点「转成单子」，会自动开一张应收单（金额 = 单价 × 数量）。</div>
-</div>
-
-<div class="card">
-  <h2>4. 整账套（换公司 / 换电脑）</h2>
-  <div class="row">
-    <select id="bk" class="mini" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px">
-      <option value="1">主账套</option>
-    </select>
-    <button class="p" onclick="bookOut()">导出这本账（下载 JSON）</button>
-  </div>
-  <div class="row" style="margin-top:10px">
-    <input type="file" id="bfJson" accept=".json,application/json"/>
-    <button class="p" onclick="bookIn()">导入到这本账（整本覆盖）</button>
-  </div>
-  <div class="tip">导出的是账目本身（单据、流水、客户档案、材料、工资…），<b>不含</b>口令，也不含单据照片。换电脑、换账套、留个底都用它；导入会先自动备份现在的数据，再整本覆盖。</div>
-  <hr style="border:none;border-top:1px solid #eef0f3;margin:16px 0"/>
-  <div class="row">
-    <input type="text" id="rs" placeholder="要清空就输入两个字：清空"/>
-    <button onclick="bookReset()">一键初始化（清空重来）</button>
-  </div>
-  <div class="tip">换公司、或者试用完想从头来时用。清空的是<b>上面选中的这本账</b>：单据、流水、客户、材料、工资、备份、照片全清，账户和分类回到默认；<b>口令和账本名留着</b>；清空前会自动备份一份，点错了还能退回去。</div>
-  <!-- 第 24 轮 C9：上面这句「点错了还能退回去」以前在网页上做不到 ——
-       网页既不列备份、也不能恢复，只有手机上能。承诺写在这儿就得给按钮。 -->
-  <hr style="border:none;border-top:1px solid #eef0f3;margin:16px 0"/>
-  <div class="row">
-    <button class="p" onclick="bkList()">看这台账上的备份（能不能退回去）</button>
-  </div>
-  <div id="bkBox"></div>
-  <div class="tip">每份备份点「回到这一份」就整本恢复（恢复前会再自动留一份，退错还能回来）。备份是每次清空/导入前、以及每天凌晨自动留的，最近 30 份。</div>
-</div>
-
-<div class="card">
-  <h2>5. 报表存档（存成 Excel，随时能翻）</h2>
-  <div class="row">
-    <select id="ak" class="mini" onchange="kindChg()" style="padding:9px 12px;border:1px solid #d8dbe0;border-radius:8px">
-      <option value="daily">日报（某一天）</option>
-      <option value="monthly" selected>月报（某个月，全套 8 张表）</option>
-      <option value="yearly">年报（某一年）</option>
-      <option value="ar">应收台账</option>
-      <option value="ap">应付台账</option>
-      <option value="ledger">明细账（按科目）</option>
-      <option value="trial">科目余额表</option>
-    </select>
-    <input type="date" id="a_d" class="hide" style="max-width:180px"/>
-    <input type="month" id="a_m" style="max-width:180px"/>
-    <input type="text" id="a_y" class="hide" placeholder="2026" style="max-width:110px"/>
-    <input type="date" id="a_f" class="hide" style="max-width:170px"/>
-    <span id="a_sep" class="hide">~</span>
-    <input type="date" id="a_t" class="hide" style="max-width:170px"/>
-    <button class="p" onclick="arcDown()">下载 Excel</button>
-  </div>
-  <div class="tip" id="a_tip">月报：总览 / 利润表 / 资产负债表 / 应收明细 / 应付明细 / 收付流水 / 账龄 / 应收到期表。</div>
-</div>
-
-<div class="card">
-  <h2>6. 账套（可以开几本 / 改名字）</h2>
-  <div class="row">
-    <button onclick="booksAll()">看我的账套</button>
-    <span class="tip" style="margin:0">一本账 = 一个数据库，默认开 3 本，最多 9 本。</span>
-  </div>
-  <div id="bk_msg" class="tip"></div>
-  <div id="bk_list"></div>
-  <div class="tip">改名不用切账套：看到哪本改哪本。要操作某一本（导出 / 导入 / 初始化 / 看报表）先点「用这本」，如果那本有自己的口令，重新填一下再点「记住」。</div>
-
-  <h2 style="font-size:15px;margin-top:18px">6.1 超级管理员（一个口令管所有账套）</h2>
-  <div class="tip">每个账套都可以有自己的管理员口令（上面表格里「还没设口令」的那几本，用超级管理员给它设一个）。超级口令是给「所有账套都要管的人」用的：拿着它，进哪一本都是老板权限。</div>
-  <div class="row">
-    <input id="sup_pw" class="inp" type="password" placeholder="超级口令（至少 6 位）" autocomplete="new-password">
-    <button onclick="setSuper()">设 / 改超级口令</button>
-    <button onclick="setSuper(true)">关掉</button>
-  </div>
-  <div id="sup_msg" class="tip"></div>
-  <div class="tip">存档建议：每个月结完账下一份月报，年底下一份年报，跟整账套 JSON 一起放文件夹；这些表是给人看和打印的，恢复数据还是用上面的整账套。</div>
-</div>
-
-<div class="card">
-  <h2>7. 人员与权限（员工账号）</h2>
-  <div class="tip">员工用<b>自己的 4 位口令</b>登录，记的账自动记上名字；能做什么按「权限」勾。员工永远不能删改单据、看不到毛利和金额类分析。<br>
-  <b>员工是按账套分开的</b>：现在列的是「<span id="st_book">当前</span>」这本账的人。要在别的账套加人，先把上面的账套切过去，再加一次（同一个人可以只在一本账里有账号）。</div>
-  <div class="row">
-    <button onclick="loadStaff()">看员工账号</button>
-    <label class="tip" style="margin:0"><input type="checkbox" id="sp_self_own"> 员工只能看自己录的单</label>
-    <label class="tip" style="margin:0"><input type="checkbox" id="sp_scope_own"> 员工只能看自己负责的客户</label>
-    <button onclick="saveStaffPerms()">保存这两项</button>
-  </div>
-  <div id="st_msg" class="tip"></div>
-  <div id="st_pinbox" class="row hide" style="margin:8px 0">
-    <input id="st_pinval" type="text" readonly style="max-width:180px;font-weight:700"/>
-    <button onclick="copyPin()">复制口令</button>
-    <span class="tip" style="margin:0">只显示这一次，抄好再关掉</span>
-  </div>
-  <div id="st_list"></div>
-
-  <h2 style="font-size:15px;margin-top:18px">7.1 加一个人</h2>
-  <div class="row">
-    <input id="st_name" class="inp" type="text" placeholder="名字（如 小王）">
-    <input id="st_pin" class="inp" type="text" placeholder="4 位口令（留空自动生成）">
-  </div>
-  <div id="st_mods" class="tip">模块权限：</div>
-  <div class="row"><button onclick="addStaff()">加这个员工</button></div>
-</div>
-
-<script>window.__SRV_MONTH='${month()}';window.__SRV_TODAY='${now().slice(0,10)}'</script>
-<script src="/static/pc.js?v=${WEB_VER}"></script>
-</div></body></html>`
+  const html = pcPageHtml({ favicon: FAVICON_LINK, monthStr: month(), todayStr: now().slice(0, 10), webVer: WEB_VER })
   return c.html(html)
 })
 
@@ -12659,8 +12008,7 @@ app.post('/ar/batch-due', async (c) => {
   const rows = await db.prepare(`SELECT id, customer, item_name, price, due_date, substr(created_at,1,7) AS mo FROM orders WHERE ${w} ORDER BY id DESC LIMIT 500`).bind(...b).all()
   const list = (rows && rows.results) || []
   const months = Array.from(new Set(list.map((r) => r.mo))).sort()
-  const locked = []
-  for (const m of months) { if (await isMonthLocked(db, m)) locked.push(m) }
+  const locked = await lockedAmong(db, months)
   const head = { count: list.length, amount: list.reduce((a, r) => a + num(r.price), 0), months, locked_months: locked, sample: list.slice(0, 8) }
   if (q.dry !== false) return c.json(Object.assign({ ok: true, dry: true, due }, head))
   if (!list.length) return c.json(Object.assign({ ok: true, changed: 0 }, head))
@@ -12687,8 +12035,7 @@ app.post('/ar/fix-no-due', async (c) => {
   const rows = await db.prepare(`SELECT id, customer, price, COALESCE(paid,0) AS paid, COALESCE(written_off,0) AS wo, substr(created_at,1,7) AS mo FROM orders WHERE ${w} ORDER BY id DESC LIMIT 2000`).bind(...scopeB, ...selfB).all()
   const list = (rows && rows.results) || []
   const months = Array.from(new Set(list.map((r) => r.mo))).sort()
-  const locked = []
-  for (const m of months) { if (await isMonthLocked(db, m)) locked.push(m) }
+  const locked = await lockedAmong(db, months)
   const amount = round2(list.reduce((a, r) => a + num(r.price) - num(r.paid) - num(r.wo), 0))
   const head = { count: list.length, amount, months, locked_months: locked }
   if (q.dry !== false) return c.json(Object.assign({ ok: true, dry: true, due }, head))
@@ -12715,8 +12062,7 @@ app.post('/ar/batch-cat', async (c) => {
   const rows = await db.prepare(`SELECT id, customer, item_name, price, COALESCE(NULLIF(TRIM(ar_cat),''),'未分类') AS cat, substr(created_at,1,7) AS mo FROM orders WHERE ${w} ORDER BY id DESC LIMIT 500`).bind(...b).all()
   const list = (rows && rows.results) || []
   const months = Array.from(new Set(list.map((r) => r.mo))).sort()
-  const locked = []
-  for (const m of months) { if (await isMonthLocked(db, m)) locked.push(m) }
+  const locked = await lockedAmong(db, months)
   const dist = {}
   for (const r of list) dist[r.cat] = (dist[r.cat] || 0) + 1
   const head = { count: list.length, amount: list.reduce((a, r) => a + num(r.price), 0), months, locked_months: locked, from: dist, to: to || '未分类', sample: list.slice(0, 8) }
@@ -13729,69 +13075,114 @@ app.get('/aging', async (c) => {
   const type = c.req.query('type') === 'ap' ? 'ap' : 'ar'
   const sc = await scopeOwn(c)
   if (sc.on) { try { await partyStaffTable(db) } catch (e) { noteFail(e, '顶部汇总·客户归属表') } }
-  const oAr = sc.on ? ' AND customer IN (SELECT party FROM party_staff WHERE staff=?)' : ''
-  const oAp = sc.on ? ' AND supplier IN (SELECT party FROM party_staff WHERE staff=?)' : ''
-  const q = (sql, ...ps) => db.prepare(sql).bind(...(sc.on ? ps.concat([sc.name]) : ps))
-  const rows = type === 'ar'
-    ? (await q('SELECT id,customer AS party,item_name AS item,price AS total,paid,written_off,created_at,due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005' + oAr + ' ORDER BY id').all()).results
-    : (await q('SELECT id,supplier AS party,COALESCE(remark,\'\') AS item,amount AS total,paid,written_off,created_at,due_date FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005' + oAp + ' ORDER BY id').all()).results
-  // 账龄一律按「到期日」算（没填到期日就按开单日），跟导出的《应收/应付台账》同一套档位。
-  // 第 10 轮 C6：档位定义抽成唯一常量 AGE_BUCKETS（导出的 Excel 也用它），改一处两处一起变。
+  // 第 68 轮 P1-3：以前把全部未结单（2 万单库上 1.5 万行）拉回 Node 再逐行分档。
+  // 本机 sqlite 看不出来，线上 D1 是一行一行过网络。现在分档、按单位汇总、最久的那几笔
+  // 全在库里算，只回聚合结果（五档 5 行 + 单位几百行 + 最久 20 行）。
+  // 口径逐字对齐原来那段 JS：到期日空就按开单日、天数四舍五入、未来日期（负数）单独计数。
+  const TBL = type === 'ar' ? 'orders' : 'payables'
+  const PARTY = type === 'ar' ? 'customer' : 'supplier'
+  const ITEM = type === 'ar' ? "COALESCE(item_name,'')" : "COALESCE(remark,'')"
+  const AMT = type === 'ar' ? 'price' : 'amount'
+  const o = sc.on
+    ? (type === 'ar' ? ' AND customer IN (SELECT party FROM party_staff WHERE staff=?)' : ' AND supplier IN (SELECT party FROM party_staff WHERE staff=?)')
+    : ''
+  const today = todayIso()
+  // 归一名字：去掉所有空白（含全角空格 \u3000、不换行空格 \u00a0）再转大写 —— 与 partyKey 完全一致
+  // 注意：这个表达式永远作用在 CTE v 上（v 里统一叫 party），所以不能写 ${PARTY}
+  const NKEY = `UPPER(REPLACE(REPLACE(REPLACE(COALESCE(party,''),' ',''),char(12288),''),char(160),''))`
+  const BASE = `WITH b AS (
+      SELECT id, COALESCE(${PARTY},'') AS party, ${ITEM} AS item,
+             COALESCE(${AMT},0) AS total, COALESCE(paid,0) AS paid, COALESCE(written_off,0) AS wo,
+             substr(COALESCE(NULLIF(COALESCE(due_date,''),''), created_at),1,10) AS d0
+        FROM ${TBL}
+       WHERE COALESCE(paid,0) + COALESCE(written_off,0) < ${AMT} - 0.005${o}
+    ), u AS (
+      SELECT id, party, item, ROUND(total - paid - wo, 2) AS unpaid, d0,
+             CAST(ROUND(julianday(?) - julianday(d0)) AS INTEGER) AS sd
+        FROM b
+    ), v AS (
+      SELECT id, party, item, unpaid, d0, sd, CASE WHEN sd > 0 THEN sd ELSE 0 END AS days FROM u WHERE unpaid > 0
+    )`
+  const bind = sc.on ? [today, sc.name] : [today]
   const BK = AGE_BUCKETS
-  const buckets = BK.map((b) => ({ k: b.label, label: b.label, key: b.k, amount: 0, count: 0, cnt: 0, pct: 0 }))
-  const pmap = {}
-  const bad = []
-  let total = 0
-  // 第 10 轮 E8：count 以前取的是「过滤前的行数」—— 查询已经把已结清的单排掉了，
-  // 但循环里还会再跳过一次「未结 ≤ 0」的行，于是页面上的笔数比实际列出来的多。
-  // 现在过滤完再计数。
-  let count = 0
-  // 第 10 轮 E6：到期日在未来的单（客户把账期往后改了）以前 daysSince 压成 0，
-  // 于是被算进「未超 30 天」档，看着像已经欠了 0 天。现在用带符号的天数，
-  // 未来日期单独记一笔数，不混进逾期档。
-  let future_cnt = 0
-  let future_amount = 0
-  for (const r of rows) {
-    const unpaid = round2(num(r.total) - num(r.paid) - num(r.written_off))
-    if (unpaid <= 0) continue
-    count += 1
-    const signed = daysSinceSigned(String(r.due_date || '').slice(0, 10) || r.created_at)
-    const days = signed > 0 ? signed : 0
-    if (signed < 0) { future_cnt += 1; future_amount = round2(future_amount + unpaid) }
-    // 第 10 轮 E7：以前 findIndex 找不到档就回落第 0 档（Math.max(0, -1)），
-    // 一笔拖了 3 年的欠款会被算进「未超 30 天」。现在落到最后一档（181+）。
-    const bi = ageBucketIndex(days)
-    buckets[bi].amount = round2(buckets[bi].amount + unpaid)
-    buckets[bi].count += 1
-    buckets[bi].cnt += 1
-    total = round2(total + unpaid)
-    // 第 29 轮：按归一后的名字归堆（「恒达五金制品」/「恒达五金制品 」/ 全角空格 是同一家）。
-    // 以前这里按原样名字分组，同一家会裂成 3 行、合计也比别的页面少 —— 页面之间对不上最难查。
-    const rawParty = r.party || '(未填)'
-    const key = partyKey(rawParty)
-    if (!pmap[key]) pmap[key] = { party: rawParty.trim(), total: 0, cnt: 0, b: [0, 0, 0, 0, 0], oldest_days: 0 }
-    const p = pmap[key]
-    p.total = round2(p.total + unpaid)
-    p.cnt += 1
-    p.b[bi] = round2(p.b[bi] + unpaid)
-    p.oldest_days = Math.max(p.oldest_days, days)
-    if (days > 90) bad.push({ id: r.id, party: pmap[key].party, item: r.item || '', unpaid, amount: unpaid, days, due: (r.due_date || '').slice(0, 10) })
+  const [partyR, badR] = await Promise.all([
+    // 按单位汇总（名字归一后归堆）：金额、笔数、最久天数、五档的「金额 + 笔数」、未来到期。
+    // 合计全部由这份明细在 JS 里加出来 —— 只有 2 条查询，不再把 1.5 万行明细拉回 Node。
+    db.prepare(`${BASE},
+      p AS (
+        SELECT party AS party_raw, ${SUM_MONEY('unpaid')} AS t, COUNT(*) AS c,
+          MAX(days) AS oldest,
+          ${BK.map((b2) => `${SUM_MONEY(`CASE WHEN days BETWEEN ${b2.min} AND ${b2.max} THEN unpaid ELSE 0 END`)} AS b_${b2.k}`).join(',\n          ')},
+          ${BK.map((b2) => `SUM(CASE WHEN days BETWEEN ${b2.min} AND ${b2.max} THEN 1 ELSE 0 END) AS n_${b2.k}`).join(',\n          ')},
+          SUM(CASE WHEN sd < 0 THEN 1 ELSE 0 END) AS f_c,
+          ${SUM_MONEY('CASE WHEN sd < 0 THEN unpaid ELSE 0 END')} AS f_a
+          FROM v GROUP BY party
+      )
+      SELECT p.t, p.c, p.oldest, p.party_raw, p.f_c, p.f_a,
+        ${BK.map((b2) => `p.b_${b2.k}`).join(', ')},
+        ${BK.map((b2) => `p.n_${b2.k}`).join(', ')}
+        FROM p ORDER BY p.t DESC`).bind(...bind).all(),
+    // 最久的 20 笔（拖过 90 天的排前面）
+    db.prepare(`${BASE}
+      SELECT id, TRIM(party) AS party, item, unpaid, unpaid AS amount, days,
+             substr(d0,1,10) AS due
+        FROM v WHERE days > 90 ORDER BY days DESC LIMIT 20`).bind(...bind).all()
+  ])
+  // 名字归一（去全部空白、转大写）放到 JS 里做：库里只按原始名字 GROUP BY，
+  // 避免对 1.5 万行逐行跑 3 个 REPLACE + UPPER（那是这一页最大的一笔 CPU）。
+  const pMap = new Map()
+  for (const r of (partyR && partyR.results) || []) {
+    const raw = String(r.party_raw == null ? '' : r.party_raw)
+    const k = partyKey(raw)
+    const cur = pMap.get(k)
+    if (!cur) {
+      pMap.set(k, {
+        party: raw.trim(), total: num(r.t), cnt: num(r.c), oldest_days: num(r.oldest),
+        b: BK.map((b2) => num(r['b_' + b2.k])), nn: BK.map((b2) => num(r['n_' + b2.k])),
+        f_c: num(r.f_c), f_a: num(r.f_a)
+      })
+    } else {
+      cur.total += num(r.t); cur.cnt += num(r.c)
+      cur.oldest_days = Math.max(cur.oldest_days, num(r.oldest))
+      cur.f_c += num(r.f_c); cur.f_a += num(r.f_a)
+      BK.forEach((b2, i) => { cur.b[i] += num(r['b_' + b2.k]); cur.nn[i] += num(r['n_' + b2.k]) })
+      // 挑「字面上更规整」的那个名字当显示名：优先没有多余空格的
+      if (raw === raw.trim() && /　/.test(cur.party)) cur.party = raw
+    }
   }
-  for (const b of buckets) b.pct = total ? Math.round((b.amount / total) * 100) : 0
-  const parties = Object.keys(pmap).map((k) => pmap[k]).sort((a, b2) => b2.total - a.total)
-  bad.sort((a, b2) => b2.days - a.days)
+  const pRows = Array.from(pMap.values())
+  const parties = pRows.map((r) => ({
+    party: r.party, total: round2(r.total), cnt: r.cnt,
+    b: r.b.map((v) => round2(v)), oldest_days: r.oldest_days
+  }))
+  const bad = ((badR && badR.results) || []).map((r) => ({
+    id: r.id, party: String(r.party == null ? '' : r.party), item: r.item || '',
+    unpaid: round2(num(r.unpaid)), amount: round2(num(r.amount)),
+    days: num(r.days), due: String(r.due || '').slice(0, 10)
+  }))
+  // 合计从按单位的明细相加（加原始值再四舍五入，避免「一堆两位小数再相加」多分）
+  const total = round2(pRows.reduce((s2, r) => s2 + r.total, 0))
+  const count = pRows.reduce((s2, r) => s2 + r.cnt, 0)
+  const buckets = BK.map((b2, i) => {
+    const amount = round2(pRows.reduce((s2, r) => s2 + r.b[i], 0))
+    const cn = pRows.reduce((s2, r) => s2 + r.nn[i], 0)
+    return { k: b2.label, label: b2.label, key: b2.k, amount, count: cn, cnt: cn, pct: 0 }
+  })
+  for (const b2 of buckets) b2.pct = total ? Math.round((b2.amount / total) * 100) : 0
+  const future_count = pRows.reduce((s2, r) => s2 + r.f_c, 0)
+  const future_amount = round2(pRows.reduce((s2, r) => s2 + r.f_a, 0))
   // 风险口径 = 61 天以上三档（61-90 / 91-180 / 181+），和坏账准备的档完全一致
   const risky = round2(buckets[2].amount + buckets[3].amount + buckets[4].amount)
   // 坏账准备：61-90 天 10%、91-180 天 30%、180 天以上 50%（口径写在这，别处不要再算）
   const provision = type === 'ar' ? round2(buckets[2].amount * 0.1 + buckets[3].amount * 0.3 + buckets[4].amount * 0.5) : 0
   return c.json({
     type, total, count, buckets, parties,
-    bad: bad.slice(0, 20),
+    bad,
     provision,
     over60: risky,
     worst: bad.slice(0, 8),
     // 第 10 轮 E6：把「到期日在未来」的笔数/金额单独报出来，别混在逾期里
-    future_count: future_cnt, future_amount: future_amount,
+    future_count, future_amount,
     risky, risky_pct: total ? Math.round((risky / total) * 100) : 0,
     // 第 10 轮 C10：文案以前只说「拖过 60 天」，实际 risky 含的是 61 天以上三档（多一档）。
     // 现在按真实口径写清楚：拖过 60 天（含 61-90 档）。
@@ -15004,11 +14395,13 @@ app.post('/orders', async (c) => {
   // 补录上个月的单就全落到本月，月报和账龄一起错。这里认两个名字。
   if (!body.date && body.created_at) body.date = body.created_at
   const { customer, item_name, price, due_date, operator, date, cost, deliver_date } = body
+  // 第 68 轮 P2-6：名字先归一（全角空格/首尾空格），否则同一个客户会录成两三家
+  const customerN = nameClean(customer)
   // 第 10 轮 E1/E4：金额写进账本前先按「分」规整（以前 price 直接 num(price) 写进去，
   // 1234.567 会存成 1234.567，合计时浮点尾差就出来了）；认不出（非数字/超 1e12）直接 400 拒绝，
   // 不能再像以前那样静默记成 0 元。
   const priceNum = numStrict(price)
-  if (!customer || priceNum === null || priceNum <= 0) return c.json({ error: '客户和金额必填（金额要是正常数字）' }, 400)
+  if (!customerN || priceNum === null || priceNum <= 0) return c.json({ error: '客户和金额必填（金额要是正常数字）' }, 400)
   const priceR = round2(priceNum)
   const badD = badDate(date) || badDate(due_date) || badDate(deliver_date)
   if (badD) return c.json({ error: badDateMsg(badD), code: 'bad_date' }, 400)
@@ -15021,15 +14414,15 @@ app.post('/orders', async (c) => {
     body.confirm_dup
       ? null
       : db.prepare("SELECT id, created_at FROM orders WHERE customer=? AND price=? AND created_at >= ? ORDER BY id DESC LIMIT 1")
-        .bind(customer, num(price), new Date(Date.now() + TZ_MS - 120000).toISOString()).first(),
+         .bind(customerN, num(price), new Date(Date.now() + TZ_MS - 120000).toISOString()).first(),
     isMonthLocked(db, created.slice(0, 7))
   ])
   if (seenR) return c.json({ ok: true, dup_ok: true })
   // 手抖/连点保护：同一客户、同一金额，2 分钟内又记一张，先问一句（不是不让记，是防重复点）
-  if (nearR) return c.json({ dup: true, code: 'dup_soon', id: nearR.id, error: '刚记过一张一样的：' + customer + ' ' + moneyT(price) + '。是又记了一笔吗？' }, 409)
+  if (nearR) return c.json({ dup: true, code: 'dup_soon', id: nearR.id, error: '刚记过一张一样的：' + customerN + ' ' + moneyT(price) + '。是又记了一笔吗？' }, 409)
   if (lockedR) return c.json({ error: '该月份已结账锁定，先解锁再记账' }, 403)
-  const due = toIsoDate(due_date) || (await termDue(db, customer, created, 'ar'))
-  const checks = await orderChecks(db, { table: 'orders', who: 'customer', amtcol: 'price', itemcol: 'item_name', party: customer, item: item_name || '', amount: priceR, cost, created: created, due })
+  const due = toIsoDate(due_date) || (await termDue(db, customerN, created, 'ar'))
+  const checks = await orderChecks(db, { table: 'orders', who: 'customer', amtcol: 'price', itemcol: 'item_name', party: customerN, item: item_name || '', amount: priceR, cost, created: created, due })
   // 税：开单时可以先标「含税/不含税 + 税率」，也可以先不标（收到票再补）
   const tk = String(body.tax_kind || '').trim() === '含税' ? '含税' : (String(body.tax_kind || '').trim() === '不含税' ? '不含税' : '')
   // 第 10 轮 E9：税率超界直接 400（以前夹到 0~100，静默改掉用户填的值）
@@ -15046,19 +14439,19 @@ app.post('/orders', async (c) => {
   const nearSince = new Date(Date.now() + TZ_MS - 120000).toISOString()
   const insOrd = body.confirm_dup
     ? db.prepare('INSERT INTO orders (customer, item_name, price, status, paid, due_date, operator, cost, created_at, created_by, deliver_date, tax_kind, tax_rate, tax_amt, ar_cat) VALUES (?,?,?,0,0,?,?,?,?,?,?,?,?,?,?)')
-      .bind(customer, item_name || '', priceR, due || null, String(operator || '').trim() || null, round2(num(cost)), created, act(c), toIsoDate(deliver_date) || null, tk, trate, tAmt, arCat || null)
+        .bind(customerN, item_name || '', priceR, due || null, String(operator || '').trim() || null, round2(num(cost)), created, act(c), toIsoDate(deliver_date) || null, tk, trate, tAmt, arCat || null)
     : db.prepare("INSERT INTO orders (customer, item_name, price, status, paid, due_date, operator, cost, created_at, created_by, deliver_date, tax_kind, tax_rate, tax_amt, ar_cat) SELECT ?,?,?,0,0,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM orders WHERE customer=? AND price=? AND created_at >= ?)")
-      .bind(customer, item_name || '', priceR, due || null, String(operator || '').trim() || null, round2(num(cost)), created, act(c), toIsoDate(deliver_date) || null, tk, trate, tAmt, arCat || null, customer, priceR, nearSince)
+        .bind(customerN, item_name || '', priceR, due || null, String(operator || '').trim() || null, round2(num(cost)), created, act(c), toIsoDate(deliver_date) || null, tk, trate, tAmt, arCat || null, customerN, priceR, nearSince)
   let rOrd
   try { rOrd = await insOrd.run() } catch (e) { await opRelease(db, cid, 'order'); throw e }
   if (!body.confirm_dup && changesOf(rOrd) <= 0) {
     await opRelease(db, cid, 'order')
-    const near = await db.prepare('SELECT id FROM orders WHERE customer=? AND price=? AND created_at >= ? ORDER BY id DESC LIMIT 1').bind(customer, num(price), nearSince).first()
-    return c.json({ dup: true, code: 'dup_soon', id: near ? near.id : 0, error: '刚记过一张一样的：' + customer + ' ' + moneyT(price) + '。是又记了一笔吗？' }, 409)
+    const near = await db.prepare('SELECT id FROM orders WHERE customer=? AND price=? AND created_at >= ? ORDER BY id DESC LIMIT 1') .bind(customerN, num(price), nearSince).first()
+    return c.json({ dup: true, code: 'dup_soon', id: near ? near.id : 0, error: '刚记过一张一样的：' + customerN + ' ' + moneyT(price) + '。是又记了一笔吗？' }, 409)
   }
   await opMark(db, cid, 'order', 0)
   // 审计日志不用等它写完才回话：写失败也只影响「谁记的」这条记录，不该让用户多等一趟往返。
-  const auditP = logAudit(db, '新增应收', customer, `${customer} ${item_name || ''} ${moneyT(num(price))}`, '', act(c))
+  const auditP = logAudit(db, '新增应收', customerN, `${customerN} ${item_name || ''} ${moneyT(num(price))}`, '', act(c))
   try { c.executionCtx.waitUntil(auditP) } catch (e) { await auditP }
   // 超信用额度提醒（不拦，只提醒）
   let warn = null
@@ -15067,7 +14460,7 @@ app.post('/orders', async (c) => {
   if (limR && num(limR.lim) > 0) {
     const unpaid = round2(num(limR.unpaid))
     const over = round2(unpaid - num(limR.lim))
-    if (over > 0) warn = { over_limit: true, party: customer, limit_amount: num(limR.lim), unpaid, over, error: `提醒：${customer} 已欠 ${moneyT(unpaid)}，超信用额度 ${moneyT(num(limR.lim))}（多出 ${moneyT(over)}）` }
+    if (over > 0) warn = { over_limit: true, party: customerN, limit_amount: num(limR.lim), unpaid, over, error: `提醒：${customerN} 已欠 ${moneyT(unpaid)}，超信用额度 ${moneyT(num(limR.lim))}（多出 ${moneyT(over)}）` }
   }
   // 第 10 轮 E9：税率是 0 且标了税种时，把提示带回前端（不改单，只是明确提醒确认）
   return c.json(Object.assign({ ok: true }, warn ? { warn } : {}, checks.length ? { checks } : {}, taxHint ? { tax_hint: taxHint } : {}))
@@ -15589,9 +14982,11 @@ app.post('/payables', async (c) => {
   const body = await c.req.json().catch(() => ({}))
   if (!body.date && body.created_at) body.date = body.created_at
   const { supplier, amount, category, remark, operator, due_date, confirm_dup, date } = body
+  // 第 68 轮 P2-6：供应商名字同样先归一（全角空格/首尾空格），别让同一家裂成两个
+  const supplierN = nameClean(supplier)
   // 第 10 轮 E1/E4：应付金额同样先按分规整、认不出直接 400。
   const amtNum = numStrict(amount)
-  if (!supplier || amtNum === null || amtNum <= 0) return c.json({ error: '供应商和金额必填（金额要是正常数字）' }, 400)
+  if (!supplierN || amtNum === null || amtNum <= 0) return c.json({ error: '供应商和金额必填（金额要是正常数字）' }, 400)
   const amtR = round2(amtNum)
   const badDP = badDate(date) || badDate(due_date)
   if (badDP) return c.json({ error: badDateMsg(badDP), code: 'bad_date' }, 400)
@@ -15604,10 +14999,10 @@ app.post('/payables', async (c) => {
   if (!confirm_dup) {
     const since = new Date(Date.now() + TZ_MS - 7 * 86400000).toISOString()
     const d = await db.prepare('SELECT 1 FROM payables WHERE supplier=? AND amount=? AND created_at >= ?')
-      .bind(supplier, amtR, since).first()
-    if (d) return c.json({ error: `${supplier} 7 天内已经有一笔 ${amtR} 的应付了，确认再记一笔吗？`, dup: true }, 409)
+      .bind(supplierN, amtR, since).first()
+    if (d) return c.json({ error: `${supplierN} 7 天内已经有一笔 ${amtR} 的应付了，确认再记一笔吗？`, dup: true }, 409)
   }
-  const checks = await orderChecks(db, { table: 'payables', who: 'supplier', amtcol: 'amount', itemcol: 'remark', party: supplier, item: remark || '', amount: amtR, cost: 0, created: stampOf(date), due: toIsoDate(due_date) })
+  const checks = await orderChecks(db, { table: 'payables', who: 'supplier', amtcol: 'amount', itemcol: 'remark', party: supplierN, item: remark || '', amount: amtR, cost: 0, created: stampOf(date), due: toIsoDate(due_date) })
   const apk = String(body.tax_kind || '').trim() === '含税' ? '含税' : (String(body.tax_kind || '').trim() === '不含税' ? '不含税' : '')
   // 第 10 轮 E9：同 orders —— 税率超界 400，税率 0 且标了税种时明确提示
   const aprIn = taxRateIn(body.tax_rate)
@@ -15619,17 +15014,17 @@ app.post('/payables', async (c) => {
   const sinceA = new Date(Date.now() + TZ_MS - 7 * 86400000).toISOString()
   const insPay = confirm_dup
     ? db.prepare('INSERT INTO payables (supplier, amount, paid, category, remark, operator, due_date, created_at, created_by, tax_kind, tax_rate, tax_amt) VALUES (?,?,0,?,?,?,?,?,?,?,?,?)')
-      .bind(supplier, amtR, category || '', remark || '', String(operator || '').trim() || null, toIsoDate(due_date) || (await termDue(db, supplier, created, 'ap')) || null, created, act(c), apk, apr, apt)
+      .bind(supplierN, amtR, category || '', remark || '', String(operator || '').trim() || null, toIsoDate(due_date) || (await termDue(db, supplierN, created, 'ap')) || null, created, act(c), apk, apr, apt)
     : db.prepare("INSERT INTO payables (supplier, amount, paid, category, remark, operator, due_date, created_at, created_by, tax_kind, tax_rate, tax_amt) SELECT ?,?,0,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM payables WHERE supplier=? AND amount=? AND created_at >= ?)")
-      .bind(supplier, amtR, category || '', remark || '', String(operator || '').trim() || null, toIsoDate(due_date) || (await termDue(db, supplier, created, 'ap')) || null, created, act(c), apk, apr, apt, supplier, amtR, sinceA)
+      .bind(supplierN, amtR, category || '', remark || '', String(operator || '').trim() || null, toIsoDate(due_date) || (await termDue(db, supplierN, created, 'ap')) || null, created, act(c), apk, apr, apt, supplierN, amtR, sinceA)
   let rPay
   try { rPay = await insPay.run() } catch (e) { await opRelease(db, cid, 'payable'); throw e }
   if (!confirm_dup && changesOf(rPay) <= 0) {
     await opRelease(db, cid, 'payable')
-    return c.json({ error: `${supplier} 7 天内已经有一笔 ${amtR} 的应付了，确认再记一笔吗？`, dup: true }, 409)
+    return c.json({ error: `${supplierN} 7 天内已经有一笔 ${amtR} 的应付了，确认再记一笔吗？`, dup: true }, 409)
   }
   await opMark(db, cid, 'payable', 0)
-  await logAudit(db, '新增应付', supplier, `${supplier} ${remark || ''} ${moneyT(amtR)}`, '', act(c))
+  await logAudit(db, '新增应付', supplierN, `${supplierN} ${remark || ''} ${moneyT(amtR)}`, '', act(c))
   return c.json(Object.assign({ ok: true }, checks.length ? { checks } : {}, apTaxHint ? { tax_hint: apTaxHint } : {}))
 })
 
@@ -16413,12 +15808,13 @@ app.get('/year-customers', async (c) => {
 app.get('/cash-bridge', async (c) => {
   const db = c.env.DB
   const m = String(c.req.query('month') || '').slice(0, 7) || now().slice(0, 7)
-  const pl = await monthPL(db, m)
   const q1 = async (sql, ...b) => num(((await db.prepare(sql).bind(...b).first()) || {}).v)
+  // 第 68 轮：monthPL 与下面那一大批 q1 互不依赖，并进同一趟（以前 PL 单独一趟 → 线上多等 60ms）
+  const plP = monthPL(db, m)
   const WOC = 'COALESCE(month,substr(created_at,1,7))=?'
   const [collected, orderOff, orderRefund, woAr, paidPayable, payableOff, supplierRefund, woAp,
     debtIn, debtRepay, advIn, advOut, prepaidOut, disposeIn, otherIn, loanOut, loanBack, taxIn, taxOut, taxRemit,
-    cashIn, cashOut, noncashExp, uncov] = await Promise.all([
+    cashIn, cashOut, noncashExp, uncov, pl, arDocR, apDocR, arLedR, apLedR, titleR] = await Promise.all([
     // 客户往来：本月真收到的钱 / 用预收抵扣（不动现金）/ 退款给客户
     // 注意：每一条都必须把 cash 写清楚。「预收/预付抵扣」写的是 cash=0 的流水，
     // 要是这里不写 cash=1，同一笔抵扣会被「收回的钱」和「抵扣」两处各算一次（残差直接翻倍）。
@@ -16461,7 +15857,22 @@ app.get('/cash-bridge', async (c) => {
     // 注意这里故意不写「排除名单」那种 SQL：那样名单要写两遍，加一行忘了改另一处就静默串账。
     db.prepare(`SELECT ref_type, direction, COUNT(*) AS n, ${SUM_MONEY('amount')} AS s FROM ledger
       WHERE cash=1 AND ${CASH_EXCLUDE} AND month=?
-      GROUP BY ref_type, direction`).bind(m).all().catch(() => ({ results: [] }))
+      GROUP BY ref_type, direction`).bind(m).all().catch(() => ({ results: [] })),
+    plP,
+    // 单据 vs 流水 的差额（以前是下一趟单独查的 4 条串行）
+    db.prepare(`SELECT ${SUM_MONEY('price - COALESCE(paid,0) - COALESCE(written_off,0)')} AS v FROM orders`).first().catch(() => null),
+    db.prepare(`SELECT ${SUM_MONEY('amount - COALESCE(paid,0) - COALESCE(written_off,0)')} AS v FROM payables`).first().catch(() => null),
+    db.prepare(`SELECT COALESCE(SUM(price),0)
+      - (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND cash=1 AND ref_type='order')
+      + (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=1 AND ref_type='order')
+      - (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE cash=0 AND ref_type='order')
+      - (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='order') AS v FROM orders`).first().catch(() => null),
+    db.prepare(`SELECT COALESCE(SUM(amount),0)
+      - (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=1 AND ref_type='payable')
+      - (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=0 AND ref_type='payable')
+      + (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND cash=1 AND ref_type='payable')
+      - (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='payable') AS v FROM payables`).first().catch(() => null),
+    getTitle(db).catch(() => null)
   ])
   // 应收变动（用本月发生的事算）：本月接单 − 收回 − 预收抵扣 − 核销 + 退给客户（退款会让欠款变多）。
   // 以前是「月底欠款 − 月初欠款」，两个数都用**现在**的 paid 倒算，查历史月份必然错。
@@ -16526,8 +15937,8 @@ app.get('/cash-bridge', async (c) => {
       - (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='payable') AS v FROM payables`)
     return { ar: round2(arDoc - arLed), ap: round2(apDoc - apLed) }
   }
-  let docGap = { ar: 0, ap: 0 }
-  try { docGap = await docChk() } catch (e) { noteFail(e, '钱去哪了·单据对流水') }
+  // 单据 vs 流水的差额已在上面的并发里取好，这里只做减法（第 68 轮：原来 4 条串行查询）
+  const docGap = { ar: round2(num(arDocR && arDocR.v) - num(arLedR && arLedR.v)), ap: round2(num(apDocR && apDocR.v) - num(apLedR && apLedR.v)) }
   const out = {
     ok: true, month: m,
     profit: pl.profit, adj, d_ar: dAR, d_ap: dAP, net_debt: netDebt,
@@ -16549,7 +15960,7 @@ app.get('/cash-bridge', async (c) => {
   if (Math.abs(pl.profit) > 0 && Math.abs(actual) < Math.abs(pl.profit) * 0.3 && pl.profit > 0)
     out.advice.push('利润有，现金没跟上——钱多半压在应收里，看一下「账龄」和「催款清单」。')
   out.text = [
-    `【${(await getTitle(db)).title}】${m} 利润去哪了`,
+    `【${((titleR && titleR.title) || '加工费记账')}】${m} 利润去哪了`,
     `本月净利 ${moneyT(pl.profit)}，实际现金变化 ${moneyT(actual)}`,
     ...rows.filter((x) => Math.abs(num(x.amount)) >= 1).map((x) => `${x.label} ${moneyT(x.amount)}`),
     `合计解释 ${moneyT(explained)}${Math.abs(residual) < 1 ? '，与现金变化一致 ✓' : `，还差 ${moneyT(residual)} 没解释`}`,
@@ -19362,8 +18773,13 @@ app.get('/risk-list', async (c) => {
 // ===== 回款预测：按账期把未结单排到未来几个月，再按历史回款率打折 =====
 async function histRate(db) {
   const six = new Date(Date.now() + TZ_MS - 183 * 86400000).toISOString().slice(0, 7)
-  const add = num((await db.prepare('SELECT COALESCE(SUM(price),0) AS t FROM orders WHERE month>=?').bind(six).first() || {}).t)
-  const got = num((await db.prepare("SELECT COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='in' AND cash=1 AND ref_type='order' AND month>=?").bind(six).first() || {}).t)
+  // 两条互不依赖，并发（第 68 轮：原来串行，线上多等一趟 ≈ 60ms）
+  const [addR, gotR] = await Promise.all([
+    db.prepare('SELECT COALESCE(SUM(price),0) AS t FROM orders WHERE month>=?').bind(six).first(),
+    db.prepare("SELECT COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='in' AND cash=1 AND ref_type='order' AND month>=?").bind(six).first()
+  ])
+  const add = num((addR || {}).t)
+  const got = num((gotR || {}).t)
   const rate = add > 0 ? Math.min(1, Math.max(0.3, got / add)) : 0.8
   return { rate: Math.round(rate * 100) / 100, order_add: round2(add), got: round2(got), months: 6 }
 }
@@ -19384,11 +18800,14 @@ async function dueMonthSum(db, type) {
   const byMonth = {}
   const soon = {}
   // 还没到期（含今天到期）的，按到期月份分组 —— 逾期的不进这里，单独算 overdue
-  const r1 = await db.prepare(`SELECT substr(${de},1,7) AS m, ${SUM_MONEY(L)} AS s` + from + ` AND ${de} >= ? GROUP BY substr(${de},1,7)`).bind(todayS).all()
+  // 三条互不依赖，并发（第 68 轮：原来一条一条排队，每条都要扫一遍未结单）
+  const [r1, r2, r3] = await Promise.all([
+    db.prepare(`SELECT substr(${de},1,7) AS m, ${SUM_MONEY(L)} AS s` + from + ` AND ${de} >= ? GROUP BY substr(${de},1,7)`).bind(todayS).all(),
+    db.prepare(`SELECT ${SUM_MONEY(L)} AS s` + from + ` AND ${de} < ?`).bind(todayS).first(),
+    // 7 天内到期（含今天），页面拿它提示「这几天能进多少」
+    db.prepare(`SELECT substr(${de},1,7) AS m, ${SUM_MONEY(L)} AS s` + from + ` AND ${de} >= ? AND ${de} <= date(?, '+7 day') GROUP BY substr(${de},1,7)`).bind(todayS, todayS).all()
+  ])
   ;(r1.results || []).forEach((x) => { const m = String(x.m || ''); if (m) byMonth[m] = round2(num(x.s)) })
-  const r2 = await db.prepare(`SELECT ${SUM_MONEY(L)} AS s` + from + ` AND ${de} < ?`).bind(todayS).first()
-  // 7 天内到期（含今天），页面拿它提示「这几天能进多少」
-  const r3 = await db.prepare(`SELECT substr(${de},1,7) AS m, ${SUM_MONEY(L)} AS s` + from + ` AND ${de} >= ? AND ${de} <= date(?, '+7 day') GROUP BY substr(${de},1,7)`).bind(todayS, todayS).all()
   ;(r3.results || []).forEach((x) => { const m = String(x.m || ''); if (m) soon[m] = round2(num(x.s)) })
   return { byMonth, soon, past: round2(num(r2 && r2.s)) }
 }
@@ -19396,9 +18815,7 @@ async function dueMonthSum(db, type) {
 app.get('/forecast', async (c) => {
   const db = c.env.DB
   const n = Math.min(6, Math.max(1, num(c.req.query('months')) || 3))
-  const hr = await histRate(db)
-  const arSum = await dueMonthSum(db, 'ar')
-  const apSum = await dueMonthSum(db, 'ap')
+  const [hr, arSum, apSum] = await Promise.all([histRate(db), dueMonthSum(db, 'ar'), dueMonthSum(db, 'ap')])
   const base = new Date(Date.now() + TZ_MS)
   const buckets = []
   for (let i = 0; i < n; i++) {
@@ -22104,12 +21521,19 @@ async function selfCheck(db) {
   const issues = []
   const qFail = []   // 第 12 轮 B1：查询失败要记下来，不能吞成 null 当 0 算
   // 性能：7 条查询改成一次并发
+  // 第 68 轮 P1-1：以前这四条是把 orders / payables 全表拉回 Node 再逐行比 ——
+  // 2 万单的库本机 sqlite 4ms 看不出来，线上 D1 每行都要过网络，而这张体检卡在
+  // 首页、设置页、体检报告单、微信首页各调一次。现在改成在库里比，**只回对不上的行**
+  // （正常情况下是 0 行），再单独取两个 COUNT 用于报「共查了多少单」。
+  const AR_SUM_Q = `COALESCE((SELECT ${SUM_MONEY('amount')} FROM ledger l WHERE l.ref_type='order' AND l.direction='in' AND l.ref_id=o.id),0)`
+  const AP_SUM_Q = `COALESCE((SELECT ${SUM_MONEY('amount')} FROM ledger l WHERE l.ref_type='payable' AND l.direction='out' AND l.ref_id=p.id),0)`
   const jobs = [
-    // 只取对账要用的 4 列（原来 SELECT * 把 6000 单的十几列全读回来，每天 ×3 账套跑一次）
-    db.prepare('SELECT id, customer, price, paid, COALESCE(written_off,0) AS wo FROM orders').all(),
-    db.prepare("SELECT ref_id, COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='in' AND ref_type='order' GROUP BY ref_id").all(),
-    db.prepare('SELECT id, supplier, amount, paid, COALESCE(written_off,0) AS wo FROM payables').all(),
-    db.prepare("SELECT ref_id, COALESCE(SUM(amount),0) AS t FROM ledger WHERE direction='out' AND ref_type='payable' GROUP BY ref_id").all(),
+    db.prepare(`SELECT o.id, o.customer, COALESCE(o.price,0) AS price, COALESCE(o.paid,0) AS paid, ${AR_SUM_Q} AS flow
+      FROM orders o WHERE ABS(COALESCE(o.paid,0) - ${AR_SUM_Q}) > 0.005`).all(),
+    db.prepare('SELECT COALESCE(paid,0) AS paid, COALESCE(price,0) AS price, id, customer FROM orders WHERE COALESCE(paid,0) > COALESCE(price,0) + 0.005').all(),
+    db.prepare(`SELECT p.id, p.supplier, COALESCE(p.amount,0) AS amount, COALESCE(p.paid,0) AS paid, ${AP_SUM_Q} AS flow
+      FROM payables p WHERE ABS(COALESCE(p.paid,0) - ${AP_SUM_Q}) > 0.005`).all(),
+    db.prepare('SELECT (SELECT COUNT(*) FROM orders) AS oc, (SELECT COUNT(*) FROM payables) AS pc').first(),
     db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) AS t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005').first(),
     db.prepare('SELECT COALESCE(SUM(price),0) AS a, COALESCE(SUM(paid),0) AS p FROM orders').first(),
     db.prepare("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE 0 END),0) AS i, COALESCE(SUM(CASE WHEN direction='out' THEN amount ELSE 0 END),0) AS o FROM ledger WHERE cash=1 AND ref_type<>'transfer'").first(),
@@ -22132,43 +21556,31 @@ async function selfCheck(db) {
     db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE cash=1 AND COALESCE(account_id,0) > 0 AND account_id NOT IN (SELECT id FROM accounts)').first(),
     db.prepare("SELECT (SELECT COUNT(*) FROM orders WHERE month IS NULL OR month='') + (SELECT COUNT(*) FROM payables WHERE month IS NULL OR month='') + (SELECT COUNT(*) FROM ledger WHERE month IS NULL OR month='') AS c").first()
   ].map((x) => x.catch((e) => { noteFail(e, '账实自检'); qFail.push(String((e && e.message) || e).slice(0, 180)); return null }))
-  const [oR, inR, pR, outR, arRow, arFlow, flR, apRow, woO, woP, orphanRow, stockRow, advRow, accRow, monRow] = await Promise.all(jobs)
+  const [arBadR, arOverR, apBadR, cntR, arRow, arFlow, flR, apRow, woO, woP, orphanRow, stockRow, advRow, accRow, monRow] = await Promise.all(jobs)
   // 第 12 轮 B1：以前每条查询失败都被吞成 null，然后当作「合计 0」继续算，15 条对账网
   // 任一条 D1 超时/锁错，结果都报 ok:true、0 个问题 —— 「账是好的」假安心，坏账/孤儿流水全溜过去。
   // 现在查询失败必须让整次自检失败。
   if (qFail.length) {
     return { ok: false, error: '自检查询失败（数据库抖动，没查全，别当成「账没问题」）', qfail: qFail, issues: issues.slice(0, 12), bad: -1 }
   }
-  const orders = (oR && oR.results) || []
-  const inSum = (inR && inR.results) || []
-  const payables = (pR && pR.results) || []
-  const outSum = (outR && outR.results) || []
+  const ordersTotal = num(cntR && cntR.oc)
+  const payablesTotal = num(cntR && cntR.pc)
+  const arBad = (arBadR && arBadR.results) || []
+  const arOver = (arOverR && arOverR.results) || []
+  const apBad = (apBadR && apBadR.results) || []
   const flowIn = { t: num(flR && flR.i) }
   const flowOut = { t: num(flR && flR.o) }
-  const mi = {}, mo = {}
-  for (const r of inSum) mi[String(r.ref_id)] = num(r.t)
-  for (const r of outSum) mo[String(r.ref_id)] = num(r.t)
-  let overpaid = 0, mismatch = 0
-  for (const o of orders) {
-    const s = round2(mi[String(o.id)] || 0)
-    const p = round2(num(o.paid))
-    if (s !== p) {
-      mismatch++
-      if (issues.length < 12) issues.push(`应收 #${o.id} ${o.customer}：单据已收 ${p}，流水合计 ${s}`)
-    }
-    if (p > num(o.price)) {
-      overpaid++
-      if (issues.length < 12) issues.push(`应收 #${o.id} ${o.customer}：已收 ${p} 超过单据金额 ${num(o.price)}`)
-    }
+  const mismatch = arBad.length
+  for (const o of arBad.slice(0, 4)) {
+    if (issues.length < 12) issues.push(`应收 #${o.id} ${o.customer}：单据已收 ${round2(num(o.paid))}，流水合计 ${round2(num(o.flow))}`)
   }
-  let apMismatch = 0
-  for (const p of payables) {
-    const s = round2(mo[String(p.id)] || 0)
-    const q = round2(num(p.paid))
-    if (s !== q) {
-      apMismatch++
-      if (issues.length < 12) issues.push(`应付 #${p.id} ${p.supplier}：单据已付 ${q}，流水合计 ${s}`)
-    }
+  const overpaid = arOver.length
+  for (const o of arOver.slice(0, 4)) {
+    if (issues.length < 12) issues.push(`应收 #${o.id} ${o.customer}：已收 ${round2(num(o.paid))} 超过单据金额 ${round2(num(o.price))}`)
+  }
+  const apMismatch = apBad.length
+  for (const p of apBad.slice(0, 4)) {
+    if (issues.length < 12) issues.push(`应付 #${p.id} ${p.supplier}：单据已付 ${round2(num(p.paid))}，流水合计 ${round2(num(p.flow))}`)
   }
   // 核销也要和 writeoffs 对上：核销过多少，单据上的 written_off 就该是多少。
   // 以前没人核这一本，核销表被删/改就静默对不上（对账单会把已核销的钱又算一遍）。
@@ -22196,8 +21608,8 @@ async function selfCheck(db) {
   const bad = mismatch + apMismatch + overpaid + woMismatch + woMismatchAp + orphan + stockNeg + advOver + accOrphan + monthNull
   return {
     ok: bad === 0,
-    orders: orders.length,
-    payables: payables.length,
+    orders: ordersTotal,
+    payables: payablesTotal,
     ar_total: round2(num(arRow.t)),
     ar_check: round2(num(arFlow.a) - num(arFlow.p)),
     ap_total: round2(num(apRow.t)),
@@ -22739,6 +22151,8 @@ app.patch('/orders/:id', async (c) => {
   const id = c.req.param('id')
   const body = await c.req.json().catch(() => ({}))
   const { customer, item_name, price, due_date, operator, rev, cost, deliver_date } = body
+  // 第 68 轮 P2-6：改单时也归一名字
+  const customerN = nameClean(customer)
   const db = c.env.DB
   const o = await db.prepare('SELECT * FROM orders WHERE id=?').bind(id).first()
   if (!o) return c.json({ error: '订单不存在' }, 404)
@@ -22942,6 +22356,8 @@ app.patch('/payables/:id', async (c) => {
   const id = c.req.param('id')
   const apbody = await c.req.json().catch(() => ({}))
   const { supplier, amount, remark, due_date, operator, rev } = apbody
+  // 第 68 轮 P2-6：改单时也归一名字
+  const supplierN = nameClean(supplier)
   const db = c.env.DB
   const p = await db.prepare('SELECT * FROM payables WHERE id=?').bind(id).first()
   if (!p) return c.json({ error: '应付单不存在' }, 404)
@@ -22972,7 +22388,7 @@ app.patch('/payables/:id', async (c) => {
     nCreatedP = cd2 + String(p.created_at || '').slice(10)
     nMonthP = nm2
   }
-  const nsup = supplier || p.supplier
+  const nsup = supplier ? nameClean(supplier) : p.supplier
   const nremark = remark !== undefined ? remark : p.remark
   const nop = operator !== undefined ? (String(operator).trim() || null) : (p.operator || null)
   const aptk = apbody.tax_kind !== undefined ? (String(apbody.tax_kind || '').trim() === '含税' ? '含税' : (String(apbody.tax_kind || '').trim() === '不含税' ? '不含税' : '')) : String(p.tax_kind || '')
@@ -23734,7 +23150,8 @@ const BACKUP_SKIP = [
   ['month_report', '月度报表存档是 xlsx 本体（base64），和照片一个道理，会把备份撑大'],
   ['uploads', '大文件切片上传的会话（原始 Excel 的 base64），传完就该没了，不进备份'],
   ['upload_parts', '切片本体，同上'],
-  ['migrations', '迁移记录表：记的是「这台库跑过哪些迁移」，恢复别人的备份不需要沿用它']
+  ['migrations', '迁移记录表：记的是「这台库跑过哪些迁移」，恢复别人的备份不需要沿用它'],
+  ['field_drift', '接口收到了不认识的字段（界面和接口对不上）的统计，是排查用的诊断数据，不是账']
 ]
 // 备份里的 month 列：orders/payables/ledger 有触发器自动补，别的表要恢复完手动补一遍，否则按月报表会缺这几块
 const MONTH_TABLES = ['orders', 'payables', 'ledger', 'month_lock', 'month_archive', 'recon_log', 'dunning_log', 'net_snapshots', 'recon_confirm', 'wage_records', 'wage_pays', 'wage_deduct', 'reworks', 'bank_flows']
@@ -23887,7 +23304,12 @@ async function pushToNotes(db, env, book) {
 // 数据备份：全量导出 JSON（复制用）
 app.get('/backup', async (c) => {
   try {
-    return c.json({ text: await buildBackup(c.env.DB), notice: BACKUP_NOTICE })
+    // 第 68 轮 P2-1：可以指定一个「备份口令」，那样拿到的是加密文本。
+    // 不传就仍然是明文 —— 老客户端和老流程完全不受影响，界面上会提示「这份没加密」。
+    const pass = String(c.req.query('pass') || '')
+    const plain = await buildBackup(c.env.DB)
+    if (!pass) return c.json({ text: plain, notice: BACKUP_NOTICE, encrypted: false, enc_note: '这份备份是明文的：谁拿到这段文字，谁就能看整本账。要防止这一点，导的时候设一个「备份口令」。' })
+    return c.json({ text: await encBackupText(plain, pass), notice: BACKUP_NOTICE, encrypted: true, enc_note: '这份备份用你设的备份口令加密了。恢复时必须输入同一个口令；口令忘了这份就永远打不开，请自己另存一份。' })
   } catch (e) {
     noteFail(e, '导出备份')
     return c.json({ error: String((e && e.message) || e), code: 'backup_failed' }, 500)
@@ -23918,10 +23340,54 @@ const sha256Hex = async (s) => {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s || '')))
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
+// ── 第 68 轮 P2-1：备份加密（可选） ──
+// 为什么必须让用户自己出手令：备份的用途就是「这台机器/这本账没了也能回来」，
+// 所以密钥不能从账本里的任何东西派生 —— 那些东西跟着账本一起丢。
+// 口令只用于派生这把钥匙，不存任何校验值；解不开就是口令不对。
+// 派生用 10 万次 SHA-256 迭代（PBKDF2 在这个运行时里没有，自己滚一遍也够挡住「照着密文猜」）。
+const bkKeyOf = async (pass) => {
+  const enc = new TextEncoder()
+  let cur = await crypto.subtle.digest('SHA-256', enc.encode('bk|' + String(pass || '')))
+  for (let i = 0; i < 100000; i++) cur = await crypto.subtle.digest('SHA-256', cur)
+  return crypto.subtle.importKey('raw', cur, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+}
+// 加密后的备份是一段「信封」JSON：里面有算法、随机 IV、明文的 sha256（用于恢复后核对）
+// 和密文。它仍然是纯文本，所以原来的分片存储、sha256 校验、备份列表全都不用动。
+const encBackupText = async (plain, pass) => {
+  const key = await bkKeyOf(pass)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(String(plain)))
+  return JSON.stringify({
+    enc: 1, alg: 'A256GCM', at: now(), ver: 1,
+    iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(ct)),
+    sha256: await sha256Hex(plain)
+  })
+}
+const isEncBackup = (s) => { try { const d = JSON.parse(String(s || '')); return !!(d && d.enc === 1 && d.data) } catch (e) { return false } }
+const decBackupText = async (envelope, pass) => {
+  let d
+  try { d = JSON.parse(String(envelope || '')) } catch (e) { d = null }
+  if (!d || d.enc !== 1 || !d.data) return String(envelope || '')
+  if (!pass) { const e = new Error('这份备份是加密的，要用备份时设的备份口令才能打开'); e.code = 'backup_locked'; throw e }
+  let pt
+  try {
+    const key = await bkKeyOf(pass)
+    const buf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(d.iv) }, key, b64ToBytes(d.data))
+    pt = new TextDecoder().decode(buf)
+  } catch (e) {
+    const err = new Error('备份口令不对，这份备份打不开（口令就是备份那次自己设的那串，不是登录口令）'); err.code = 'backup_locked'; throw err
+  }
+  if (d.sha256) {
+    const h = await sha256Hex(pt)
+    if (h !== d.sha256) { const e = new Error('这份备份解开后内容对不上（可能被改动过），不敢拿去恢复'); e.code = 'backup_corrupt'; throw e }
+  }
+  return pt
+}
+
 // 读一份备份的内容：正常是一整行 content；超过 90 万字符的会被切成多片存在 backup_parts，
 // 这里按 seq 拼回去，调用方拿到的还是同一个字符串（对外行为完全不变）。
 async function readBackupContent(db, id) {
-  const row = await db.prepare('SELECT id, content, size, sha256, parts, created_at FROM backups WHERE id=?').bind(num(id)).first()
+  const row = await db.prepare('SELECT id, content, size, sha256, parts, enc, created_at FROM backups WHERE id=?').bind(num(id)).first()
   if (!row) return null
   // 第 11 轮 E1：整块存的（小备份）以前直接 return，完全跳过 sha 校验 ——
   // 也就是说「被改过/传坏的整块备份」会当成好的拿去恢复。现在整块也核对。
@@ -24014,7 +23480,12 @@ async function saveBackup(db, opts) {
     }
   }
   // 见下：读备份内容（可能是一整行，也可能是分片拼起来的）
-  const content = await buildBackup(db)
+  const plain = await buildBackup(db)
+  // 第 68 轮 P2-1：带了备份口令就把「落库的那份」加密。
+  // 明文的 sha256 仍然按明文算（恢复时解密后再核对，才知道是「内容被改」还是「口令不对」）。
+  // 统计 stat 也从明文算 —— 备份列表要显示笔数和金额，加密了也算得出来。
+  const encFlag = o.pass ? 1 : 0
+  const content = encFlag ? await encBackupText(plain, o.pass) : plain
   // D1 单行上限 2MB（字符串上限 1MB 更保守）：整库备份到几千单就会超，超了 INSERT 直接被拒，
   // 表现是「每天备份静默失败、备份列表里只剩很久以前那份」。本机 SQLite 没这个限制，测不出来。
   // 超过 90 万字符就切成多片存 backup_parts，content 留空、真实长度记在 size。
@@ -24037,14 +23508,15 @@ async function saveBackup(db, opts) {
       })
     } catch (e) { return '' }
   }
-  const stat = statOf(content)
+  const stat = statOf(plain)
   // 第 10 轮 D6：size 以前记的是「字符数」，中文一个字 3 字节 → 实际体积被低估约 3 倍，
   // 于是「超过 1.5MB 警告」和备份校验全都偏松，真超限也不告警。现在按字节数记。
   // 第 10 轮 D2：同时存一份 sha256，读的时候核对，缺片能被当场发现。
   const byteLen = new TextEncoder().encode(content).length
+  // 落库那份的 sha256：加密包算加密包的，明文包算明文的（读的时候按同一种算才比得出来）。
   const sha = await sha256Hex(content)
-  const ins = await db.prepare('INSERT INTO backups (content, size, stat, sha256, parts, created_at) VALUES (?,?,?,?,?,?)')
-    .bind(chunked ? '' : content, byteLen, stat, sha, chunked ? pieces.length : 0, now()).run()
+  const ins = await db.prepare('INSERT INTO backups (content, size, stat, sha256, parts, enc, created_at) VALUES (?,?,?,?,?,?,?)')
+    .bind(chunked ? '' : content, byteLen, stat, sha, chunked ? pieces.length : 0, encFlag, now()).run()
   const bid = ins && ins.meta && ins.meta.last_row_id ? ins.meta.last_row_id : 0
   if (chunked && bid) {
     const parts = pieces.map((d, seq) => db.prepare('INSERT INTO backup_parts (bid, seq, data) VALUES (?,?,?)').bind(bid, seq, d))
@@ -24079,7 +23551,8 @@ app.post('/run-backup', async (c) => {
   if (c.get('role') !== 'owner') return c.json({ error: '只有老板能操作', code: 'owner_only' }, 403)
   const db = c.env.DB
   try {
-    const r = await saveBackup(db, { skipIfSame: true })
+    const pass = String(c.req.query('pass') || '').trim()
+    const r = await saveBackup(db, pass ? { skipIfSame: true, pass } : { skipIfSame: true })
     const out = { ok: true, skipped: !!r.skipped, reason: r.reason || '', id: r.id, saved_at: r.created_at, size: r.size }
     if (c.req.query('debug')) {
       out.sig = await backupSig(db)
@@ -24096,7 +23569,10 @@ app.post('/run-backup', async (c) => {
 app.post('/cloud-backup', async (c) => {
   let latest
   try {
-    latest = await saveBackup(c.env.DB, { withSig: true })
+    // 第 68 轮 P2-1：带了 pass 就把落库那份加密（不传就是明文，跟以前一样）
+    const b = await c.req.json().catch(() => ({}))
+    const pass = String((b && b.pass) || c.req.query('pass') || '').trim()
+    latest = await saveBackup(c.env.DB, pass ? { withSig: true, pass } : { withSig: true })
   } catch (e) {
     noteFail(e, '云端备份')
     return c.json({ error: String((e && e.message) || e), code: 'backup_failed' }, 500)
@@ -24124,7 +23600,7 @@ app.post('/backup-to-notes', async (c) => {
 
 // 云端备份列表
 app.get('/backup-list', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT id, created_at, COALESCE(NULLIF(length(content),0), size) AS size FROM backups ORDER BY id DESC LIMIT 30').all()
+  const { results } = await c.env.DB.prepare('SELECT id, created_at, COALESCE(NULLIF(length(content),0), size) AS size, COALESCE(enc,0) AS enc FROM backups ORDER BY id DESC LIMIT 30').all()
   // 备份 id 是「每本账自己从 1 数」的：第 1 本的 #5 和第 2 本的 #5 是两份完全不同的账。
   // 所以每一行都标上 account（= 账套号），前端拿去核对，别拿着上一本的 id 去恢复这一本。
   const bk = String(c.env.BOOK || '1')
@@ -24136,7 +23612,15 @@ app.get('/backup-get', async (c) => {
   const id = c.req.query('id')
   const r = await readBackupContent(c.env.DB, id)
   if (!r) return c.json({ error: '备份不存在' }, 404)
-  return c.json({ text: r.content, book: String(c.env.BOOK || '1'), at: r.created_at || '' })
+  const enc = num(r.enc) === 1
+  const pass = String(c.req.query('pass') || '')
+  let text = r.content
+  if (enc) {
+    // 加密的备份：没给口令就明说「要口令」，别把一段密文当备份文本交出去
+    if (!pass) return c.json({ error: '这份备份是加密的，要输入备份时的口令才能取出来', code: 'backup_locked', encrypted: true }, 400)
+    try { text = await decBackupText(r.content, pass) } catch (e) { return c.json({ error: String(e.message || e), code: e.code || 'backup_locked' }, 400) }
+  }
+  return c.json({ text, book: String(c.env.BOOK || '1'), at: r.created_at || '', encrypted: enc })
 })
 
 // 一键恢复：用备份 JSON 覆盖当前账目（恢复前自动留一份快照）
@@ -24415,9 +23899,12 @@ app.post('/restore', async (c) => {
   try {
     const raw = await c.req.json().catch(() => ({}))
     data = raw
-    if (typeof raw.text === 'string') data = JSON.parse(raw.text)
-    else if (typeof raw.data === 'string') data = JSON.parse(raw.data)
+    const rawText = typeof raw.text === 'string' ? raw.text : (typeof raw.data === 'string' ? raw.data : '')
+    // 第 68 轮 P2-1：加密备份要先解开再当成账目 JSON（明文备份这条分支完全不变）
+    if (rawText && isEncBackup(rawText)) data = JSON.parse(await decBackupText(rawText, raw.pass))
+    else if (rawText) data = JSON.parse(rawText)
   } catch (e) {
+    if (e && (e.code === 'backup_locked' || e.code === 'backup_corrupt')) return c.json({ error: String((e && e.message) || e), code: e.code }, 400)
     return c.json({ error: '备份内容不是有效 JSON' }, 400)
   }
   const orders = Array.isArray(data.orders) ? data.orders : []
@@ -24513,7 +24000,15 @@ app.get('/backup-verify', async (c) => {
   }
   if (!row) return c.json({ ok: true, has: false, usable: false, text: '还没有任何备份。报表页点一次「立即备份」，以后就能回到这一天。' })
   let d = null
-  try { d = JSON.parse((rowContent && rowContent.content) || '') } catch (e) { d = null }
+  // 第 68 轮 P2-1：加密的备份没有口令就解不开，这时候不能说它「坏了」——
+  // 它的内容是好的，只是校验需要口令。直接把「要口令」当成一条提醒说出来。
+  const encRow = num(rowContent && rowContent.enc) === 1
+  const verifyPass = String(c.req.query('pass') || '')
+  if (encRow && verifyPass) {
+    try { d = JSON.parse(await decBackupText(rowContent.content, verifyPass)) } catch (e) { corrupt = true; noteFail(e, '备份校验(加密)') }
+  } else if (!encRow) {
+    try { d = JSON.parse((rowContent && rowContent.content) || '') } catch (e) { d = null }
+  }
   // 自检也读 BACKUP_TABLES：备份里该有什么，这里就查什么。
   // 以前这里另写了一份 ALL=CORE+BACKUP_EXTRA，两边都不含的表（工钱/材料/返工）谁也没提，
   // 于是漏了 16 张表还报「和现在完全一致」。
@@ -24521,8 +24016,13 @@ app.get('/backup-verify', async (c) => {
   const live = {}
   // 一次 batch 拿全部行数（43 张表逐个 await 要 1–2 秒，batch 一个来回就够）
   const probe = ALL.concat(BACKUP_SKIP.map((x) => x[0]))
+  // settings 要比的是「备份里真的会带走的那些键」。以前这里手写了 6 个 key，
+  // 而 buildBackup 是按 BACKUP_SETTINGS_SKIP（14 个）跳的 —— 于是 demo_key / backup_sig /
+  // backup_at / staff_salt 这些被备份故意跳过的键，在这边被算成「库里多了」，自检永远报
+  // 「和现在不一致」，等于给一个永远消不掉的假警报。现在两边共用同一张清单。
+  const skipPh = BACKUP_SETTINGS_SKIP.map(() => '?').join(',')
   const cntStmt = (t) => (t === 'settings'
-    ? db.prepare("SELECT COUNT(*) n FROM settings WHERE key NOT IN ('access_key','staff_key','sign_secret','sealed','sealed_at','sealed_note')")
+    ? db.prepare('SELECT COUNT(*) n FROM settings WHERE key NOT IN (' + skipPh + ')').bind(...BACKUP_SETTINGS_SKIP)
     : db.prepare('SELECT COUNT(*) n FROM ' + t))
   try {
     const rs = await db.batch(probe.map(cntStmt))
@@ -24554,6 +24054,7 @@ app.get('/backup-verify', async (c) => {
   const days = daysSince(String(row.created_at || '').slice(0, 10))
   const size = num(row.size)
   const warns = []
+  if (encRow && !verifyPass) warns.push('最近这份备份是加密的：内容没问题，但要输入备份时设的口令才能核对笔数和金额（口令忘了这份就永远打不开）')
   if (corrupt) warns.push('这份备份的校验对不上（内容被改动或分片不完整），不能用来恢复，请重新备份一份')
   const failedIn = d && Array.isArray(d.failed) ? d.failed : []
   if (failedIn.length) warns.push('这份备份导出时有 ' + failedIn.length + ' 张表没读出来（' + failedIn.map((x) => x.table).join('、') + '），恢复时这几块会是空的——请重新备份一次')
@@ -24565,7 +24066,9 @@ app.get('/backup-verify', async (c) => {
   if (uncovered.length) warns.push('这 ' + uncovered.length + ' 张表既不在备份里、也没写原因：' + uncovered.join('、') + '（加表时忘了登记 BACKUP_TABLES / BACKUP_SKIP）')
   const drift = tables.filter((x) => Math.abs(x.drift) > 0).length
   const covered = tables.length
-  const text = !usable
+  const text = (encRow && !verifyPass && !corrupt)
+    ? '最近一份备份是加密存着的（' + Math.round(size / 1024) + ' KB，' + String(row.created_at || '').slice(0, 16) + '）。要在上面输入备份口令，才能核对它和现在的账差多少。'
+    : !usable
     ? '最近一份备份用不了：' + (warns[0] || '内容不完整')
     : '最近一份备份是 ' + String(row.created_at || '').slice(0, 16) + '（' + Math.round(size / 1024) + ' KB），能恢复。' +
       (missing.length ? ' 但它是旧格式，缺 ' + missing.length + ' 类数据（工钱、材料这些会遇到空账）。' : ' 备份覆盖 ' + covered + ' 张表，账目和家底都在里面。') +
@@ -24574,7 +24077,7 @@ app.get('/backup-verify', async (c) => {
   // 「能恢复」才是真的 ok：能用 + 导出时没缺表 + 校验没过。以前固定 ok:true，
   // 前端看到 ok 就画绿勾，脏备份也照绿 —— 这就是「看着放心，恢复才知道坏了」的来源。
   const okAll = usable && !failedIn.length
-  return c.json({ ok: okAll, has: true, usable, corrupt, id: row.id, at: row.created_at, days_ago: days, size, version: (d && d.version) || 1,
+  return c.json({ ok: okAll, has: true, usable, corrupt, encrypted: encRow, id: row.id, at: row.created_at, days_ago: days, size, version: (d && d.version) || 1,
     tables, missing, skipped, uncovered, covered, drift_count: drift, warns, notice: BACKUP_NOTICE, text })
 })
 
@@ -24590,8 +24093,14 @@ app.post('/backup-restore', async (c) => {
   }
   const r = await readBackupContent(db, id)
   if (!r || !r.content) return c.json({ error: '这份备份找不到了（可能已被新备份顶掉）' }, 404)
+  // 第 68 轮 P2-1：加密的备份要口令。不给就明说，别等用户点了「确认覆盖」才失败。
+  let content = r.content
+  if (num(r.enc) === 1) {
+    if (!b.pass) return c.json({ error: '这份备份是加密的，要输入备份时的口令才能恢复', code: 'backup_locked', encrypted: true }, 400)
+    try { content = await decBackupText(r.content, b.pass) } catch (e) { return c.json({ error: String((e && e.message) || e), code: e.code || 'backup_locked' }, 400) }
+  }
   let data
-  try { data = JSON.parse(r.content) } catch (e) { return c.json({ error: '这份备份内容坏了，换一份试试' }, 400) }
+  try { data = JSON.parse(content) } catch (e) { return c.json({ error: '这份备份内容坏了，换一份试试' }, 400) }
   const o = Array.isArray(data.orders) ? data.orders : []
   const p = Array.isArray(data.payables) ? data.payables : []
   const l = Array.isArray(data.ledger) ? data.ledger : []
@@ -25131,7 +24640,16 @@ app.get('/break-even', async (c) => {
   const m = c.req.query('month') || now().slice(0, 7)
   const ms = monthList(3)
   const from = ms[0], to = ms[ms.length - 1]
-  const rows = (await db.prepare(`SELECT COALESCE(NULLIF(category,''),'其他') AS cat, COALESCE(SUM(amount),0) AS amt FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month>=? AND month<=? GROUP BY cat`).bind(from, to).all()).results || []
+  // 第 68 轮：原来 5 条查询一条条排队，现在先并发拿 4 条（分类汇总 / 固定支出计划 /
+  // 近三个月开单 / 本月开单与本月支出），后面只做内存计算。线上少等 3~4 趟。
+  const [catR, fxR, add3R, curAddR, curOutR] = await Promise.all([
+    db.prepare(`SELECT COALESCE(NULLIF(category,''),'其他') AS cat, COALESCE(SUM(amount),0) AS amt FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month>=? AND month<=? GROUP BY cat`).bind(from, to).all(),
+    db.prepare('SELECT COALESCE(SUM(amount),0) AS a FROM fixed_expenses').first(),
+    db.prepare('SELECT COALESCE(SUM(price),0) AS a FROM orders WHERE month>=? AND month<=?').bind(from, to).first(),
+    db.prepare('SELECT COALESCE(SUM(price),0) AS a FROM orders WHERE month=?').bind(m).first(),
+    db.prepare(`SELECT COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`).bind(m).first()
+  ])
+  const rows = (catR && catR.results) || []
   const VAR = ['采购', '辅料', '运费']
   let fixedSum = 0, varSum = 0
   const items = []
@@ -25140,15 +24658,14 @@ app.get('/break-even', async (c) => {
     if (VAR.indexOf(r.cat) >= 0) { varSum = round2(varSum + a); items.push({ name: r.cat, amount: a, kind: '变动' }) }
     else { fixedSum = round2(fixedSum + a); items.push({ name: r.cat, amount: a, kind: '固定' }) }
   }
-  const fx = await db.prepare('SELECT COALESCE(SUM(amount),0) AS a FROM fixed_expenses').first()
-  const fixedPlan = round2(num(fx && fx.a))
-  const add3 = round2(num((await db.prepare('SELECT COALESCE(SUM(price),0) AS a FROM orders WHERE month>=? AND month<=?').bind(from, to).first()).a))
+  const fixedPlan = round2(num(fxR && fxR.a))
+  const add3 = round2(num(add3R && add3R.a))
   const fixedAvg = round2(fixedSum / 3)
   const varRatio = add3 > 0 ? Math.min(0.95, varSum / add3) : 0
   const gm = Math.max(0.05, 1 - varRatio)
   const breakEven = fixedAvg > 0 ? Math.round(fixedAvg / gm) : 0
-  const curAdd = round2(num((await db.prepare('SELECT COALESCE(SUM(price),0) AS a FROM orders WHERE month=?').bind(m).first()).a))
-  const curOut = round2(num((await db.prepare(`SELECT COALESCE(SUM(amount),0) AS a FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`).bind(m).first()).a))
+  const curAdd = round2(num(curAddR && curAddR.a))
+  const curOut = round2(num(curOutR && curOutR.a))
   return c.json({
     ok: true, month: m, fixed_avg: fixedAvg, fixed_plan: fixedPlan, var_sum: varSum, order_add_3m: add3,
     var_ratio: Math.round(varRatio * 1000) / 10, gross_margin: Math.round(gm * 1000) / 10,
@@ -25177,13 +24694,14 @@ app.get('/invoices', async (c) => {
     const r = await db.prepare("SELECT COALESCE(SUM(amount),0) a, COALESCE(SUM(tax),0) tx, COUNT(*) n FROM invoices WHERE type=? AND substr(date,1,7)=?").bind(t, month).first()
     return { amount: round2(num(r.a)), tax: round2(num(r.tx)), count: num(r.n) }
   }
-  const unin = await db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(todo),0) t FROM (
+  // 第 68 轮：三个汇总（销项 / 进项 / 未开票）并发取，原来是一条条 await
+  const [outS, inS, unin] = await Promise.all([sumOf('out'), sumOf('in'), db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(todo),0) t FROM (
     SELECT MIN(COALESCE(o.paid,0), COALESCE(o.price,0)) - COALESCE((SELECT SUM(i.amount) FROM invoices i WHERE i.type='out' AND i.order_id=o.id),0) AS todo
-    FROM orders o WHERE COALESCE(o.paid,0) > 0 AND COALESCE(o.no_invoice,0)=0) WHERE todo > 0.005`).first()
+    FROM orders o WHERE COALESCE(o.paid,0) > 0 AND COALESCE(o.no_invoice,0)=0) WHERE todo > 0.005`).first()])
   return c.json({
     month, rows,
-    summary: { out: await sumOf('out'), in: await sumOf('in') },
-    uninvoiced: { count: num(unin.n), amount: round2(num(unin.t)) }
+    summary: { out: outS, in: inS },
+    uninvoiced: { count: num(unin && unin.n), amount: round2(num(unin && unin.t)) }
   })
 })
 
@@ -26123,9 +25641,16 @@ app.get('/reminders', async (c) => {
   const today = now().slice(0, 10)
   const curM = now().slice(0, 7)
   const tomorrow = addDaysIso(today, 1)
-  const mc = await db.prepare("SELECT value FROM settings WHERE key='collect_min_days'").first().catch(() => null)
-  const minD = Math.max(7, num(mc && mc.value) || 15)
-  // 性能：原来是 20 多条查询一条条排队（3.8 秒），改成一次并发（约 0.6 秒）；条目顺序与文案完全不变
+  // 第 68 轮：以前是「先单独查 minD（1 趟）→ 跑 jobs（2 趟）→ 再查改单数、差距明细（3 趟）」，
+  // 现在把这三个前置查询并成第 1 趟，jobs 用真实的 minD 跑第 2 趟 —— 三趟变两趟，口径一点没动。
+  const [mcR, erN, reconDiffR] = await Promise.all([
+    db.prepare("SELECT value FROM settings WHERE key='collect_min_days'").first().catch(() => null),
+    ((c.get('role') || 'owner') !== 'staff')
+      ? db.prepare("SELECT COUNT(*) n FROM edit_requests WHERE status='pending'").first().catch(() => null)
+      : Promise.resolve(null),
+    db.prepare("SELECT party, type, diff FROM recon_log WHERE done=0 AND state<>'match' ORDER BY id DESC LIMIT 3").all().catch(() => null)
+  ])
+  const minD = Math.max(7, num(mcR && mcR.value) || 15)
   const jobs = [
     db.prepare("SELECT id, customer, (price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, created_at FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND substr(created_at,1,10) <= date(?, '-30 day') ORDER BY created_at LIMIT 50").bind(today).all(),
     db.prepare("SELECT id, customer, (price-COALESCE(paid,0)-COALESCE(written_off,0)) AS unpaid, due_date FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND due_date IS NOT NULL AND due_date BETWEEN ? AND date(?, '+7 day') ORDER BY due_date LIMIT 50").bind(today, today).all(),
@@ -26167,12 +25692,7 @@ app.get('/reminders', async (c) => {
   const items = []
   const push = (level, text, tab, list) => items.push({ level, text, tab, list: list || [] })
   // 员工提的改单申请：老板点了同意才生效，别忘了
-  try {
-    if ((c.get('role') || 'owner') !== 'staff') {
-      const erN = await db.prepare("SELECT COUNT(*) n FROM edit_requests WHERE status='pending'").first()
-      if (num(erN && erN.n) > 0) push('yellow', `${num(erN.n)} 条员工改单申请等你处理`, 'me')
-    }
-  } catch (e) {}
+  if (num(erN && erN.n) > 0) push('yellow', `${num(erN.n)} 条员工改单申请等你处理`, 'me')
   const odR = rows0(od)
   if (odR.length) {
     const t = odR.reduce((a, r) => a + num(r.unpaid), 0)
@@ -26245,7 +25765,7 @@ app.get('/reminders', async (c) => {
   } catch (e) {}
   // 对账：有差异没处理优先提醒，其次「这个月还没对过账」
   if (num(ro && ro.n) > 0) {
-    const lst = rows0(await db.prepare("SELECT party, type, diff FROM recon_log WHERE done=0 AND state<>'match' ORDER BY id DESC LIMIT 3").all())
+    const lst = rows0(reconDiffR)
     push('yellow', `对账还有 ${num(ro.n)} 条差异没处理`, 'import',
       lst.map((x) => ({ party: x.party || '', amount: round2(Math.abs(num(x.diff))), note: x.type === 'ap' ? '应付' : '应收' })))
   } else if (num(rl && rl.n) === 0 && num(today.slice(8, 10)) >= 10 && rows0(leftRows).length > 0) {

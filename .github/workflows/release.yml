@@ -108,6 +108,7 @@ jobs:
           node scripts/test-rev.mjs --base http://127.0.0.1:8791 --key 8888
           node scripts/test-money-precision.mjs --base http://127.0.0.1:8791 --key 8888
           node scripts/test-idempotency.mjs --base http://127.0.0.1:8791 --key 8888
+          node scripts/test-backup-enc.mjs --base http://127.0.0.1:8791 --key 8888
         working-directory: .
       # 文档和代码对不上就别发版：接口清单、网页版教程都是从源文件生成的产物，
       # 忘了重新生成的话，发出去的 exe 里带的是旧教程。

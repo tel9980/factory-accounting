@@ -60,6 +60,7 @@ export const ONLINE = [
   'test-archive',
   'test-book',
   'test-restore',
+  'test-backup-enc',
   'test-super',
   'test-staff',
   'test-perm',

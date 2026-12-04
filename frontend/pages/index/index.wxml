@@ -1,3 +1,4 @@
+<wxs src="./money.wxs" module="M"/>
 <view class="page {{big?'big':''}}">
 <!-- 术语口径：应收/应付只说「未结清」和「已逾期」；成本统一说「摊销」「设备摊销」「预提利息」。 -->
   <view class="bookbar" bindtap="setTab" data-t="contact">当前账套：{{book_name}}（点此切换 / 改名）</view>
@@ -107,30 +108,30 @@
     <view class="card" wx:if="{{boss}}">
       <view class="bs-grid">
         <view class="bs-cell">
-          <view class="bs-v {{boss.profit.cash<0?'neg':''}}">¥{{boss.t.profit}}</view>
+          <view class="bs-v {{boss.profit.cash<0?'neg':''}}">¥{{M.fmt(boss.t.profit)}}</view>
           <view class="bs-l">这个月到手（收 − 付）</view>
-          <view class="bs-s">比上月{{boss.t.up?'多':'少'}} ¥{{boss.t.delta}}</view>
+          <view class="bs-s">比上月{{boss.t.up?'多':'少'}} ¥{{M.fmt(boss.t.delta)}}</view>
         </view>
         <view class="bs-cell">
-          <view class="bs-v">¥{{boss.t.cash}}</view>
+          <view class="bs-v">¥{{M.fmt(boss.t.cash)}}</view>
           <view class="bs-l">账上现金</view>
           <view class="bs-s">按近三个月花法够 {{boss.t.months_left}} 个月</view>
         </view>
       </view>
       <view class="bs-grid">
         <view class="bs-cell">
-          <view class="bs-v">¥{{boss.t.ar}}</view>
+          <view class="bs-v">¥{{M.fmt(boss.t.ar)}}</view>
           <view class="bs-l">外面欠我（{{boss.t.ar_count}} 笔）</view>
           <view class="bs-s {{boss.ar.over90>0?'neg':''}}">{{boss.ar.over90>0 ? '超 90 天 ¥'+boss.t.ar_over90 : '没有超 90 天的'}}</view>
         </view>
         <view class="bs-cell">
-          <view class="bs-v">¥{{boss.t.ap}}</view>
+          <view class="bs-v">¥{{M.fmt(boss.t.ap)}}</view>
           <view class="bs-l">我欠别人（{{boss.t.ap_count}} 笔）</view>
-          <view class="bs-s">7 天内要付 ¥{{boss.t.ap_due7}}</view>
+          <view class="bs-s">7 天内要付 ¥{{M.fmt(boss.t.ap_due7)}}</view>
         </view>
       </view>
       <view class="bs-prog"><view class="bs-prog-b" style="width:{{boss.t.pct}}%"></view></view>
-      <view class="bs-s">离目标：已收 ¥{{boss.t.target_got}} / 目标 ¥{{boss.t.target_receive}}（{{boss.t.pct}}%）{{boss.t.pct<100 ? ' · 还差 ¥' + boss.t.target_gap : ' · 已达成'}}</view>
+      <view class="bs-s">离目标：已收 ¥{{M.fmt(boss.t.target_got)}} / 目标 ¥{{M.fmt(boss.t.target_receive)}}（{{boss.t.pct}}%）{{boss.t.pct<100 ? ' · 还差 ¥' + boss.t.target_gap : ' · 已达成'}}</view>
     </view>
     <view class="card" wx:if="{{boss && boss.verdict}}">
       <view class="card-h">🔮 本月到往后三个月会不会缺钱<text class="bs-badge">按已开单的到期日粗算</text></view>
@@ -170,7 +171,7 @@
       <view class="card-h">最该催的几家</view>
       <view class="bs-row" wx:for="{{boss.ar.top}}" wx:key="party">
         <text class="bs-rp">{{item.party}}</text>
-        <text class="bs-rv">¥{{item.unpaid}}</text>
+        <text class="bs-rv">¥{{M.fmt(item.unpaid)}}</text>
         <text class="bs-rd">{{item.days}} 天</text>
       </view>
     </view>
@@ -300,7 +301,7 @@
           <text class="todo-a">去处理 ›</text>
         </view>
         <view class="todo-list" wx:if="{{ri.list.length}}">
-          <view class="todo-li" wx:for="{{ri.list}}" wx:for-item="li" wx:key="_k">{{li.party}} ¥{{li.amount}} · {{li.note}}</view>
+          <view class="todo-li" wx:for="{{ri.list}}" wx:for-item="li" wx:key="_k">{{li.party}} ¥{{M.fmt(li.amount)}} · {{li.note}}</view>
           <view class="todo-more" wx:if="{{ri.list.length >= 3}}">点上面这行进列表看全部 ›</view>
         </view>
       </view>
@@ -367,22 +368,22 @@
       </view>
       <view class="mwrow" wx:for="{{mw.recv}}" wx:key="id" bindtap="setTab" data-t="ar">
         <text class="mwdot red">收</text>
-        <text class="mwmain">{{item.party}} · {{item.item}}　还欠 ¥{{item.left_amt}}</text>
+        <text class="mwmain">{{item.party}} · {{item.item}}　还欠 ¥{{M.fmt(item.left_amt)}}</text>
         <text class="mwside {{item.late?'red':''}}">{{item.late ? '超 '+item.days+' 天' : '今天/3天内'}} ›</text>
       </view>
       <view class="mwrow" wx:for="{{mw.pay}}" wx:key="id" bindtap="setTab" data-t="ap">
         <text class="mwdot red">付</text>
-        <text class="mwmain">{{item.party}} · {{item.item || '货款'}}　还差 ¥{{item.left_amt}}</text>
+        <text class="mwmain">{{item.party}} · {{item.item || '货款'}}　还差 ¥{{M.fmt(item.left_amt)}}</text>
         <text class="mwside {{item.late?'red':''}}">{{item.late ? '超 '+item.days+' 天' : '今天/3天内'}} ›</text>
       </view>
       <view class="mwrow" wx:if="{{mw.wip && mw.wip.cnt>0}}" bindtap="openWipFromHome">
         <text class="mwdot">厂</text>
-        <text class="mwmain">车间压着 ¥{{mw.wip.cost}}（{{mw.wip.cnt}} 张没交完，最久 {{mw.wip.max_idle}} 天没动）</text>
+        <text class="mwmain">车间压着 ¥{{M.fmt(mw.wip.cost)}}（{{mw.wip.cnt}} 张没交完，最久 {{mw.wip.max_idle}} 天没动）</text>
         <text class="mwside {{mw.wip.max_idle>=14?'red':''}}">看明细 ›</text>
       </view>
       <view class="mwrow" wx:if="{{mw.no_due_count>0}}" bindtap="setTab" data-t="contact">
         <text class="mwdot">期</text>
-        <text class="mwmain">还有 {{mw.no_due_count}} 笔没约定收付款日（¥{{mw.no_due_amount}}）</text>
+        <text class="mwmain">还有 {{mw.no_due_count}} 笔没约定收付款日（¥{{M.fmt(mw.no_due_amount)}}）</text>
         <text class="mwside">去设账期 ›</text>
       </view>
       <view class="mwrow" wx:for="{{mw.prog}}" wx:key="id" bindtap="showDetail" data-id="{{item.id}}" data-type="ar">
@@ -407,19 +408,19 @@
     <view class="card" wx:if="{{fund && fund.count}}">
       <view class="card-h">💼 钱的三条线<text class="card-n" bindtap="jumpFund" data-t="me">去处理 ›</text></view>
       <view class="item" wx:for="{{fund.rows}}" wx:key="k" bindtap="jumpFund" data-t="{{item.tab}}">
-        <view class="row1"><text class="nm">{{item.label}}</text><text class="amt">¥{{item.amt}}</text></view>
+        <view class="row1"><text class="nm">{{item.label}}</text><text class="amt">¥{{M.fmt(item.amt)}}</text></view>
         <view class="row2">{{item.tip}}</view>
       </view>
       <view class="tip">{{fund.text}}</view>
     </view>
     <view class="card" wx:if="{{cf}}">
       <view class="card-h">💰 这周的钱够不够<text class="card-n" bindtap="copyCashForecast">复制</text><text class="card-n" bindtap="toggleCashForecast">{{cf_open?'收起':'明细'}}</text></view>
-      <view class="row1"><text class="nm">账上现金 ¥{{cf.cash}}</text><text class="amt {{cf.safe<0?'red':''}}">{{cf.safe>=0?'够付':'差 ¥' + (0-cf.safe)}}</text></view>
-      <view class="row2">14 天内该收 ¥{{cf.ar_due}}（{{cf.ar_n}} 笔） · 该付 ¥{{cf.ap_due}}（{{cf.ap_n}} 笔）</view>
+      <view class="row1"><text class="nm">账上现金 ¥{{M.fmt(cf.cash)}}</text><text class="amt {{cf.safe<0?'red':''}}">{{cf.safe>=0?'够付':'差 ¥' + (0-cf.safe)}}</text></view>
+      <view class="row2">14 天内该收 ¥{{M.fmt(cf.ar_due)}}（{{cf.ar_n}} 笔） · 该付 ¥{{M.fmt(cf.ap_due)}}（{{cf.ap_n}} 笔）</view>
       <view class="tip">{{cf.advice}}</view>
       <view wx:if="{{cf_open}}">
         <view class="item" wx:for="{{cf.rows}}" wx:key="k">
-          <view class="row1"><text class="nm">{{item.label}}</text><text class="amt">¥{{item.amount}}</text></view>
+          <view class="row1"><text class="nm">{{item.label}}</text><text class="amt">¥{{M.fmt(item.amount)}}</text></view>
           <view class="row2">{{item.note}}</view>
         </view>
         <view class="tip" wx:if="{{cf.no_due_note}}">{{cf.no_due_note}}</view>
@@ -444,14 +445,14 @@
       </block>
     </view>
     <view class="issuebar" wx:if="{{issue_count>0}}" bindtap="showIssue">⚠ 数据自检发现 {{issue_count}} 处对不上（点开看）</view>
-    <view class="monthline" bindtap="setTab" data-t="contact">💰 手头现金合计 ¥{{cash_balance}}（点此管账户/改期初）</view>
+    <view class="monthline" bindtap="setTab" data-t="contact">💰 手头现金合计 ¥{{M.fmt(cash_balance)}}（点此管账户/改期初）</view>
     <view class="cfcard" wx:if="{{is_boss && cfl && cfl.days}}" bindtap="showCashflow">
       <view class="cfh">未来 {{cfl.days}} 天现金　<text class="cfl">点开看明细</text></view>
-      <view class="cfrow"><text>手头现金</text><text class="{{cfl.cash<0?'red':'green'}}">¥{{cfl.cash}}</text></view>
-      <view class="cfrow"><text>预计收进来（{{cfl.in_count}} 笔）</text><text class="green">+¥{{cfl.inflow}}</text></view>
-      <view class="cfrow"><text>预计付出去（{{cfl.out_count}} 笔）</text><text class="red">-¥{{cfl.outflow}}</text></view>
-      <view class="cfrow"><text>{{cfl.days}} 天后预计</text><text class="{{cfl.end<0?'red':'green'}}">¥{{cfl.end}}</text></view>
-      <view class="cfwarn" wx:if="{{cfl.risk}}">⚠ 按现在的收付，{{cfl.min_date}} 会缺钱，最低见底 ¥{{cfl.min_balance}}。提前催收或把付款往后挪。</view>
+      <view class="cfrow"><text>手头现金</text><text class="{{cfl.cash<0?'red':'green'}}">¥{{M.fmt(cfl.cash)}}</text></view>
+      <view class="cfrow"><text>预计收进来（{{cfl.in_count}} 笔）</text><text class="green">+¥{{M.fmt(cfl.inflow)}}</text></view>
+      <view class="cfrow"><text>预计付出去（{{cfl.out_count}} 笔）</text><text class="red">-¥{{M.fmt(cfl.outflow)}}</text></view>
+      <view class="cfrow"><text>{{cfl.days}} 天后预计</text><text class="{{cfl.end<0?'red':'green'}}">¥{{M.fmt(cfl.end)}}</text></view>
+      <view class="cfwarn" wx:if="{{cfl.risk}}">⚠ 按现在的收付，{{cfl.min_date}} 会缺钱，最低见底 ¥{{M.fmt(cfl.min_balance)}}。提前催收或把付款往后挪。</view>
       <view class="cfwarn ok" wx:elif="{{cfl.inflow+cfl.outflow>0}}">✔ 未来 {{cfl.days}} 天不会缺钱</view>
     </view>
     <view class="goalcard" wx:if="{{is_boss && tgt}}" bindtap="openTargetEdit">
@@ -464,7 +465,7 @@
       </block>
       <view class="goalsub" wx:else>{{tgt.receive}} 元已收，{{tgt.order_add}} 元接单。设个目标，首页就有进度条。</view>
     </view>
-    <view class="topcust" wx:if="{{top_customer}}" bindtap="topCustTap" data-p="{{top_customer}}">欠款最多：{{top_customer}} ¥{{top_unpaid}}　<text class="cfl">点开看欠了哪些单</text></view>
+    <view class="topcust" wx:if="{{top_customer}}" bindtap="topCustTap" data-p="{{top_customer}}">欠款最多：{{top_customer}} ¥{{M.fmt(top_unpaid)}}　<text class="cfl">点开看欠了哪些单</text></view>
     <view class="goalform" wx:if="{{tgt_edit}}">
       <view class="tip">月度目标（留空或填 0 = 取消）</view>
       <input class="inp" placeholder="这个月想收多少钱" type="digit" value="{{tgt_receive}}" bindinput="onTgtReceive"/>
@@ -496,15 +497,15 @@
     <view class="searchres" wx:if="{{search_res}}">
       <view class="tip">共 {{search_res.total}} 条结果</view>
       <view class="item" wx:for="{{search_res.orders}}" wx:key="id" bindtap="goSearchTab" data-t="ar">
-        <view class="row1"><text class="tag tag-ar">应收</text>{{item.customer}} · {{item.item_name}} · ¥{{item.price}}</view>
-        <view class="row2">已收 ¥{{item.paid}} · 还欠 ¥{{item.unpaid}}</view>
+        <view class="row1"><text class="tag tag-ar">应收</text>{{item.customer}} · {{item.item_name}} · ¥{{M.fmt(item.price)}}</view>
+        <view class="row2">已收 ¥{{M.fmt(item.paid)}} · 还欠 ¥{{M.fmt(item.unpaid)}}</view>
       </view>
       <view class="item" wx:for="{{search_res.payables}}" wx:key="id" bindtap="goSearchTab" data-t="ap">
-        <view class="row1"><text class="tag tag-ap">应付</text>{{item.supplier}} · ¥{{item.amount}}</view>
-        <view class="row2">已付 ¥{{item.paid}} · 还欠 ¥{{item.unpaid}}</view>
+        <view class="row1"><text class="tag tag-ap">应付</text>{{item.supplier}} · ¥{{M.fmt(item.amount)}}</view>
+        <view class="row2">已付 ¥{{M.fmt(item.paid)}} · 还欠 ¥{{M.fmt(item.unpaid)}}</view>
       </view>
       <view class="item" wx:for="{{search_res.ledger}}" wx:key="id" bindtap="goSearchTab" data-t="expense">
-        <view class="row1"><text class="tag tag-ex">{{item.direction=='in'?'收':'付'}}</text>{{item.category}} · ¥{{item.amount}}</view>
+        <view class="row1"><text class="tag tag-ex">{{item.direction=='in'?'收':'付'}}</text>{{item.category}} · ¥{{M.fmt(item.amount)}}</view>
         <view class="row2">{{item.remark}} · {{item.created_at}}</view>
       </view>
       <view class="tip" wx:if="{{search_res.total == 0}}">没找到相关记录</view>
@@ -530,7 +531,7 @@
       </view>
       <view class="chips" wx:if="{{sug_ar.length}}">
         <text class="chip-label">常记：</text>
-        <text class="chip" wx:for="{{sug_ar}}" wx:key="index" bindtap="fillSug" data-t="ar" data-i="{{index}}">{{item.party}} {{item.item}} ¥{{item.amount}}</text>
+        <text class="chip" wx:for="{{sug_ar}}" wx:key="index" bindtap="fillSug" data-t="ar" data-i="{{index}}">{{item.party}} {{item.item}} ¥{{M.fmt(item.amount)}}</text>
       </view>
       <!-- F17：自动填上次的数据要显眼（原来是一行灰色小字，扫一眼根本看不到） -->
       <view class="tip warn-t" wx:if="{{last_tip}}">⚠ {{last_tip}}（已自动填好，金额不对就直接改）</view>
@@ -552,7 +553,7 @@
       <view class="tip" wx:if="{{o_ar_cat}}">选「{{o_ar_cat}}」以后就能在报表里看到钱是从哪来的（货款/加工费分开算）；不选也不影响记账。</view>
       <view class="duesoon" wx:if="{{price_warn}}">{{price_warn}} —— 确认是这个价再记</view>
       <view class="{{chint && chint.level=='red' ? 'duesoon red' : 'tip'}}" wx:if="{{chint && chint.text}}">{{chint.text}}</view>
-      <view class="tip" wx:if="{{chint && chint.processes.length}}">人工估算：{{chint.processes[0].process}} ¥{{chint.processes[0].amount}} 等 {{chint.processes.length}} 道工序，平均每张单 ¥{{chint.labor}}</view>
+      <view class="tip" wx:if="{{chint && chint.processes.length}}">人工估算：{{chint.processes[0].process}} ¥{{M.fmt(chint.processes[0].amount)}} 等 {{chint.processes.length}} 道工序，平均每张单 ¥{{M.fmt(chint.labor)}}</view>
       <input class="inp" placeholder="材料·外协成本(可选，填了才算真实毛利)" type="digit" value="{{o_cost}}" bindinput="onOCost" bindblur="onOCostBlur"/>
 <view class="amts"><view class="amtx" wx:for="{{amts}}" wx:key="*this" bindtap="fillAmt" data-f="o_price" data-v="{{item}}">{{item}}</view></view>
       <input class="inp" placeholder="约定收款日(可选，如07-20)" value="{{o_due}}" bindinput="onODue"/>
@@ -588,7 +589,7 @@
       <button class="btn" size="mini" bindtap="addAdvance">记一笔预收款</button>
       <view class="chips" wx:if="{{adv_in.length}}">
         <text class="chip-label">手上的预收：</text>
-        <text class="chip" wx:for="{{adv_in}}" wx:key="id" bindtap="delAdvance" data-id="{{item.id}}" bindlongpress="delAdvance">{{item.party}} ¥{{item.remain}}（长按删）</text>
+        <text class="chip" wx:for="{{adv_in}}" wx:key="id" bindtap="delAdvance" data-id="{{item.id}}" bindlongpress="delAdvance">{{item.party}} ¥{{M.fmt(item.remain)}}（长按删）</text>
       </view>
     </view>
     <view class="form">
@@ -636,14 +637,14 @@
       </view>
       <block wx:if="{{os}}">
         <view class="box">
-          <view class="row1"><text class="nm">还压在外面 {{os.open_cnt}} 笔</text><text class="amt {{os.late_cnt?'red':''}}">¥{{os.open_amount}}</text></view>
-          <view class="row2">{{os.count}} 笔外协共 ¥{{os.amount}}{{os.late_cnt>0?' · 已超期 '+os.late_cnt+' 笔':''}}</view>
+          <view class="row1"><text class="nm">还压在外面 {{os.open_cnt}} 笔</text><text class="amt {{os.late_cnt?'red':''}}">¥{{M.fmt(os.open_amount)}}</text></view>
+          <view class="row2">{{os.count}} 笔外协共 ¥{{M.fmt(os.amount)}}{{os.late_cnt>0?' · 已超期 '+os.late_cnt+' 笔':''}}</view>
           <view class="aline {{item.tone}}" wx:for="{{os.advice}}" wx:key="text">· {{item.text}}</view>
         </view>
         <view class="item" wx:for="{{os.rows}}" wx:key="id">
           <view class="row1">
             <text class="nm">{{item.party}}{{item.item?' · '+item.item:''}}</text>
-            <text class="amt">¥{{item.price}}</text>
+            <text class="amt">¥{{M.fmt(item.price)}}</text>
           </view>
           <view class="row2">
             <text class="{{item.late?'red':''}}">{{item.status_text}}{{item.due_date?' · 约定 '+item.due_date:''}}{{item.back_date?' · '+item.back_date+' 回的':''}}{{item.late?'（晚了 '+(-item.left_days)+' 天）':''}}</text>
@@ -679,7 +680,7 @@
         </view>
         <view class="item" wx:for="{{ps.rows}}" wx:key="id" bindtap="goOrderFromStale" data-id="{{item.id}}">
           <view class="row1"><text class="nm">{{item.customer}}{{item.item?'·'+item.item:''}}</text><text class="amt {{item.level=='high'?'red':''}}">{{item.idle_days}} 天没动</text></view>
-          <view class="row2">{{item.status}}{{item.progress?' · '+item.progress:''}} · 最后动 {{item.last_day}} · ¥{{item.price}}</view>
+          <view class="row2">{{item.status}}{{item.progress?' · '+item.progress:''}} · 最后动 {{item.last_day}} · ¥{{M.fmt(item.price)}}</view>
         </view>
         <view class="frow">
           <button class="btn" size="mini" bindtap="copyStale">📋 复制给他看</button>
@@ -754,10 +755,10 @@
       <view class="prev" wx:if="{{cp}}">
         <view class="prev-h">{{cp.text}}</view>
         <block wx:for="{{cp.plan}}" wx:key="date">
-          <view class="cp-day">{{item.wd}} {{item.label}} · {{item.rows.length}} 家 · ¥{{item.amount}}</view>
+          <view class="cp-day">{{item.wd}} {{item.label}} · {{item.rows.length}} 家 · ¥{{M.fmt(item.amount)}}</view>
           <view class="prev-row" wx:for="{{item.rows}}" wx:for-item="r" wx:key="party" data-p="{{r.party}}" bindtap="copyPlanOne">
             <text class="prev-t">{{r.party}}</text>
-            <text class="prev-n">¥{{r.left}} · {{r.act}}{{r.cool ? ' · 刚催过' : ''}}</text>
+            <text class="prev-n">¥{{M.fmt(r.left)}} · {{r.act}}{{r.cool ? ' · 刚催过' : ''}}</text>
             <text class="prev-n">{{r.why}}</text>
           </view>
         </block>
@@ -863,11 +864,11 @@
       <view class="grp" wx:for="{{ar_groups}}" wx:key="name">
         <view class="grp-h" bindtap="toggleGroupAr" data-n="{{item.name}}">
           <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">{{ar_open==item.name?'收起':'欠 ¥'+item.unpaid}}</text></view>
-          <view class="row2">{{item.cnt}} 单 · 欠款合计 ¥{{item.unpaid}} · 最久 {{item.oldest_days}} 天{{item.overdue>0?' · 已逾期'+item.overdue+'单':''}}{{item.due_soon>0?' · 7天内到期'+item.due_soon+'单':''}}</view>
+          <view class="row2">{{item.cnt}} 单 · 欠款合计 ¥{{M.fmt(item.unpaid)}} · 最久 {{item.oldest_days}} 天{{item.overdue>0?' · 已逾期'+item.overdue+'单':''}}{{item.due_soon>0?' · 7天内到期'+item.due_soon+'单':''}}</view>
         </view>
         <view class="grp-b" wx:if="{{ar_open==item.name}}">
           <view class="gitem" wx:for="{{item.items}}" wx:for-item="it" wx:key="id">
-            <view class="row1"><text class="nm">{{it.title}}</text><text class="amt">欠 ¥{{it.unpaid}}</text></view>
+            <view class="row1"><text class="nm">{{it.title}}</text><text class="amt">欠 ¥{{M.fmt(it.unpaid)}}</text></view>
             <view class="row2">总{{it.total}} · 已收{{it.paid}}{{it.written_off>0?' · 核销'+it.written_off:''}} · 已欠{{it.days}}天{{it.due_short?' · 约定'+it.due_short:''}}{{it.operator?' · '+it.operator:''}}</view>
             <view class="btns">
               <button size="mini" bindtap="receiveAll" data-id="{{it.id}}" data-unpaid="{{it.unpaid}}">收清</button>
@@ -894,9 +895,9 @@
     </view>
     <view class="list" wx:if="{{ar_view=='order'}}">
       <view class="item" wx:for="{{ar_list}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.customer}} · {{item.item_name}}</text><text class="amt">欠 ¥{{item.unpaid}}</text></view>
-        <view class="row2">总 ¥{{item.price}}{{item.ar_cat ? ' · ' + item.ar_cat : ''}}{{item.tax_kind ? '(' + item.tax_kind + (item.tax_rate ? item.tax_rate + '%':'') + '，税' + item.tax_amt + ')' : ''}} · 已收 ¥{{item.paid}}{{item.written_off>0?' · 核销'+item.written_off:''}} · 已欠{{item.days}}天{{item.due_short?' · 约定'+item.due_short:''}}{{item.operator?' · '+item.operator:''}}</view>
-        <view class="row2" wx:if="{{item.cost>0}}">成本 ¥{{item.cost}} · 毛利 ¥{{item.gross}}（{{item.gross_pct}}%）</view>
+        <view class="row1"><text class="nm">{{item.customer}} · {{item.item_name}}</text><text class="amt">欠 ¥{{M.fmt(item.unpaid)}}</text></view>
+        <view class="row2">总 ¥{{M.fmt(item.price)}}{{item.ar_cat ? ' · ' + item.ar_cat : ''}}{{item.tax_kind ? '(' + item.tax_kind + (item.tax_rate ? item.tax_rate + '%':'') + '，税' + item.tax_amt + ')' : ''}} · 已收 ¥{{M.fmt(item.paid)}}{{item.written_off>0?' · 核销'+item.written_off:''}} · 已欠{{item.days}}天{{item.due_short?' · 约定'+item.due_short:''}}{{item.operator?' · '+item.operator:''}}</view>
+        <view class="row2" wx:if="{{item.cost>0}}">成本 ¥{{M.fmt(item.cost)}} · 毛利 ¥{{M.fmt(item.gross)}}（{{item.gross_pct}}%）</view>
         <view class="row2">{{item.status==2?'已交付':item.status==1?'加工中':'待加工'}}{{item.progress?' · 工序:'+item.progress:''}}{{item.settled?' · 已结清':''}}</view>
         <!-- 一行只留最常用的三个：收款 / 收清 / 更多。以前一行 15 个 mini 按钮，
              手机上每个点击区约 28px（短于手指），「删」还紧挨着「月结」。其余动作收进「更多」的菜单里。 -->
@@ -923,7 +924,7 @@
       <input class="inp" placeholder="供应商/收款人" value="{{p_supplier}}" bindinput="onPSupplier" bindblur="blurPSupplier"/>
       <view class="chips" wx:if="{{sug_ap.length}}">
         <text class="chip-label">常记：</text>
-        <text class="chip" wx:for="{{sug_ap}}" wx:key="index" bindtap="fillSug" data-t="ap" data-i="{{index}}">{{item.party}} {{item.item}} ¥{{item.amount}}</text>
+        <text class="chip" wx:for="{{sug_ap}}" wx:key="index" bindtap="fillSug" data-t="ap" data-i="{{index}}">{{item.party}} {{item.item}} ¥{{M.fmt(item.amount)}}</text>
       </view>
       <view class="tip warn-t" wx:if="{{last_tip}}">⚠ {{last_tip}}（已自动填好，金额不对就直接改）</view>
       <input class="inp" placeholder="金额(元)" type="digit" value="{{p_amount}}" bindinput="onPAmount" bindblur="loadSupplyPrice"/>
@@ -969,7 +970,7 @@
       <button class="btn" size="mini" bindtap="addAdvancePre">记一笔预付款</button>
       <view class="chips" wx:if="{{adv_out.length}}">
         <text class="chip-label">已付的预付：</text>
-        <text class="chip" wx:for="{{adv_out}}" wx:key="id" bindtap="delAdvance" data-id="{{item.id}}" bindlongpress="delAdvance">{{item.party}} ¥{{item.remain}}（长按删）</text>
+        <text class="chip" wx:for="{{adv_out}}" wx:key="id" bindtap="delAdvance" data-id="{{item.id}}" bindlongpress="delAdvance">{{item.party}} ¥{{M.fmt(item.remain)}}（长按删）</text>
       </view>
     </view>
     <view class="sumstrip">
@@ -1074,11 +1075,11 @@
       <view class="grp" wx:for="{{ap_groups}}" wx:key="name">
         <view class="grp-h" bindtap="toggleGroupAp" data-n="{{item.name}}">
           <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">{{ap_open==item.name?'收起':'欠'+item.unpaid}}</text></view>
-          <view class="row2">{{item.cnt}} 笔 · 欠款合计 ¥{{item.unpaid}} · 最久 {{item.oldest_days}} 天{{item.overdue>0?' · 超30天'+item.overdue+'笔':''}}{{item.due_soon>0?' · 7天内要付'+item.due_soon+'笔':''}}</view>
+          <view class="row2">{{item.cnt}} 笔 · 欠款合计 ¥{{M.fmt(item.unpaid)}} · 最久 {{item.oldest_days}} 天{{item.overdue>0?' · 超30天'+item.overdue+'笔':''}}{{item.due_soon>0?' · 7天内要付'+item.due_soon+'笔':''}}</view>
         </view>
         <view class="grp-b" wx:if="{{ap_open==item.name}}">
           <view class="gitem" wx:for="{{item.items}}" wx:for-item="it" wx:key="id">
-            <view class="row1"><text class="nm">{{it.title}}</text><text class="amt">欠 ¥{{it.unpaid}}</text></view>
+            <view class="row1"><text class="nm">{{it.title}}</text><text class="amt">欠 ¥{{M.fmt(it.unpaid)}}</text></view>
             <view class="row2">总{{it.total}} · 已付{{it.paid}}{{it.written_off>0?' · 核销'+it.written_off:''}} · 已欠{{it.days}}天{{it.due_short?' · 约定'+it.due_short:''}}</view>
             <view class="btns">
               <button size="mini" bindtap="payAll" data-id="{{it.id}}" data-unpaid="{{it.unpaid}}">付清</button>
@@ -1103,8 +1104,8 @@
     </view>
     <view class="list" wx:if="{{ap_view=='order'}}">
       <view class="item" wx:for="{{ap_list}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.supplier}}</text><text class="amt">欠 ¥{{item.unpaid}}</text></view>
-        <view class="row2">{{item.category ? '【' + item.category + '】' : ''}}总 ¥{{item.amount}}{{item.tax_kind ? '(' + item.tax_kind + (item.tax_rate ? item.tax_rate + '%':'') + '，税' + item.tax_amt + ')' : ''}} · 已付 ¥{{item.paid}}{{item.written_off>0?' · 核销'+item.written_off:''}} · 已欠{{item.days}}天{{item.due_short?' · 约定'+item.due_short:''}}{{item.remark ? ' · ' + item.remark : ''}}{{item.operator?' · '+item.operator:''}}</view>
+        <view class="row1"><text class="nm">{{item.supplier}}</text><text class="amt">欠 ¥{{M.fmt(item.unpaid)}}</text></view>
+        <view class="row2">{{item.category ? '【' + item.category + '】' : ''}}总 ¥{{M.fmt(item.amount)}}{{item.tax_kind ? '(' + item.tax_kind + (item.tax_rate ? item.tax_rate + '%':'') + '，税' + item.tax_amt + ')' : ''}} · 已付 ¥{{M.fmt(item.paid)}}{{item.written_off>0?' · 核销'+item.written_off:''}} · 已欠{{item.days}}天{{item.due_short?' · 约定'+item.due_short:''}}{{item.remark ? ' · ' + item.remark : ''}}{{item.operator?' · '+item.operator:''}}</view>
         <view class="btns btns2">
           <button size="mini" bindtap="payPayable" data-id="{{item.id}}">付款</button>
           <button size="mini" bindtap="payAll" data-id="{{item.id}}" data-unpaid="{{item.unpaid}}" wx:if="{{!item.settled}}">付清</button>
@@ -1124,7 +1125,7 @@
       <picker range="{{acc_names}}" bindchange="onEAcc"><view class="picker">付自：{{acc_names[e_acc] || '现金'}} ▾</view></picker>
       <view class="chips" wx:if="{{sug_ex.length}}">
         <text class="chip-label">常记：</text>
-        <text class="chip" wx:for="{{sug_ex}}" wx:key="index" bindtap="fillSug" data-t="ex" data-i="{{index}}">{{item.party}} ¥{{item.amount}}</text>
+        <text class="chip" wx:for="{{sug_ex}}" wx:key="index" bindtap="fillSug" data-t="ex" data-i="{{index}}">{{item.party}} ¥{{M.fmt(item.amount)}}</text>
       </view>
       <view class="chips">
         <text class="chip-label">常用：</text>
@@ -1170,7 +1171,7 @@
     </view>
 
     <view class="form">
-      <view class="tip">员工借支 / 报销（借出先记账不冲成本，报销时按分类记支出，冲借支不动现金）<text wx:if="{{loan_open}}"> · 未清 ¥{{loan_open}}</text></view>
+      <view class="tip">员工借支 / 报销（借出先记账不冲成本，报销时按分类记支出，冲借支不动现金）<text wx:if="{{loan_open}}"> · 未清 ¥{{M.fmt(loan_open)}}</text></view>
       <input class="inp" placeholder="员工姓名" value="{{l_staff}}" bindinput="onLStaff"/>
       <input class="inp" placeholder="借出金额(元)" type="digit" value="{{l_amount}}" bindinput="onLAmount"/>
       <view class="amts"><view class="amtx" wx:for="{{amts}}" wx:key="*this" bindtap="fillAmt" data-f="l_amount" data-v="{{item}}">{{item}}</view></view>
@@ -1191,7 +1192,7 @@
 
       <view class="list">
         <view class="item" wx:for="{{loans}}" wx:key="id">
-          <view class="row1"><text class="nm">{{item.staff}}</text><text class="amt out">借 ¥{{item.amount}}</text></view>
+          <view class="row1"><text class="nm">{{item.staff}}</text><text class="amt out">借 ¥{{M.fmt(item.amount)}}</text></view>
           <view class="row2">已报 {{item.used}} · 退回 {{item.returned}} · 未清 {{item.remain}}{{item.remark?' · '+item.remark:''}}</view>
           <view class="btns">
             <button size="mini" wx:if="{{item.remain>0}}" bindtap="startReimburse" data-id="{{item.id}}" data-name="{{item.staff}}" data-remain="{{item.remain}}">报销</button>
@@ -1208,7 +1209,7 @@
     </view>
     <view class="list">
       <view class="item" wx:for="{{expense_list}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.category}}</text><text class="amt out">¥{{item.amount}}</text></view>
+        <view class="row1"><text class="nm">{{item.category}}</text><text class="amt out">¥{{M.fmt(item.amount)}}</text></view>
         <view class="row2">{{item.remark}} · {{item.created_at}}{{item.operator?' · '+item.operator:''}}</view>
         <view class="btns">
           <button size="mini" wx:if="{{is_boss}}" bindtap="editExpense" data-id="{{item.id}}">改</button>
@@ -1229,7 +1230,7 @@
       <view class="tip" wx:for="{{mat.advice}}" wx:key="index">{{item.text}}</view>
       <view class="item" wx:for="{{mat.rows}}" wx:key="name" bindtap="pickMatRow" data-n="{{item.name}}">
         <view class="row1"><text class="nm">{{item.name}}</text><text class="amt {{item.low?'red':''}}">{{item.left}} {{item.unit}}</text></view>
-        <view class="row2">本月用了 {{item.month_out}} {{item.unit}}<text wx:if="{{item.min_qty>0}}"> · 低于 {{item.min_qty}} 就提醒</text><text wx:if="{{item.last_price>0}}"> · 最近进价 ¥{{item.last_price}}/{{item.unit}}</text><text wx:if="{{item.low}}" class="red"> · 该进货了</text></view>
+        <view class="row2">本月用了 {{item.month_out}} {{item.unit}}<text wx:if="{{item.min_qty>0}}"> · 低于 {{item.min_qty}} 就提醒</text><text wx:if="{{item.last_price>0}}"> · 最近进价 ¥{{M.fmt(item.last_price)}}/{{item.unit}}</text><text wx:if="{{item.low}}" class="red"> · 该进货了</text></view>
       </view>
       <view class="frow">
         <view class="chip {{mt_kind==0?'on':''}}" bindtap="onMtKind" data-k="0">进货</view>
@@ -1255,7 +1256,7 @@
       </block>
       <block wx:if="{{mv_open}}">
         <view class="row1"><text class="nm">{{mv_open}} 的进出记录</text><text class="amt" bindtap="closeMoves">收起</text></view>
-        <view class="row2" wx:for="{{mv}}" wx:key="id">{{item.date}} {{item.kind_text}} {{item.qty}}<text wx:if="{{item.amount>0}}">（¥{{item.amount}}）</text> {{item.note}}<text class="red" bindtap="delMove" data-id="{{item.id}}"> 删除</text></view>
+        <view class="row2" wx:for="{{mv}}" wx:key="id">{{item.date}} {{item.kind_text}} {{item.qty}}<text wx:if="{{item.amount>0}}">（¥{{M.fmt(item.amount)}}）</text> {{item.note}}<text class="red" bindtap="delMove" data-id="{{item.id}}"> 删除</text></view>
         <view class="tip" wx:if="{{!mv.length}}">还没有进出记录。</view>
       </block>
     </view>
@@ -1372,7 +1373,7 @@
         <view wx:if="{{mgp}}">
           <view class="aline {{mgp.bad_count?'warn':'ok'}}">{{mgp.text}}</view>
           <view class="mg-row" wx:for="{{mgp.rows}}" wx:key="i">
-            <view class="mg-t">{{item.ok?'✓':'✗'}} {{item.party}} ¥{{item.amount}}</view>
+            <view class="mg-t">{{item.ok?'✓':'✗'}} {{item.party}} ¥{{M.fmt(item.amount)}}</view>
             <view class="mg-d">{{item.date}}{{item.cost!==null?' · 成本 '+item.cost:''}}{{item.error?' · '+item.error:''}}{{item.dup?' · '+item.dup_text:''}}</view>
           </view>
           <button class="btn" size="mini" wx:if="{{mgp.ok_count}}" bindtap="migApply">确认搬进来（{{mgp.ok_count}} 笔）</button>
@@ -1531,10 +1532,10 @@
           <text class="tip" wx:else>这批已撤回</text>
         </view>
         <view class="prev" wx:if="{{imp_docs}}">
-          <view class="prev-t">这批 {{imp_docs.cnt}} 笔 · 共 ¥{{imp_docs.total}} · 还欠 ¥{{imp_docs.left_total}}</view>
+          <view class="prev-t">这批 {{imp_docs.cnt}} 笔 · 共 ¥{{M.fmt(imp_docs.total)}} · 还欠 ¥{{M.fmt(imp_docs.left_total)}}</view>
           <view class="prev-n">{{imp_docs.at_text}}{{imp_docs.found}} 笔还在{{imp_docs.missing ? '，' + imp_docs.missing + ' 笔已被删' : ''}}{{imp_docs.paid_count ? '，' + imp_docs.paid_count + ' 笔已结清' : ''}}</view>
           <view class="prev-row" wx:for="{{imp_docs.rows}}" wx:key="id">
-            <text class="prev-t">{{item.party}} · {{item.kind_text}} · ¥{{item.amount}}</text>
+            <text class="prev-t">{{item.party}} · {{item.kind_text}} · ¥{{M.fmt(item.amount)}}</text>
             <text class="prev-n">{{item.date}}{{item.status ? ' · ' + item.status : ''}}{{item.done ? ' · 已结清' : ' · 还欠 ¥' + item.left}}</text>
           </view>
           <button class="btn ghost" size="mini" bindtap="closeImpDocs">收起</button>
@@ -1567,15 +1568,15 @@
         <!-- 第 37 轮：老板原话「不用管申报，全部按实际收付入账」。
              所以先说钱：另外收到多少、另付出去多少、交上去多少、手上还压着多少。
              申报口径那三个（销项/进项/该交）挪到下面当备查，不删 —— 会计偶尔要看。 -->
-        <view class="plrow"><text class="pll">另外收到的税</text><text class="plv">¥{{tax.tax_in}}</text></view>
-        <view class="plrow"><text class="pll">另外付出去的税</text><text class="plv">¥{{tax.tax_out}}</text></view>
-        <view class="plrow"><text class="pll">已经上缴</text><text class="plv">{{tax.remit_count || 0}} 笔 ¥{{tax.remit}}</text></view>
-        <view class="plrow"><text class="pll strong">手上还压着</text><text class="plv {{tax.hold > 0.005 ? 'bad' : 'ok'}}">¥{{tax.hold}}</text></view>
-        <view class="plrow"><text class="pll">没票的支出</text><text class="plv bad">{{tax.no_inv_out.count}} 笔 ¥{{tax.no_inv_out.amount}}</text></view>
-        <view class="plrow"><text class="pll">没票的收入</text><text class="plv">{{tax.no_inv_in.count}} 笔 ¥{{tax.no_inv_in.amount}}</text></view>
+        <view class="plrow"><text class="pll">另外收到的税</text><text class="plv">¥{{M.fmt(tax.tax_in)}}</text></view>
+        <view class="plrow"><text class="pll">另外付出去的税</text><text class="plv">¥{{M.fmt(tax.tax_out)}}</text></view>
+        <view class="plrow"><text class="pll">已经上缴</text><text class="plv">{{tax.remit_count || 0}} 笔 ¥{{M.fmt(tax.remit)}}</text></view>
+        <view class="plrow"><text class="pll strong">手上还压着</text><text class="plv {{tax.hold > 0.005 ? 'bad' : 'ok'}}">¥{{M.fmt(tax.hold)}}</text></view>
+        <view class="plrow"><text class="pll">没票的支出</text><text class="plv bad">{{tax.no_inv_out.count}} 笔 ¥{{M.fmt(tax.no_inv_out.amount)}}</text></view>
+        <view class="plrow"><text class="pll">没票的收入</text><text class="plv">{{tax.no_inv_in.count}} 笔 ¥{{M.fmt(tax.no_inv_in.amount)}}</text></view>
         <view class="tip">{{tax.text}}</view>
-        <view class="plrow" wx:if="{{tax.tax_embedded > 0}}"><text class="pll">含税单里含的税</text><text class="plv">{{tax.tax_embedded_count}} 张 ¥{{tax.tax_embedded}}</text></view>
-        <view class="tip">备查（有票才算）：销项 ¥{{tax.sales_tax}} / 进项 ¥{{tax.buy_tax}} / 票面参考差额 ¥{{tax.net}}<text wx:if="{{tax.tax_no_buy > 0}}">；没标票的进项 ¥{{tax.tax_no_buy}}</text><text wx:if="{{tax.tax_no_sales > 0}}">；没标票的收入税额 ¥{{tax.tax_no_sales}}</text>　这些都只是备查，不影响上面的钱数</view>
+        <view class="plrow" wx:if="{{tax.tax_embedded > 0}}"><text class="pll">含税单里含的税</text><text class="plv">{{tax.tax_embedded_count}} 张 ¥{{M.fmt(tax.tax_embedded)}}</text></view>
+        <view class="tip">备查（有票才算）：销项 ¥{{M.fmt(tax.sales_tax)}} / 进项 ¥{{M.fmt(tax.buy_tax)}} / 票面参考差额 ¥{{M.fmt(tax.net)}}<text wx:if="{{tax.tax_no_buy > 0}}">；没标票的进项 ¥{{M.fmt(tax.tax_no_buy)}}</text><text wx:if="{{tax.tax_no_sales > 0}}">；没标票的收入税额 ¥{{M.fmt(tax.tax_no_sales)}}</text>　这些都只是备查，不影响上面的钱数</view>
         <view class="tip" wx:if="{{tax.by_account.length}}">按账户：<text wx:for="{{tax.by_account}}" wx:key="name">{{item.name}}　收{{item.in_amt}} / 付{{item.out_amt}} / 税{{item.tax_in}}·{{item.tax_out}}；</text></view>
       </view>
       <view wx:if="{{rv_busy && !rv}}" class="tip">正在算报表…</view>
@@ -1604,7 +1605,7 @@
           <text class="plv ok">{{rv.bs.equity}}</text>
         </view>
         <view class="tip">平衡校验差额 {{rv.bs.check}}（0 = 账是平的）　本月现金：收 {{rv.cash.inc}} − 付 {{rv.cash.out}} = {{rv.cash.net}}</view>
-        <view class="tip">钱花在哪：<text wx:for="{{rv.cats}}" wx:key="name">{{item.name}} ¥{{item.amount}}　</text></view>
+        <view class="tip">钱花在哪：<text wx:for="{{rv.cats}}" wx:key="name">{{item.name}} ¥{{M.fmt(item.amount)}}　</text></view>
         <view class="aline {{item.tone}}" wx:for="{{rv.tips}}" wx:key="text">{{item.text}}</view>
       </block>
       <view wx:if="{{ano}}">
@@ -1701,7 +1702,7 @@
       <view class="tip">催款效果：催了几次、催完到底有没有把钱催回来</view>
       <button class="btn" size="mini" bindtap="loadDunEffect">📣 看催款效果</button>
       <view wx:if="{{dfx}}">
-        <view class="tip">{{dfx.months}} 个月内催过 {{dfx.count}} 家 / 共 {{dfx.total_dun}} 次；催后收回 ¥{{dfx.recovered}}，平均一次催回 ¥{{dfx.avg_per_dun}}；这些家现在还欠 ¥{{dfx.still_left}}</view>
+        <view class="tip">{{dfx.months}} 个月内催过 {{dfx.count}} 家 / 共 {{dfx.total_dun}} 次；催后收回 ¥{{M.fmt(dfx.recovered)}}，平均一次催回 ¥{{M.fmt(dfx.avg_per_dun)}}；这些家现在还欠 ¥{{M.fmt(dfx.still_left)}}</view>
         <view class="aline {{item.tone}}" wx:for="{{dfx.advice}}" wx:key="text">{{item.text}}</view>
         <view class="prev-row" wx:for="{{dfx.rows}}" wx:key="party">
           <text class="prev-t">{{index+1}}. {{item.party}}（{{item.type_text}}）</text>
@@ -1720,7 +1721,7 @@
         <button class="btn" size="mini" bindtap="loadDunYear">📅 看年度汇总</button>
       </view>
       <view wx:if="{{dy}}">
-        <view class="prev-h">{{dy.year}} 年 · 催 {{dy.total.times}} 次 · 催后收回 ¥{{dy.total.recovered}} · 平均一次 ¥{{dy.total.avg}} · 失约 {{dy.total.broken}} 次</view>
+        <view class="prev-h">{{dy.year}} 年 · 催 {{dy.total.times}} 次 · 催后收回 ¥{{M.fmt(dy.total.recovered)}} · 平均一次 ¥{{M.fmt(dy.total.avg)}} · 失约 {{dy.total.broken}} 次</view>
         <view class="prev-row" wx:for="{{dy.rows}}" wx:key="m">
           <text class="k">{{item.label}}</text>
           <text class="v">{{item.times ? '催 ' + item.times + ' 次 · 收回 ¥' + item.recovered : '—'}}{{item.broken ? ' · 失约 ' + item.broken : ''}}{{item.disputes ? ' · 争议 ' + item.disputes : ''}}</text>
@@ -1733,7 +1734,7 @@
         </view>
       </view>
       <view wx:if="{{dsum}}">
-        <view class="prev-h">{{dsum.month}} · 催 {{dsum.times}} 次 / {{dsum.count}} 家 · 催后收回 ¥{{dsum.recovered}} · 还欠 ¥{{dsum.left_total}}</view>
+        <view class="prev-h">{{dsum.month}} · 催 {{dsum.times}} 次 / {{dsum.count}} 家 · 催后收回 ¥{{M.fmt(dsum.recovered)}} · 还欠 ¥{{M.fmt(dsum.left_total)}}</view>
         <view class="prev-row" wx:for="{{dsum.still}}" wx:key="party">
           <text class="prev-t">{{item.party}}</text>
           <text class="prev-n">欠 {{item.left}} · 催 {{item.times}} 次{{item.broken ? ' · 失约 ' + item.broken + ' 次' : ''}}</text>
@@ -1754,7 +1755,7 @@
       <view wx:if="{{rsum}}">
         <view class="prev-h">{{rsum.month}} · {{rsum.type_text}} · 对过 {{rsum.reconciled}} 家（一致 {{rsum.match}} / 有差异 {{rsum.diff}}）</view>
         <view class="aline {{rsum.never_count ? 'warn' : 'ok'}}">{{rsum.advice}}</view>
-        <view class="tip">补记 {{rsum.fixed_count}} 笔 ¥{{rsum.fixed_amount}}{{rsum.open_diff ? ' · 未处理 ' + rsum.open_diff + ' 家' : ''}}{{rsum.never_count ? ' · 没对过 ' + rsum.never_count + ' 家（欠 ¥' + rsum.never_left + '）' : ''}}</view>
+        <view class="tip">补记 {{rsum.fixed_count}} 笔 ¥{{M.fmt(rsum.fixed_amount)}}{{rsum.open_diff ? ' · 未处理 ' + rsum.open_diff + ' 家' : ''}}{{rsum.never_count ? ' · 没对过 ' + rsum.never_count + ' 家（欠 ¥' + rsum.never_left + '）' : ''}}</view>
         <view class="frow">
           <button class="btn" size="mini" bindtap="copyReconMonth">📋 复制文字</button>
           <button class="btn ghost" size="mini" bindtap="makeReconMonthImage">🖼 存成图片</button>
@@ -1764,7 +1765,7 @@
       </view>
       <button class="btn" size="mini" bindtap="loadDisputes">⚠ 看争议清单</button>
       <view wx:if="{{dp}}">
-        <view class="tip">{{dp.count}} 份待处理，涉及欠款 ¥{{dp.total_left}}{{dp.oldest_days ? '，最久的拖了 ' + dp.oldest_days + ' 天' : ''}}</view>
+        <view class="tip">{{dp.count}} 份待处理，涉及欠款 ¥{{M.fmt(dp.total_left)}}{{dp.oldest_days ? '，最久的拖了 ' + dp.oldest_days + ' 天' : ''}}</view>
         <view class="aline {{dp.count ? 'warn':'ok'}}">{{dp.advice}}</view>
         <view class="item" wx:for="{{dp.rows}}" wx:key="id">
           <view class="row1"><text class="nm">{{item.party}}（{{item.kind_text}}）</text><text class="amt {{item.left>0?'red':'ok'}}">{{item.resolved ? '已处理' : '待处理'}}</text></view>
@@ -1785,7 +1786,7 @@
       <view class="tip">共 {{dbk.total}} 笔 · 未结清 {{dbk.count}} 笔{{dbk.fixed_total ? ' · 累计核实补记 ¥' + dbk.fixed_total : ''}}</view>
       <view class="item" wx:for="{{dbk.rows}}" wx:key="id">
         <view class="row1"><text class="nm">{{item.party}}（{{item.kind_text || (item.type=='ap'?'应付':'应收')}}）</text><text class="amt {{item.resolved?'ok':'red'}}">{{item.resolved?'已了结':'拖了 '+item.days_open+' 天'}}</text></view>
-        <view class="row2">{{item.month}} 期对账单 · 现在欠 ¥{{item.left}}{{item.fixed_amount ? ' · 核实补记 ¥' + item.fixed_amount : ''}}</view>
+        <view class="row2">{{item.month}} 期对账单 · 现在欠 ¥{{M.fmt(item.left)}}{{item.fixed_amount ? ' · 核实补记 ¥' + item.fixed_amount : ''}}</view>
         <view class="tl" wx:for="{{item.timeline}}" wx:for-item="t" wx:key="d">
           <text class="tl-d">{{t.d}}</text><text class="tl-t">{{t.t}}</text>
         </view>
@@ -2025,7 +2026,7 @@
         <view class="prev-row" wx:for="{{fc.months}}" wx:key="month">
           <text class="prev-t">{{item.month}}</text>
           <text class="prev-n">应收 {{item.ar}}（账面 {{item.ar_raw}}） · 应付 {{item.ap}}</text>
-          <text class="{{item.net>=0?'ok':'red'}}">净 ¥{{item.net}}</text>
+          <text class="{{item.net>=0?'ok':'red'}}">净 ¥{{M.fmt(item.net)}}</text>
         </view>
         <view class="tip">未来 {{fc.months.length}} 个月预计收回 {{fc.total_ar}} 元、要付 {{fc.total_ap}} 元，净进 {{fc.net}} 元；已逾期没收回 {{fc.overdue}} 元另算。{{fc.note}}</view>
         <view class="frow"><button class="btn" size="mini" bindtap="copyForecast">📋 复制预测</button></view>
@@ -2266,7 +2267,7 @@
       <view class="tip">🤝 账本交接包：换人管账（或者自己半年后忘了怎么记）时，一页说清这本账怎么记的、还欠谁、接手的人第一步做什么。</view>
       <button class="btn" size="mini" wx:if="{{!ho}}" bindtap="loadHandover">生成交接包</button>
       <block wx:if="{{ho}}">
-        <view class="tip">应收 ¥{{ho.stats.ar}} · 应付 ¥{{ho.stats.ap}} · 现金 ¥{{ho.stats.cash}} · 净资产 ¥{{ho.stats.net}}</view>
+        <view class="tip">应收 ¥{{M.fmt(ho.stats.ar)}} · 应付 ¥{{M.fmt(ho.stats.ap)}} · 现金 ¥{{M.fmt(ho.stats.cash)}} · 净资产 ¥{{M.fmt(ho.stats.net)}}</view>
         <view class="prev">
           <view class="prev-row" wx:for="{{ho.sections}}" wx:key="title">
             <text class="prev-t">{{item.title}}</text>
@@ -2316,7 +2317,7 @@
       <view class="empty" wx:if="{{errs.fixed}}">⚠️ 没拉出来（不是没有）· 点这里重试<text class="cfl" bindtap="loadFixed">　重试</text></view>
       <view class="list" wx:if="{{fixed_list.length}}">
         <view class="item" wx:for="{{fixed_list}}" wx:key="id">
-          <view class="row1">{{item.remark || item.category}} · 每月{{item.day}}号 · ¥{{item.amount}}</view>
+          <view class="row1">{{item.remark || item.category}} · 每月{{item.day}}号 · ¥{{M.fmt(item.amount)}}</view>
           <view class="row2">{{item.category}}<button size="mini" bindtap="delFixed" data-id="{{item.id}}">删</button></view>
         </view>
       </view>
@@ -2331,7 +2332,7 @@
       <button class="btn" size="mini" bindtap="saveBudget">保存预算</button>
       <view class="list" wx:if="{{budgets.length}}">
         <view class="item" wx:for="{{budgets}}" wx:key="id">
-          <view class="row1">{{item.category}} · 每月 ¥{{item.amount}}</view>
+          <view class="row1">{{item.category}} · 每月 ¥{{M.fmt(item.amount)}}</view>
           <view class="row2">设于 {{item.created_at}}<button size="mini" bindtap="delBudget" data-id="{{item.id}}">删</button></view>
         </view>
       </view>
@@ -2476,7 +2477,7 @@
       </view>
       <view class="list" wx:if="{{debts.length}}">
         <view class="item" wx:for="{{debts}}" wx:key="id">
-          <view class="row1"><text class="nm ellip">{{item.lender}}</text><text class="amt out">还欠 ¥{{item.remain}}</text></view>
+          <view class="row1"><text class="nm ellip">{{item.lender}}</text><text class="amt out">还欠 ¥{{M.fmt(item.remain)}}</text></view>
           <view class="row2">{{item.kind_name}} · 年息 {{item.rate}}% · 月息 {{item.monthly_interest}} 元 · {{item.pay_kind_name}}</view>
           <view class="row2" wx:if="{{item.status=='open'}}">下次还款 {{item.next_due}} 约 {{item.next_amount}} 元<text class="red" wx:if="{{item.overdue}}"> · 已逾期，快处理</text></view>
           <view class="row2" wx:else>已还清</view>
@@ -2544,7 +2545,7 @@
       <view class="tip" wx:if="{{nws.current}}">现在算出来：现金 {{nws.current.cash}}、别人欠我 {{nws.current.ar}}、我欠别人 {{nws.current.ap}}、借款 {{nws.current.debt}} → 净资产 {{nws.current.net}} 元</view>
       <view class="item" wx:for="{{nws.rows}}" wx:key="month">
         <view class="row1">
-          <text class="nm">{{item.month}} 净资产 ¥{{item.net}}</text>
+          <text class="nm">{{item.month}} 净资产 ¥{{M.fmt(item.net)}}</text>
           <text class="amt" wx:if="{{item.delta!==null}}">{{item.delta>=0?'比上月 +':'比上月 '}}{{item.delta}}</text>
         </view>
         <view class="row2">现金 {{item.cash}} · 应收 {{item.ar}} · 应付 {{item.ap}} · 借款 {{item.debt}}</view>
@@ -2596,7 +2597,7 @@
         <view class="list">
           <view class="item" wx:for="{{mb.list}}" wx:key="name">
             <view class="row1"><text class="nm">{{item.name}}</text><text class="amt {{item.profit<0?'red':''}}">{{item.profit}}</text></view>
-            <view class="row2">{{item.cnt}} 单 · 收入 ¥{{item.revenue}} · 成本 ¥{{item.cost}} · 毛利率 {{item.margin_pct}}%<text wx:if="{{item.no_cost>0}}"> · {{item.no_cost}} 单没填成本</text></view>
+            <view class="row2">{{item.cnt}} 单 · 收入 ¥{{M.fmt(item.revenue)}} · 成本 ¥{{M.fmt(item.cost)}} · 毛利率 {{item.margin_pct}}%<text wx:if="{{item.no_cost>0}}"> · {{item.no_cost}} 单没填成本</text></view>
             <view class="row2" wx:if="{{item.unpaid>0}}">还没收 {{item.unpaid}} 元</view>
           </view>
         </view>
@@ -2613,22 +2614,22 @@
       </view>
       <block wx:if="{{cb}}">
         <view class="box">
-          <view class="row1"><text class="nm">{{cb.month}} 合计</text><text class="amt">月底 ¥{{cb.total_end}}</text></view>
+          <view class="row1"><text class="nm">{{cb.month}} 合计</text><text class="amt">月底 ¥{{M.fmt(cb.total_end)}}</text></view>
           <view class="row2">月初 {{cb.total_open}} · 进 {{cb.total_in}} · 出 {{cb.total_out}}</view>
           <view class="row2" wx:if="{{cb.transfer_in || cb.transfer_out || cb.tax_in || cb.tax_out}}">只算生意往来：进 {{cb.op_in}} · 出 {{cb.op_out}}（上面的「进/出」还含自己账户之间转账和代收代付税金，不然各账户余额对不上）</view>
           <view class="item" wx:for="{{cb.rows}}" wx:key="id">
-            <view class="row1"><text class="nm">{{item.name}}</text><text class="amt {{item.neg?'red':''}}">¥{{item.end}}</text></view>
+            <view class="row1"><text class="nm">{{item.name}}</text><text class="amt {{item.neg?'red':''}}">¥{{M.fmt(item.end)}}</text></view>
             <view class="row2">月初 {{item.opening}} · 进 {{item.income}} · 出 {{item.outgo}}</view>
           </view>
         </view>
         <view class="box" wx:if="{{cb.cats.length}}">
           <view class="tip">本月花在哪些地方</view>
-          <view class="row2" wx:for="{{cb.cats}}" wx:key="k">{{item.k}} ¥{{item.s}}</view>
+          <view class="row2" wx:for="{{cb.cats}}" wx:key="k">{{item.k}} ¥{{M.fmt(item.s)}}</view>
         </view>
         <view class="box" wx:if="{{cb.bigs.length}}">
           <view class="tip">大额支出（≥{{cb.big}}）</view>
           <view class="item" wx:for="{{cb.bigs}}" wx:key="id">
-            <view class="row1"><text class="nm">{{item.date}} {{item.category || item.remark || '支出'}}</text><text class="amt">¥{{item.amount}}</text></view>
+            <view class="row1"><text class="nm">{{item.date}} {{item.category || item.remark || '支出'}}</text><text class="amt">¥{{M.fmt(item.amount)}}</text></view>
             <view class="row2" wx:if="{{item.remark && item.category}}">{{item.remark}}</view>
           </view>
         </view>
@@ -2650,19 +2651,19 @@
       <block wx:if="{{ro}}">
         <view class="box">
           <view class="row1"><text class="nm">{{ro.month}} {{ro.type=='ar'?'收款':'付款'}}</text><text class="amt {{ro.warn_count?'red':'ok'}}">{{ro.warn_count?ro.warn_count+' 处对不上':'全都对得上 ✓'}}</text></view>
-          <view class="row2">单据 {{ro.doc_cnt}} 张合计 ¥{{ro.doc_total}}；单上记已{{ro.type=='ar'?'收':'付'}} ¥{{ro.paid_total}}</view>
-          <view class="row2">流水合计 ¥{{ro.flow_total}}{{ro.diff?'　差 '+ro.diff:''}}</view>
-          <view class="row2" wx:if="{{ro.orphan.length}}">另有 {{ro.orphan.length}} 笔（¥{{ro.orphan_total}}）没挂到单据上</view>
+          <view class="row2">单据 {{ro.doc_cnt}} 张合计 ¥{{M.fmt(ro.doc_total)}}；单上记已{{ro.type=='ar'?'收':'付'}} ¥{{M.fmt(ro.paid_total)}}</view>
+          <view class="row2">流水合计 ¥{{M.fmt(ro.flow_total)}}{{ro.diff?'　差 '+ro.diff:''}}</view>
+          <view class="row2" wx:if="{{ro.orphan.length}}">另有 {{ro.orphan.length}} 笔（¥{{M.fmt(ro.orphan_total)}}）没挂到单据上</view>
         </view>
         <view class="box" wx:for="{{ro.rows}}" wx:key="id" wx:for-item="d">
-          <view class="row1"><text class="nm">#{{d.id}} {{d.party}}{{d.item?' · '+d.item:''}}</text><text class="amt {{d.ok?'ok':'red'}}">¥{{d.amount}}</text></view>
-          <view class="row2">{{d.date}} · 已{{ro.type=='ar'?'收':'付'}} ¥{{d.paid}}{{d.written_off?' · 核销 '+d.written_off:''}} · 还欠 ¥{{d.left}}{{d.due?' · 到期 '+d.due:''}}</view>
-          <view class="row2" wx:if="{{d.pays.length}}">流水：<text wx:for="{{d.pays}}" wx:key="date" wx:for-item="p">{{p.date}} ¥{{p.amount}}（{{p.account}}）　</text></view>
+          <view class="row1"><text class="nm">#{{d.id}} {{d.party}}{{d.item?' · '+d.item:''}}</text><text class="amt {{d.ok?'ok':'red'}}">¥{{M.fmt(d.amount)}}</text></view>
+          <view class="row2">{{d.date}} · 已{{ro.type=='ar'?'收':'付'}} ¥{{M.fmt(d.paid)}}{{d.written_off?' · 核销 '+d.written_off:''}} · 还欠 ¥{{M.fmt(d.left)}}{{d.due?' · 到期 '+d.due:''}}</view>
+          <view class="row2" wx:if="{{d.pays.length}}">流水：<text wx:for="{{d.pays}}" wx:key="date" wx:for-item="p">{{p.date}} ¥{{M.fmt(p.amount)}}（{{p.account}}）　</text></view>
           <view class="aline red" wx:for="{{d.warns}}" wx:key="k" wx:for-item="w">⚠ {{w.text}}</view>
         </view>
         <view class="box" wx:if="{{ro.orphan.length}}">
           <view class="tip">没挂到单据上的{{ro.type=='ar'?'收款':'付款'}}（手动记的钱、预收款，或者记错了）</view>
-          <view class="row2" wx:for="{{ro.orphan}}" wx:key="date">{{item.date}} ¥{{item.amount}} · {{item.type}} · {{item.account}}</view>
+          <view class="row2" wx:for="{{ro.orphan}}" wx:key="date">{{item.date}} ¥{{M.fmt(item.amount)}} · {{item.type}} · {{item.account}}</view>
         </view>
         <view class="frow">
           <button class="btn" size="mini" bindtap="copyReconOrders">📋 复制这份对账</button>
@@ -2676,12 +2677,12 @@
       </view>
       <block wx:if="{{ec}}">
         <view class="box">
-          <view class="row1"><text class="nm">{{ec.month}} 共支出</text><text class="amt">¥{{ec.cur_total}}</text></view>
-          <view class="row2">上个月 ¥{{ec.prev_total}}<text wx:if="{{ec.delta>0}}" class="red"> · 多 ¥{{ec.delta}}</text><text wx:elif="{{ec.delta<0}}" class="green"> · 少 ¥{{-ec.delta}}</text> · 近几个月平均 ¥{{ec.avg6_total}}</view>
+          <view class="row1"><text class="nm">{{ec.month}} 共支出</text><text class="amt">¥{{M.fmt(ec.cur_total)}}</text></view>
+          <view class="row2">上个月 ¥{{M.fmt(ec.prev_total)}}<text wx:if="{{ec.delta>0}}" class="red"> · 多 ¥{{M.fmt(ec.delta)}}</text><text wx:elif="{{ec.delta<0}}" class="green"> · 少 ¥{{M.fmt(0 - ec.delta)}}</text> · 近几个月平均 ¥{{M.fmt(ec.avg6_total)}}</view>
         </view>
         <view class="box" wx:if="{{ec.rows.length}}">
           <view class="item" wx:for="{{ec.rows}}" wx:key="cat">
-            <view class="row1"><text class="nm">{{item.cat}}</text><text class="amt {{item.flag=='up'?'red':''}}">¥{{item.cur}}<text class="row2">　占 {{item.pct_of_total}}%</text></text></view>
+            <view class="row1"><text class="nm">{{item.cat}}</text><text class="amt {{item.flag=='up'?'red':''}}">¥{{M.fmt(item.cur)}}<text class="row2">　占 {{item.pct_of_total}}%</text></text></view>
             <view class="bar-line"><view class="bar-i" style="width:{{item.bar}}%"></view></view>
             <view class="row2" wx:if="{{item.flag_text}}">{{item.flag_text}}</view>
           </view>
@@ -2698,14 +2699,14 @@
       </view>
       <block wx:if="{{lb}}">
         <view class="box">
-          <view class="row1"><text class="nm">{{lb.period}}</text><text class="amt red">合计影响 ¥{{lb.total}}</text></view>
-          <view class="row2">实亏 ¥{{lb.real_loss}}（收不回来的）· 少赚 ¥{{lb.missed_profit}}（本来能多挣的）</view>
-          <view class="row2" wx:for="{{lb.by_kind}}" wx:key="k">{{item.label}}：{{item.count}} 笔 ¥{{item.amount}}</view>
+          <view class="row1"><text class="nm">{{lb.period}}</text><text class="amt red">合计影响 ¥{{M.fmt(lb.total)}}</text></view>
+          <view class="row2">实亏 ¥{{M.fmt(lb.real_loss)}}（收不回来的）· 少赚 ¥{{M.fmt(lb.missed_profit)}}（本来能多挣的）</view>
+          <view class="row2" wx:for="{{lb.by_kind}}" wx:key="k">{{item.label}}：{{item.count}} 笔 ¥{{M.fmt(item.amount)}}</view>
         </view>
         <view class="box" wx:if="{{lb.items.length}}">
           <view class="tip">逐笔（按影响金额从大到小）</view>
           <view class="item" wx:for="{{lb.items}}" wx:key="date">
-            <view class="row1"><text class="nm">{{item.date}} {{item.party}}</text><text class="amt red">¥{{item.amount}}</text></view>
+            <view class="row1"><text class="nm">{{item.date}} {{item.party}}</text><text class="amt red">¥{{M.fmt(item.amount)}}</text></view>
             <view class="row2">{{item.kind_label}}：{{item.what}}</view>
           </view>
         </view>
@@ -2721,18 +2722,18 @@
       </view>
       <block wx:if="{{dp}}">
         <view class="box">
-          <view class="row1"><text class="nm">这周要交 {{dp.count}} 张</text><text class="amt">¥{{dp.amount}}</text></view>
+          <view class="row1"><text class="nm">这周要交 {{dp.count}} 张</text><text class="amt">¥{{M.fmt(dp.amount)}}</text></view>
           <view class="row2">{{dp.overdue>0?'已过期 '+dp.overdue+' 张 · ':''}}{{dp.high>0?'要赶 '+dp.high+' 张 · ':''}}{{dp.no_date>0?'另有 '+dp.no_date+' 张没写交货日':'都写了交货日'}}</view>
           <view class="aline {{item.tone}}" wx:for="{{dp.advice}}" wx:key="text">· {{item.text}}</view>
         </view>
         <view class="box" wx:for="{{dp.by_day}}" wx:key="date">
-          <view class="row1"><text class="nm">{{item.date}}</text><text class="amt">{{item.cnt}} 张 · ¥{{item.amount}}</text></view>
+          <view class="row1"><text class="nm">{{item.date}}</text><text class="amt">{{item.cnt}} 张 · ¥{{M.fmt(item.amount)}}</text></view>
           <view class="row2" wx:if="{{item.high>0}}">⚠ 其中 {{item.high}} 张要赶</view>
         </view>
         <view class="item" wx:for="{{dp.rows}}" wx:key="id" bindtap="goOrderFromDp" data-id="{{item.id}}">
           <view class="row1">
             <text class="nm">{{item.customer}}{{item.item?' · '+item.item:''}}</text>
-            <text class="amt {{item.risk=='overdue'?'red':''}}">¥{{item.price}}</text>
+            <text class="amt {{item.risk=='overdue'?'red':''}}">¥{{M.fmt(item.price)}}</text>
           </view>
           <view class="row2">
             <text class="{{item.risk=='overdue'?'red':''}}">{{item.risk=='overdue'?'❌':(item.risk=='high'?'⚠':(item.risk=='warn'?'·':'✓'))}} {{item.why}}</text>
@@ -2750,19 +2751,19 @@
         <button class="btn ghost" size="mini" bindtap="closeWip" wx:if="{{wip}}">收起</button>
       </view>
       <view class="prev" wx:if="{{wip}}">
-        <view class="prev-h">在制：{{wip.count}} 张没交完 · 压着 ¥{{wip.total_cost}}</view>
-        <view class="prev-row"><text class="prev-t">材料 ¥{{wip.cost}}</text><text class="prev-n">{{wip.wage_total > 0 ? '＋已记工钱 ¥' + wip.wage_total : '工钱还没记'}}</text><text>能收 ¥{{wip.price}}</text></view>
-        <view class="prev-row"><text class="prev-t">还没收到 ¥{{wip.left}}</text><text class="prev-n">平均压 {{wip.avg_idle}} 天</text><text></text></view>
-        <view class="prev-row red" wx:if="{{wip.stuck_cnt}}"><text class="prev-t">超过 14 天没动 {{wip.stuck_cnt}} 张</text><text class="prev-n">押着材料 ¥{{wip.stuck_cost}}</text><text bindtap="copyWip">复制</text></view>
+        <view class="prev-h">在制：{{wip.count}} 张没交完 · 压着 ¥{{M.fmt(wip.total_cost)}}</view>
+        <view class="prev-row"><text class="prev-t">材料 ¥{{M.fmt(wip.cost)}}</text><text class="prev-n">{{wip.wage_total > 0 ? '＋已记工钱 ¥' + wip.wage_total : '工钱还没记'}}</text><text>能收 ¥{{M.fmt(wip.price)}}</text></view>
+        <view class="prev-row"><text class="prev-t">还没收到 ¥{{M.fmt(wip.left)}}</text><text class="prev-n">平均压 {{wip.avg_idle}} 天</text><text></text></view>
+        <view class="prev-row red" wx:if="{{wip.stuck_cnt}}"><text class="prev-t">超过 14 天没动 {{wip.stuck_cnt}} 张</text><text class="prev-n">押着材料 ¥{{M.fmt(wip.stuck_cost)}}</text><text bindtap="copyWip">复制</text></view>
         <view class="prev-row" wx:for="{{wip.by_progress}}" wx:key="k">
-          <text class="prev-t">{{item.k}}</text><text class="prev-n">{{item.cnt}} 张</text><text>材料 ¥{{item.cost}}</text>
+          <text class="prev-t">{{item.k}}</text><text class="prev-n">{{item.cnt}} 张</text><text>材料 ¥{{M.fmt(item.cost)}}</text>
         </view>
         <view class="tip" wx:for="{{wip.advice}}" wx:key="*this">· {{item}}</view>
         <view class="tip" wx:if="{{wip.count}}">明细（按下料成本排，点开看单）：</view>
         <view class="prev-row" wx:for="{{wip.rows}}" wx:key="id" bindtap="goWipOrder" data-id="{{item.id}}" wx:if="{{index < 8}}">
           <text class="prev-t">{{item.party}} {{item.item}}</text>
           <text class="prev-n">{{item.status_text}}{{item.progress ? '·' + item.progress : ''}}{{item.wage > 0 ? '·工¥' + item.wage : ''}}</text>
-          <text class="{{item.idle>=14?'red':'ok'}}">¥{{item.total_cost}} · 压 {{item.idle}} 天</text>
+          <text class="{{item.idle>=14?'red':'ok'}}">¥{{M.fmt(item.total_cost)}} · 压 {{item.idle}} 天</text>
         </view>
       </view>
       <view class="prev" wx:if="{{ot}}">
@@ -2782,16 +2783,16 @@
       </view>
       <block wx:if="{{rwk}}">
         <view class="box">
-          <view class="row1"><text class="nm">{{rwk.period}} 返工损失</text><text class="amt {{rwk.total>0?'red':''}}">¥{{rwk.total}}</text></view>
+          <view class="row1"><text class="nm">{{rwk.period}} 返工损失</text><text class="amt {{rwk.total>0?'red':''}}">¥{{M.fmt(rwk.total)}}</text></view>
           <view class="row2">{{rwk.count}} 笔{{rwk.income>0?' · 占接单额 '+rwk.pct+'%':''}}</view>
           <view class="aline {{item.tone}}" wx:for="{{rwk.advice}}" wx:key="text">· {{item.text}}</view>
         </view>
         <view class="box" wx:if="{{rwk.by_kind.length}}">
-          <view class="row2" wx:for="{{rwk.by_kind}}" wx:key="k">{{item.label}}：{{item.count}} 笔 ¥{{item.amount}}</view>
-          <view class="row2" wx:for="{{rwk.by_fault}}" wx:key="k">· {{item.label}}：{{item.count}} 笔 ¥{{item.amount}}</view>
+          <view class="row2" wx:for="{{rwk.by_kind}}" wx:key="k">{{item.label}}：{{item.count}} 笔 ¥{{M.fmt(item.amount)}}</view>
+          <view class="row2" wx:for="{{rwk.by_fault}}" wx:key="k">· {{item.label}}：{{item.count}} 笔 ¥{{M.fmt(item.amount)}}</view>
         </view>
         <view class="item" wx:for="{{rwk.rows}}" wx:key="id">
-          <view class="row1"><text class="nm">{{item.kind_label}} · {{item.party||'—'}}{{item.item?' · '+item.item:''}}</text><text class="amt {{item.cost>0?'red':''}}">¥{{item.cost}}</text></view>
+          <view class="row1"><text class="nm">{{item.kind_label}} · {{item.party||'—'}}{{item.item?' · '+item.item:''}}</text><text class="amt {{item.cost>0?'red':''}}">¥{{M.fmt(item.cost)}}</text></view>
           <view class="row2">{{item.date}}{{item.qty>0?' · '+item.qty+' 件':''}}{{item.reason?' · '+item.reason:''}}{{item.fault_label?' · '+item.fault_label:''}}</view>
           <view class="btns"><button size="mini" class="ghost" bindtap="delRework" data-id="{{item.id}}">删</button></view>
         </view>
@@ -2835,7 +2836,7 @@
         </view>
         <view class="item" wx:for="{{ch.rows}}" wx:key="party">
           <view class="row1"><text class="nm">{{item.party}}</text><text class="amt {{item.level=='high'?'red':''}}">{{item.days_since}} 天没来</text></view>
-          <view class="row2">做过 {{item.cnt}} 单共 ¥{{item.income}} · 平常 {{item.avg_gap}} 天来一次 · 上次 {{item.last_day}}{{item.last_item?' · '+item.last_item:''}}</view>
+          <view class="row2">做过 {{item.cnt}} 单共 ¥{{M.fmt(item.income)}} · 平常 {{item.avg_gap}} 天来一次 · 上次 {{item.last_day}}{{item.last_item?' · '+item.last_item:''}}</view>
           <view class="btns"><button size="mini" bindtap="copyChurnOne" data-i="{{index}}">复制话术</button></view>
         </view>
         <view class="frow" wx:if="{{ch.rows.length}}">
@@ -2850,8 +2851,8 @@
       <block wx:if="{{spb}}">
         <view class="box"><view class="row2">{{spb.text}}</view></view>
         <view class="item" wx:for="{{spb.rows}}" wx:key="party">
-          <view class="row1"><text class="nm">{{item.party}}</text><text class="amt">共 ¥{{item.total}}</text></view>
-          <view class="row2">{{item.cnt}} 笔 · 平均 ¥{{item.avg}} · 最高 ¥{{item.max}} · 最低 ¥{{item.min}} · 最近 {{item.last_day}}</view>
+          <view class="row1"><text class="nm">{{item.party}}</text><text class="amt">共 ¥{{M.fmt(item.total)}}</text></view>
+          <view class="row2">{{item.cnt}} 笔 · 平均 ¥{{M.fmt(item.avg)}} · 最高 ¥{{M.fmt(item.max)}} · 最低 ¥{{M.fmt(item.min)}} · 最近 {{item.last_day}}</view>
         </view>
         <view class="frow">
           <button class="btn" size="mini" bindtap="copySupplyBook">📋 复制</button>
@@ -2868,14 +2869,14 @@
       </view>
       <block wx:if="{{pw}}">
         <view class="box">
-          <view class="row1"><text class="nm">{{pw.month}} 应发合计</text><text class="amt">¥{{pw.total}}</text></view>
+          <view class="row1"><text class="nm">{{pw.month}} 应发合计</text><text class="amt">¥{{M.fmt(pw.total)}}</text></view>
           <view class="row2">{{pw.text}}</view>
           <view class="row2" wx:if="{{pw.locked}}">🔒 这个月已结账锁定，记工和发工资要先解锁</view>
         </view>
         <view class="item" wx:for="{{pw.rows}}" wx:key="worker">
-          <view class="row1"><text class="nm">{{item.worker}}</text><text class="amt {{item.left>0?'red':''}}">实发 ¥{{item.net}}</text></view>
-          <view class="row2">应发 ¥{{item.due}}{{item.deduct>0?' − 扣款 ¥'+item.deduct:''}} · {{item.cnt}} 笔 · {{item.qty}} 件 · 已发 ¥{{item.paid}}{{item.left>0?' · 还差 ¥'+item.left:' · 发完了 ✓'}}</view>
-          <view class="row2" wx:if="{{item.advance>0}}">另外还欠借支 ¥{{item.advance}}（可以从这次工资里扣）</view>
+          <view class="row1"><text class="nm">{{item.worker}}</text><text class="amt {{item.left>0?'red':''}}">实发 ¥{{M.fmt(item.net)}}</text></view>
+          <view class="row2">应发 ¥{{M.fmt(item.due)}}{{item.deduct>0?' − 扣款 ¥'+item.deduct:''}} · {{item.cnt}} 笔 · {{item.qty}} 件 · 已发 ¥{{M.fmt(item.paid)}}{{item.left>0?' · 还差 ¥'+item.left:' · 发完了 ✓'}}</view>
+          <view class="row2" wx:if="{{item.advance>0}}">另外还欠借支 ¥{{M.fmt(item.advance)}}（可以从这次工资里扣）</view>
           <view class="btns"><button size="mini" wx:if="{{item.left>0}}" bindtap="payWorker" data-w="{{item.worker}}">发工资</button></view>
         </view>
         <view class="frow">
@@ -2904,7 +2905,7 @@
             <button class="btn ghost" size="mini" bindtap="toggleWageDeduct">收起</button>
           </view>
           <view class="item" wx:for="{{wd_rows}}" wx:key="id">
-            <view class="row1"><text class="nm ellip">{{item.worker}} · {{item.kind}}</text><text class="amt">−¥{{item.amount}}</text></view>
+            <view class="row1"><text class="nm ellip">{{item.worker}} · {{item.kind}}</text><text class="amt">−¥{{M.fmt(item.amount)}}</text></view>
             <view class="row2">{{item.remark}}</view>
             <view class="btns"><button size="mini" class="ghost" bindtap="delWageDeduct" data-id="{{item.id}}">删</button></view>
           </view>
@@ -2939,7 +2940,7 @@
         </view>
         <view class="empty" wx:if="{{errs.wage}}">⚠️ 没拉出来（不是没有）· 点这里重试<text class="cfl" bindtap="loadWageRecs">　重试</text></view>
         <view class="item" wx:for="{{pw_recs}}" wx:key="id">
-          <view class="row1"><text class="nm ellip">{{item.worker}}{{item.item?' · '+item.item:''}}{{item.process?' · '+item.process:''}}</text><text class="amt">¥{{item.amount}}</text></view>
+          <view class="row1"><text class="nm ellip">{{item.worker}}{{item.item?' · '+item.item:''}}{{item.process?' · '+item.process:''}}</text><text class="amt">¥{{M.fmt(item.amount)}}</text></view>
           <view class="row2">{{item.date}} · {{item.qty}} × {{item.rate}} 元</view>
           <view class="btns"><button size="mini" class="ghost" bindtap="delWageRec" data-id="{{item.id}}">删</button></view>
         </view>
@@ -2977,7 +2978,7 @@
         </view>
         <view class="box" wx:for="{{cr.rows}}" wx:key="party">
           <view class="row1"><text class="nm">{{item.party}}</text><text class="amt {{item.grade==='D'?'red':''}}">{{item.grade}} · {{item.score}} 分</text></view>
-          <view class="row2">{{item.label}} · 还欠 ¥{{item.unpaid}}{{item.oldest_days?' · 最老 '+item.oldest_days+' 天':''}}</view>
+          <view class="row2">{{item.label}} · 还欠 ¥{{M.fmt(item.unpaid)}}{{item.oldest_days?' · 最老 '+item.oldest_days+' 天':''}}</view>
           <view class="row2">{{item.why}}</view>
           <view class="tip">怎么办：{{item.advice}}</view>
         </view>
@@ -2993,9 +2994,9 @@
           <view class="row1"><text class="nm">{{yc.year}} 年</text><text class="amt">接单 {{yc.total_income}}</text></view>
           <view class="row2">毛利 {{yc.total_profit}} · {{yc.count}} 家客户 · 还欠 {{yc.total_unpaid}} · 前3家占 {{yc.top3_share}}%</view>
           <view class="item" wx:for="{{yc.rows}}" wx:key="party">
-            <view class="row1"><text class="nm">{{item.rank}}. {{item.party}}</text><text class="amt {{item.unpaid>0?'red':''}}">¥{{item.income}}</text></view>
+            <view class="row1"><text class="nm">{{item.rank}}. {{item.party}}</text><text class="amt {{item.unpaid>0?'red':''}}">¥{{M.fmt(item.income)}}</text></view>
             <view class="bar-bg"><view class="bar" style="width:{{item.bar}}%"></view></view>
-            <view class="row2">占 {{item.share}}% · 毛利 {{item.margin_pct}}% · {{item.cnt}} 单 · 最忙 {{item.best_month}}<text wx:if="{{item.unpaid>0}}"> · 欠 ¥{{item.unpaid}}</text></view>
+            <view class="row2">占 {{item.share}}% · 毛利 {{item.margin_pct}}% · {{item.cnt}} 单 · 最忙 {{item.best_month}}<text wx:if="{{item.unpaid>0}}"> · 欠 ¥{{M.fmt(item.unpaid)}}</text></view>
           </view>
         </view>
         <view class="box" wx:if="{{yc.advice.length}}">
@@ -3028,7 +3029,7 @@
         <view class="prev-row" wx:for="{{rb.rows}}" wx:key="party">
           <text class="prev-t">{{item.party}}</text>
           <text class="prev-n {{item.st==='disputed'||item.st==='diff'?'red':(item.st==='done'?'ok':'')}}">{{item.st_text}}{{item.sent ? ' · ' + item.sent + ' 发的' : ''}}</text>
-          <text class="prev-n">还欠 ¥{{item.left}}{{item.cnt ? ' · 本月 ' + item.cnt + ' 单' : ''}}</text>
+          <text class="prev-n">还欠 ¥{{M.fmt(item.left)}}{{item.cnt ? ' · 本月 ' + item.cnt + ' 单' : ''}}</text>
         </view>
         <view class="cp-day">近 {{rb.months.length}} 个月对账完成度</view>
         <view class="prev-row" wx:for="{{rb.curve}}" wx:key="month">
@@ -3062,9 +3063,9 @@
         <view class="aline {{dr.useless_n || dr.broken_n ? 'warn' : 'ok'}}">{{dr.text}}</view>
         <view class="item" wx:for="{{dr.rows}}" wx:key="party">
           <view class="row1"><text class="nm">{{item.party}}{{item.grade ? ' · ' + item.grade : ''}}</text><text class="amt {{item.state=='paid' ? 'ok' : (item.state=='useless'||item.state=='broken' ? 'red' : '')}}">{{item.state_text}}</text></view>
-          <view class="row2">催 {{item.times}} 次（{{item.first}} 起）· 本月回款 ¥{{item.paid_month}} · 催后 ¥{{item.paid_after}} · 还欠 ¥{{item.left}}</view>
+          <view class="row2">催 {{item.times}} 次（{{item.first}} 起）· 本月回款 ¥{{M.fmt(item.paid_month)}} · 催后 ¥{{M.fmt(item.paid_after)}} · 还欠 ¥{{M.fmt(item.left)}}</view>
         </view>
-        <view class="aline ok" wx:if="{{dr.self_n}}">没催自己付的：{{dr.self_n}} 家 ¥{{dr.self_amt}}</view>
+        <view class="aline ok" wx:if="{{dr.self_n}}">没催自己付的：{{dr.self_n}} 家 ¥{{M.fmt(dr.self_amt)}}</view>
         <view class="aline {{item.tone}}" wx:for="{{dr.advice}}" wx:key="text">· {{item.text}}</view>
         <view class="frow">
           <button class="btn" size="mini" bindtap="copyDunningReport">📋 复制月报</button>
@@ -3128,7 +3129,7 @@
           <view class="row1"><text class="nm">{{cb2.month}} 净利 → 现金</text><text class="amt {{cb2.actual<0?'red':''}}">现金变化 {{cb2.actual}}</text></view>
           <view class="row2">净利 {{cb2.profit}} · 解释合计 {{cb2.explained}} · 还差 {{cb2.residual}}</view>
           <view class="item" wx:for="{{cb2.rows}}" wx:key="k">
-            <view class="row1"><text class="nm">{{item.label}}</text><text class="amt {{item.amount<0?'red':''}}">¥{{item.amount}}</text></view>
+            <view class="row1"><text class="nm">{{item.label}}</text><text class="amt {{item.amount<0?'red':''}}">¥{{M.fmt(item.amount)}}</text></view>
             <view class="row2" wx:if="{{item.note}}">{{item.note}}</view>
           </view>
         </view>
@@ -3158,7 +3159,7 @@
       <view wx:if="{{pa}}">
         <view class="aline {{pa.count ? 'warn':'ok'}}">{{pa.advice}}</view>
         <view class="item" wx:for="{{pa.rows}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">
-          <view class="row1"><text class="nm">{{item.party}} · {{item.item}}</text><text class="amt {{item.dir=='low'?'red':'ok'}}">¥{{item.price}}（老价 ¥{{item.avg_price}}）</text></view>
+          <view class="row1"><text class="nm">{{item.party}} · {{item.item}}</text><text class="amt {{item.dir=='low'?'red':'ok'}}">¥{{M.fmt(item.price)}}（老价 ¥{{M.fmt(item.avg_price)}}）</text></view>
           <view class="row2">{{item.date}} · {{item.dir=='low' ? '便宜了 ' : '贵了 '}}{{item.pct}}% · 历史 {{item.hist_cnt}} 单 · 点开看单子</view>
         </view>
         <view class="frow"><button class="btn ghost" size="mini" bindtap="closePriceAnomaly">收起</button></view>
@@ -3183,7 +3184,7 @@
         <view class="duesoon" wx:if="{{aging.over60>0}}">超过 60 天的款有 {{aging.over60}} 元，建议单独去催一次</view>
         <view class="list" wx:if="{{aging.worst.length}}">
           <view class="item" wx:for="{{aging.worst}}" wx:key="id">
-            <view class="row1"><text class="nm">{{item.party}}</text><text class="amt">¥{{item.amount}}</text></view>
+            <view class="row1"><text class="nm">{{item.party}}</text><text class="amt">¥{{M.fmt(item.amount)}}</text></view>
             <view class="row2">已经 {{item.days}} 天了</view>
           </view>
         </view>
@@ -3263,15 +3264,15 @@
     </view>
     <view class="list" wx:if="{{ic}}">
       <view class="item">
-        <view class="row1"><text class="nm">本月接单</text><text class="amt">¥{{ic.order_sum}}</text></view>
-        <view class="row2">收到 ¥{{ic.paid_sum}} · 开票 {{ic.inv_count}} 张 ¥{{ic.inv_sum}}{{ic.tax_sum>0 ? '（税额 ' + ic.tax_sum + '）' : ''}}</view>
+        <view class="row1"><text class="nm">本月接单</text><text class="amt">¥{{M.fmt(ic.order_sum)}}</text></view>
+        <view class="row2">收到 ¥{{M.fmt(ic.paid_sum)}} · 开票 {{ic.inv_count}} 张 ¥{{M.fmt(ic.inv_sum)}}{{ic.tax_sum>0 ? '（税额 ' + ic.tax_sum + '）' : ''}}</view>
         <view class="row2">差额：{{ic.gap==0 ? '收的钱和开的票对得上 ✓' : (ic.gap>0 ? '收了没开票 ¥' + ic.gap : '多开了票 ¥' + (0-ic.gap))}}</view>
-        <view class="row2" wx:if="{{ic.no_invoice.count}}">❗ 收了钱没开票 {{ic.no_invoice.count}} 笔 ¥{{ic.no_invoice.amount}}</view>
-        <view class="row2" wx:for="{{ic.no_invoice.list}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">· {{item.party}} {{item.item}} 已收 ¥{{item.paid}} / 共 ¥{{item.price}}</view>
-        <view class="row2" wx:if="{{ic.part_invoice.count}}">✂ 开了部分票 {{ic.part_invoice.count}} 笔，还差 ¥{{ic.part_invoice.amount}}</view>
-        <view class="row2" wx:for="{{ic.part_invoice.list}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">· {{item.party}} 已开 ¥{{item.inv_amount}} / 共 ¥{{item.price}}</view>
-        <view class="row2" wx:if="{{ic.inv_no_money.count}}">💰 开了票钱没到 {{ic.inv_no_money.count}} 笔 ¥{{ic.inv_no_money.amount}}</view>
-        <view class="row2" wx:for="{{ic.inv_no_money.list}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">· {{item.party}} 票 ¥{{item.inv_amount}} / 已收 ¥{{item.paid}}</view>
+        <view class="row2" wx:if="{{ic.no_invoice.count}}">❗ 收了钱没开票 {{ic.no_invoice.count}} 笔 ¥{{M.fmt(ic.no_invoice.amount)}}</view>
+        <view class="row2" wx:for="{{ic.no_invoice.list}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">· {{item.party}} {{item.item}} 已收 ¥{{M.fmt(item.paid)}} / 共 ¥{{M.fmt(item.price)}}</view>
+        <view class="row2" wx:if="{{ic.part_invoice.count}}">✂ 开了部分票 {{ic.part_invoice.count}} 笔，还差 ¥{{M.fmt(ic.part_invoice.amount)}}</view>
+        <view class="row2" wx:for="{{ic.part_invoice.list}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">· {{item.party}} 已开 ¥{{M.fmt(item.inv_amount)}} / 共 ¥{{M.fmt(item.price)}}</view>
+        <view class="row2" wx:if="{{ic.inv_no_money.count}}">💰 开了票钱没到 {{ic.inv_no_money.count}} 笔 ¥{{M.fmt(ic.inv_no_money.amount)}}</view>
+        <view class="row2" wx:for="{{ic.inv_no_money.list}}" wx:key="id" bindtap="openOrderFromPrice" data-id="{{item.id}}">· {{item.party}} 票 ¥{{M.fmt(item.inv_amount)}} / 已收 ¥{{M.fmt(item.paid)}}</view>
         <view class="row2">{{ic.advice}}</view>
         <view class="btns">
           <button size="mini" bindtap="copyInvoiceCheck">📋 复制给会计</button>
@@ -3282,7 +3283,7 @@
     <view class="empty" wx:if="{{errs.inv}}">⚠️ 没拉出来（不是没有）· 点这里重试<text class="cfl" bindtap="loadInvoices">　重试</text></view>
     <view class="list" wx:if="{{inv_rows.length}}">
       <view class="item" wx:for="{{inv_rows}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.type=='out' ? '开出' : '收到'}} · {{item.party}}</text><text class="amt">¥{{item.amount}}</text></view>
+        <view class="row1"><text class="nm">{{item.type=='out' ? '开出' : '收到'}} · {{item.party}}</text><text class="amt">¥{{M.fmt(item.amount)}}</text></view>
         <view class="row2">{{item.no ? item.no + ' · ' : ''}}税额 {{item.tax}} · {{item.date}}{{item.remark ? ' · ' + item.remark : ''}}</view>
         <view class="btns"><button size="mini" bindtap="delInvoice" data-id="{{item.id}}">删</button></view>
       </view>
@@ -3329,7 +3330,7 @@
     <view class="empty" wx:if="{{errs.asset}}">⚠️ 没拉出来（不是没有）· 点这里重试<text class="cfl" bindtap="loadAssets">　重试</text></view>
     <view class="list" wx:if="{{asset_rows.length}}">
       <view class="item" wx:for="{{asset_rows}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">净值 ¥{{item.net}}</text></view>
+        <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">净值 ¥{{M.fmt(item.net)}}</text></view>
         <view class="row2">原值 {{item.cost}} · 月摊销 {{item.monthly}} · 已摊 {{item.used_months}} 个月{{item.done ? ' · 已摊完' : ' · 还剩 ' + item.remain_months + ' 个月'}}</view>
         <view class="row2" wx:if="{{item.disposed}}">已处置（{{item.disposed_at}}）卖了 {{item.dispose_amount}} 元，{{item.gain>=0 ? '赚' : '亏'}} {{item.gain>=0 ? item.gain : -item.gain}} 元</view>
         <view class="btns">
@@ -3346,7 +3347,7 @@
       <view class="tip" wx:if="{{bank_layout}}">✓ 认出这是「{{bank_layout}}」{{bank_skip ? '，跳过 ' + bank_skip + ' 笔不计收支/退款的' : ''}}</view>
       <button class="btn" size="mini" bindtap="importBank">导入流水</button>
       <button class="btn ghost" size="mini" bindtap="importBankFile">📄 或者直接选 Excel 账单文件</button>
-      <view class="duesoon" wx:if="{{bank_unmatched.count>0}}">{{bank_unmatched.count}} 笔还没认领，合计 ¥{{bank_unmatched.amount}}</view>
+      <view class="duesoon" wx:if="{{bank_unmatched.count>0}}">{{bank_unmatched.count}} 笔还没认领，合计 ¥{{M.fmt(bank_unmatched.amount)}}</view>
       <view class="frow" wx:if="{{bank_unmatched.count>0}}">
         <button class="btn" size="mini" bindtap="autoMatchBank">🤖 自动认领</button>
         <button class="btn ghost" size="mini" bindtap="closeBankAuto">收起</button>
@@ -3355,12 +3356,12 @@
       <view class="bankauto" wx:if="{{ba}}">
         <view class="row1"><text class="nm">{{ba.text}}</text></view>
         <view class="aline" wx:for="{{ba.rows}}" wx:key="id">
-          <text>{{item.date.slice(5)}} {{item.direction=='in'?'收':'付'}} ¥{{item.amount}}　{{item.memo}}</text>
+          <text>{{item.date.slice(5)}} {{item.direction=='in'?'收':'付'}} ¥{{M.fmt(item.amount)}}　{{item.memo}}</text>
           <text class="aline-note">→ {{item.conf=='high'?'能自动认领':(item.conf=='mid'?'可能是':'没找到')}}{{item.target ? '：' + item.target.party + (item.target.item ? ' ' + item.target.item : '') + '（还欠 ¥' + item.target.left + '）' : ''}}</text>
           <text class="aline-note" wx:if="{{item.why}}">{{item.why}}</text>
           <view class="btns" wx:if="{{!item.done && item.target}}">
             <button size="mini" bindtap="confirmBankAuto" data-i="{{index}}">就用这个</button>
-            <button size="mini" wx:for="{{item.alts}}" wx:for-item="alt" wx:for-index="ai" wx:key="id" bindtap="pickBankAlt" data-i="{{index}}" data-a="{{ai}}">{{alt.party}} ¥{{alt.left}}</button>
+            <button size="mini" wx:for="{{item.alts}}" wx:for-item="alt" wx:for-index="ai" wx:key="id" bindtap="pickBankAlt" data-i="{{index}}" data-a="{{ai}}">{{alt.party}} ¥{{M.fmt(alt.left)}}</button>
           </view>
           <text class="aline-note" wx:if="{{item.done}}">✓ 已自动认领</text>
         </view>
@@ -3371,7 +3372,7 @@
     </view>
     <view class="list" wx:if="{{bank_rows.length}}">
       <view class="item" wx:for="{{bank_rows}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.direction=='in' ? '收' : '付'}} · {{item.memo}}</text><text class="amt {{item.direction=='in' ? 'ok' : 'out'}}">¥{{item.amount}}</text></view>
+        <view class="row1"><text class="nm">{{item.direction=='in' ? '收' : '付'}} · {{item.memo}}</text><text class="amt {{item.direction=='in' ? 'ok' : 'out'}}">¥{{M.fmt(item.amount)}}</text></view>
         <view class="row2">{{item.date}}</view>
         <view class="btns">
           <button size="mini" wx:if="{{item.direction=='in'}}" bindtap="matchBankOrder" data-id="{{item.id}}">抵应收</button>
@@ -3388,7 +3389,7 @@
     <view class="empty" wx:if="{{errs.wf}}">⚠️ 没拉出来（不是没有）· 点这里重试<text class="cfl" bindtap="loadWriteoffs">　重试</text></view>
     <view class="list" wx:if="{{wf_rows.length}}">
       <view class="item" wx:for="{{wf_rows}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.ref_type=='order' ? '应收核销' : '应付核销'}} · {{item.party}}</text><text class="amt red">¥{{item.amount}}</text></view>
+        <view class="row1"><text class="nm">{{item.ref_type=='order' ? '应收核销' : '应付核销'}} · {{item.party}}</text><text class="amt red">¥{{M.fmt(item.amount)}}</text></view>
         <view class="row2">{{item.reason}} · {{item.created_at}}</view>
         <view class="btns"><button size="mini" bindtap="undoWriteoff" data-id="{{item.id}}">撤销</button></view>
       </view>
@@ -3483,7 +3484,7 @@
       <view class="item" wx:for="{{st.rows}}" wx:key="id">
         <view class="row1">
           <text class="nm">{{item.party}}{{item.item ? ' · ' + item.item : ''}}</text>
-          <text class="amt ok">¥{{item.amount}}</text>
+          <text class="amt ok">¥{{M.fmt(item.amount)}}</text>
         </view>
         <view class="row2">{{item.settle_date}} 结清 · {{item.days_text}}{{item.accs ? ' · ' + item.accs : ''}}{{item.wo > 0 ? ' · 含核销 ¥' + item.wo : ''}}{{item.operator ? ' · ' + item.operator : ''}}</view>
       </view>
@@ -3496,7 +3497,7 @@
   <block wx:if="{{tab=='contact'}}">
     <view class="form">
       <view class="termgap" wx:if="{{tg && tg.count}}">
-        <view class="row1"><text class="nm">⚠ 还有 {{tg.count}} 家没设账期</text><text class="amt red">共 ¥{{tg.open_sum}}</text></view>
+        <view class="row1"><text class="nm">⚠ 还有 {{tg.count}} 家没设账期</text><text class="amt red">共 ¥{{M.fmt(tg.open_sum)}}</text></view>
         <view class="row2">{{tg.text}}</view>
         <view class="frow">
           <button class="btn warn" size="mini" bindtap="applyTermGap">一键补账期（默认 {{tg.default_term}} 天）</button>
@@ -3509,7 +3510,7 @@
         <block wx:for="{{tadv.rows}}" wx:key="party">
           <view class="item" wx:if="{{item.action!=='ok'}}">
             <view class="row1"><text class="nm">{{item.party}} <text class="tag">{{item.grade}}</text></text><text class="amt {{item.action==='tighten'?'red':'warn'}}">{{item.action_text}}</text></view>
-            <view class="row2">还欠 ¥{{item.unpaid}} · 最老 {{item.oldest_days}} 天 · {{item.why}}</view>
+            <view class="row2">还欠 ¥{{M.fmt(item.unpaid)}} · 最老 {{item.oldest_days}} 天 · {{item.why}}</view>
           </view>
         </block>
         <view class="frow">
@@ -3539,7 +3540,7 @@
       <view wx:if="{{rc}}">
         <view class="item" wx:for="{{rc.rows}}" wx:key="party">
           <view class="row1"><text class="nm">{{item.party}}</text><text class="amt {{item.state==='sent'?'ok':(item.state==='today'?'red':'warn')}}">{{item.state_text}}</text></view>
-          <view class="row2">约定每月 {{item.day}} 号 · 现在欠 ¥{{item.left}}{{item.sent_at ? ' · 本月已发 ' + item.sent_at.slice(5) : ''}}</view>
+          <view class="row2">约定每月 {{item.day}} 号 · 现在欠 ¥{{M.fmt(item.left)}}{{item.sent_at ? ' · 本月已发 ' + item.sent_at.slice(5) : ''}}</view>
           <view class="btns">
             <button size="mini" bindtap="copyRcText" data-t="{{item.send_text}}">复制话术</button>
             <button size="mini" class="ghost" bindtap="openRcUrl" data-u="{{item.url}}">打印页</button>
@@ -3707,14 +3708,14 @@
       <view class="cc-verdict {{cc.tone}}">{{cc.verdict}}</view>
       <view class="cc-grid">
         <view class="cc-k">做了 <text class="cc-v">{{cc.cnt}}</text> 单</view>
-        <view class="cc-k">合计 <text class="cc-v">¥{{cc.income}}</text></view>
-        <view class="cc-k">料钱 <text class="cc-v">¥{{cc.cost}}</text></view>
-        <view class="cc-k">毛利 <text class="cc-v">¥{{cc.profit}}（{{cc.margin_pct}}%）</text></view>
-        <view class="cc-k">单均 <text class="cc-v">¥{{cc.avg_per_order}}</text></view>
+        <view class="cc-k">合计 <text class="cc-v">¥{{M.fmt(cc.income)}}</text></view>
+        <view class="cc-k">料钱 <text class="cc-v">¥{{M.fmt(cc.cost)}}</text></view>
+        <view class="cc-k">毛利 <text class="cc-v">¥{{M.fmt(cc.profit)}}（{{cc.margin_pct}}%）</text></view>
+        <view class="cc-k">单均 <text class="cc-v">¥{{M.fmt(cc.avg_per_order)}}</text></view>
         <view class="cc-k">付款速度 <text class="cc-v">{{cc.pay.avg_days===null?'还没结清过':cc.pay.avg_days+' 天'}}</text></view>
       </view>
       <view class="row2" wx:if="{{cc.pay.avg_days!==null}}">最快 {{cc.pay.fastest}} 天、最慢 {{cc.pay.slowest}} 天，按 {{cc.pay.settled_cnt}} 单已结清的算</view>
-      <view class="row2">现在欠 ¥{{cc.unpaid}}{{cc.oldest_days?'，最老一笔 '+cc.oldest_days+' 天':''}}{{cc.overdue_cnt?'，'+cc.overdue_cnt+' 笔已过期':''}}</view>
+      <view class="row2">现在欠 ¥{{M.fmt(cc.unpaid)}}{{cc.oldest_days?'，最老一笔 '+cc.oldest_days+' 天':''}}{{cc.overdue_cnt?'，'+cc.overdue_cnt+' 笔已过期':''}}</view>
       <view class="row2" wx:if="{{cc.dun_times||cc.statements}}">催过 {{cc.dun_times}} 次、发过 {{cc.statements}} 份对账单{{cc.disputes?'，'+cc.disputes+' 份有争议':''}}</view>
       <view class="cc-adv" wx:for="{{cc.advice}}" wx:key="*this">· {{item}}</view>
       <view class="frow">
@@ -3724,9 +3725,9 @@
       </view>
     </view>
     <view class="form">
-      <view class="tip">资金账户（手头现金合计 ¥{{cash_balance}}）</view>
+      <view class="tip">资金账户（手头现金合计 ¥{{M.fmt(cash_balance)}}）</view>
       <view class="item" wx:for="{{accounts}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.name}}{{item.id==acc_id?'（默认）':''}}</text><text class="amt {{item.balance<0?'red':''}}">¥{{item.balance}}</text></view>
+        <view class="row1"><text class="nm">{{item.name}}{{item.id==acc_id?'（默认）':''}}</text><text class="amt {{item.balance<0?'red':''}}">¥{{M.fmt(item.balance)}}</text></view>
         <view class="row2">期初{{item.opening}} · 进{{item.in}} · 出{{item.out}}{{item.inv_text ? ' · 平时' + item.inv_text : ' · 收付时再问有票没票'}}</view>
         <view class="btns">
           <button size="mini" wx:if="{{item.id!=acc_id}}" bindtap="setDefaultAcc" data-i="{{index}}">设为默认</button>
@@ -3751,14 +3752,14 @@
         <text class="ag-tab {{ar2.mode=='month'?'on':''}}" bindtap="accReconMonth">这个月</text>
       </view>
       <view class="item" wx:for="{{ar2.rows}}" wx:key="id">
-        <view class="row1"><text class="nm">{{item.name}}</text><text class="amt {{item.balance<0?'red':''}}">余额 ¥{{item.balance}}</text></view>
-        <view class="row2">收 ¥{{item.income}}（{{item.in_n}} 笔） · 付 ¥{{item.outcome}}（{{item.out_n}} 笔） · 净 {{item.net}}</view>
+        <view class="row1"><text class="nm">{{item.name}}</text><text class="amt {{item.balance<0?'red':''}}">余额 ¥{{M.fmt(item.balance)}}</text></view>
+        <view class="row2">收 ¥{{M.fmt(item.income)}}（{{item.in_n}} 笔） · 付 ¥{{M.fmt(item.outcome)}}（{{item.out_n}} 笔） · 净 {{item.net}}</view>
       </view>
       <view class="item" wx:if="{{ar2.no_acc.n>0}}">
         <view class="row1"><text class="nm">没记是哪个账户</text><text class="amt warnc">{{ar2.no_acc.n}} 笔</text></view>
-        <view class="row2">收 ¥{{ar2.no_acc.in}} · 付 ¥{{ar2.no_acc.out}}（先算进第一个账户了）</view>
+        <view class="row2">收 ¥{{M.fmt(ar2.no_acc.in)}} · 付 ¥{{M.fmt(ar2.no_acc.out)}}（先算进第一个账户了）</view>
       </view>
-      <view class="row1"><text class="nm">合计</text><text class="amt">收 ¥{{ar2.total_in}} · 付 ¥{{ar2.total_out}}</text></view>
+      <view class="row1"><text class="nm">合计</text><text class="amt">收 ¥{{M.fmt(ar2.total_in)}} · 付 ¥{{M.fmt(ar2.total_out)}}</text></view>
       <view class="ag-tip" wx:for="{{ar2.issues}}" wx:key="_k">{{item.tone=='bad'?'⚠ ':'· '}}{{item.text}}</view>
       <view class="tip" wx:if="{{ar2.issues.length==0}}">各账户都对得上 ✓</view>
       <view class="hobtns">
@@ -3777,7 +3778,7 @@
     </view>
     <view class="list" wx:if="{{tr_rows.length}}">
       <view class="item" wx:for="{{tr_rows}}" wx:key="id">
-        <view class="row1"><text class="nm ellip">{{item.from_name}} → {{item.to_name}}</text><text class="amt">¥{{item.amount}}</text></view>
+        <view class="row1"><text class="nm ellip">{{item.from_name}} → {{item.to_name}}</text><text class="amt">¥{{M.fmt(item.amount)}}</text></view>
         <view class="row2">{{item.created_at}}{{item.remark ? ' · ' + item.remark : ''}}</view>
         <view class="btns"><button size="mini" bindtap="delTransfer" data-id="{{item.id}}">删</button></view>
       </view>
@@ -3801,7 +3802,7 @@
       <view class="tip">账套（两厂/两车间分开核算，数据互不影响）</view>
       <view class="list">
         <view class="item" wx:for="{{books}}" wx:key="id">
-          <view class="row1"><text class="nm">{{item.name}}{{item.id==book?'（当前）':''}}</text><text class="amt">欠 ¥{{item.ar}}</text></view>
+          <view class="row1"><text class="nm">{{item.name}}{{item.id==book?'（当前）':''}}</text><text class="amt">欠 ¥{{M.fmt(item.ar)}}</text></view>
           <view class="row2">应收单 {{item.orders}} 张</view>
           <view class="btns">
             <button size="mini" wx:if="{{item.id!=book}}" bindtap="switchBook" data-id="{{item.id}}">切换到这套</button>
@@ -3876,8 +3877,8 @@
       <view class="list">
         <block wx:if="{{contacts_ar.length}}">
         <view class="item" wx:for="{{contacts_ar}}" wx:key="name">
-          <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">欠 ¥{{item.unpaid}}</text></view>
-          <view class="row2">累计 ¥{{item.total}} · 已收 ¥{{item.paid}} · {{item.cnt}}笔</view>
+          <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">欠 ¥{{M.fmt(item.unpaid)}}</text></view>
+          <view class="row2">累计 ¥{{M.fmt(item.total)}} · 已收 ¥{{M.fmt(item.paid)}} · {{item.cnt}}笔</view>
           <view class="btns">
             <button size="mini" bindtap="contactDetail" data-type="ar" data-name="{{item.name}}">往来明细</button>
             <button size="mini" bindtap="printStatement" data-type="ar" data-name="{{item.name}}">打印版</button>
@@ -3896,8 +3897,8 @@
       <view class="list">
         <block wx:if="{{contacts_ap.length}}">
         <view class="item" wx:for="{{contacts_ap}}" wx:key="name">
-          <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">欠 ¥{{item.unpaid}}</text></view>
-          <view class="row2">累计 ¥{{item.total}} · 已付 ¥{{item.paid}} · {{item.cnt}}笔</view>
+          <view class="row1"><text class="nm">{{item.name}}</text><text class="amt">欠 ¥{{M.fmt(item.unpaid)}}</text></view>
+          <view class="row2">累计 ¥{{M.fmt(item.total)}} · 已付 ¥{{M.fmt(item.paid)}} · {{item.cnt}}笔</view>
           <view class="btns">
             <button size="mini" bindtap="contactDetail" data-type="ap" data-name="{{item.name}}">往来明细</button>
             <button size="mini" bindtap="printStatement" data-type="ap" data-name="{{item.name}}">打印版</button>
@@ -3954,7 +3955,7 @@
   <view class="mask" wx:if="{{pay_open}}" bindtap="closePay">
     <view class="paycard" catchtap="noop">
       <view class="paytt">{{pay_title}}</view>
-      <view class="tip" wx:if="{{pay_remain > 0}}">这张单还剩 ¥{{pay_remain}}</view>
+      <view class="tip" wx:if="{{pay_remain > 0}}">这张单还剩 ¥{{M.fmt(pay_remain)}}</view>
       <input id="payAmtInput" class="inp full" type="digit" value="{{pay_amt}}" data-f="pay_amt" bindinput="onPayField"
         placeholder="{{pay_taxonly ? '不用填（税金看下面）' : '这次收/付多少（整笔点「收清 ' + pay_remain + '」）'}}" disabled="{{pay_taxonly}}" />
       <view class="tip">哪天收/付的？（补录以前的就用这一天，默认今天）</view>

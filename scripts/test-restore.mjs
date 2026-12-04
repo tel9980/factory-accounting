@@ -142,7 +142,7 @@ async function main() {
   await post('/fixed', { amount: 6000, category: '房租', day: 5, remark: TAG + '房租' })
 
   // ── 2. 备份 ─────────────────────────────────────────────────
-  const bak = await post('/cloud-backup', { note: TAG })
+  const bak = await post('/cloud-backup', {})
   eq('备份成功', bak.s, 200)
   const bid = num0((bak.d && (bak.d.id || (bak.d.backup && bak.d.backup.id))) || 0)
   yes('拿到备份 id', bid > 0, bak.d)

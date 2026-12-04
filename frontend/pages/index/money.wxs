@@ -1,0 +1,40 @@
+// 金额统一格式：千分位 + 两位小数；没有值显示空串，0 显示 0.00。
+// 网页端 money()/moneyT() 已经是这个口径，小程序以前直接插原值（1234567.89），
+// 和网页端对不上，也容易看错位数。wxs 只支持 ES5，别用箭头函数/模板字符串/let。
+function pad2(n) { return n < 10 ? '0' + n : '' + n }
+
+function fmt(v) {
+  if (v === null || v === undefined || v === '') return ''
+  var s = String(v).replace(/[\s,¥]/g, '')
+  var n = parseFloat(s)
+  if (!isFinite(n)) return '—'
+  var a = Math.abs(Math.round(n * 100) / 100)
+  var neg = n < 0 && a > 0
+  var i = Math.floor(a)
+  var c = Math.round((a - i) * 100)
+  var is = String(i)
+  var out = ''
+  while (is.length > 3) {
+    out = ',' + is.slice(-3) + out
+    is = is.slice(0, -3)
+  }
+  return (neg ? '-' : '') + is + out + '.' + pad2(c)
+}
+
+// 整数不带小数点（笔数、件数这类）
+function num(v) {
+  if (v === null || v === undefined || v === '') return ''
+  var n = parseFloat(String(v).replace(/[\s,]/g, ''))
+  if (!isFinite(n)) return '—'
+  var r = Math.round(Math.abs(n))
+  var neg = n < 0 && r > 0
+  var is = String(r)
+  var out = ''
+  while (is.length > 3) {
+    out = ',' + is.slice(-3) + out
+    is = is.slice(0, -3)
+  }
+  return (neg ? '-' : '') + is + out
+}
+
+module.exports = { fmt: fmt, num: num }

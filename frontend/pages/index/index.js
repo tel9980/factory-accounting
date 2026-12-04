@@ -8200,13 +8200,30 @@ Page({
     this.drawTextImage(text)
   },
   backup() {
+    // 第 68 轮 P2-1：先问一句「要不要给这份备份设个口令」。
+    // 设了口令，导出的就是一串加了密的文本 —— 转发到微信、丢在聊天记录里别人也看不懂。
+    // 口令忘了解不开，所以这里把这句话写在提示里。
+    wx.showModal({
+      title: '备份口令（可留空）',
+      editable: true,
+      placeholderText: '留空 = 不加密（谁拿到这段文字都能看账）',
+      content: '',
+      confirmText: '开始备份',
+      success: (pw) => {
+        if (!pw.confirm) return
+        const pass = String(pw.content || '').trim()
+        this.doBackup(pass)
+      }
+    })
+  },
+  doBackup(pass) {
     wx.showModal({
       title: '备份全部数据',
-      content: '会把全部订单、应付、流水打包成文本复制到剪贴板，粘贴到微信/记事本/电脑保存即可',
+      content: pass ? '会把全部订单、应付、流水打包、用你设的口令加密，再复制到剪贴板。恢复时必须输入同一个口令，忘了就打不开。' : '会把全部订单、应付、流水打包成文本复制到剪贴板，粘贴到微信/记事本/电脑保存即可',
       success: (r) => {
         if (!r.confirm) return
         this.req({
-          url: API_BASE + '/backup',
+          url: API_BASE + '/backup' + (pass ? ('?pass=' + encodeURIComponent(pass)) : ''),
           success: (res) => {
             const text = (res.data && res.data.text) || ''
             if (!text) { wx.showToast({ title: '没拿到备份内容', icon: 'none' }); return }
@@ -8496,6 +8513,28 @@ Page({
   restoreData() {
     const t = this.data.restore_text.trim()
     if (!t) return wx.showToast({ title: '先粘贴备份文本', icon: 'none' })
+    // 第 68 轮 P2-1：粘贴进来的如果是加密备份（{"enc":1,...}），先要口令
+    let encPass = ''
+    try { const j = JSON.parse(t); if (j && j.enc === 1) encPass = 'NEED' } catch (e) { encPass = '' }
+    if (encPass) {
+      wx.showModal({
+        title: '这份备份是加密的',
+        editable: true,
+        placeholderText: '输入备份时设的口令',
+        content: '',
+        confirmText: '解开',
+        success: (pw) => {
+          if (!pw.confirm) return
+          const pass = String(pw.content || '').trim()
+          if (!pass) return wx.showToast({ title: '要输入备份口令', icon: 'none' })
+          this.doRestore(t, pass)
+        }
+      })
+      return
+    }
+    this.doRestore(t, '')
+  },
+  doRestore(t, pass) {
     wx.showModal({
       title: '从备份恢复',
       content: '恢复会用备份内容覆盖当前全部账目（恢复前会自动留一份云端快照），确定吗？\n\n注意：借支、工资、预收/预付、押金、资产这几处的记录不会跟着回退，恢复完会自动帮你查一遍。',
@@ -8504,7 +8543,7 @@ Page({
         wx.showLoading({ title: '恢复中…' })
         this.req({
           url: API_BASE + '/restore', method: 'POST',
-          data: { text: t },
+          data: pass ? { text: t, pass } : { text: t },
           success: (res) => {
             wx.hideLoading()
             if (res.data && res.data.ok) {
