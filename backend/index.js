@@ -202,6 +202,18 @@ const centsSum = (arr, get) => {
   return cents / 100
 }
 
+// 第 68 轮 P0-5：列表/分页/导出的上限以前散在 8 处、5 种不同的数字（200/300/500/3000/5000），
+// 改一处忘一处就会出现「接口只给 60 条、页面按 50 分页」这种错位。统一在这里定一份。
+//  - list   普通列表接口一次最多回多少行（够铺满一屏 + 翻几页）
+//  - page   逐页翻的接口默认每页多少行
+//  - export 导出 Excel 一次最多导多少行（再多用户也看不完，且 D1 撑不住）
+//  - scan   自检/扫描类一次最多扫多少行
+const CAP = { list: 200, page: 60, export: 5000, scan: 3000 }
+// 第 68 轮 P0-1：SQL 里跨表相加减的 SUM 要用它包一层，否则浮点尾差会跑到报表上
+// （实测 ledger 的 SUM(amount)=247765862.27999973）。只用于「对外报数」的路由，
+// 不追全库 434 处 SUM —— 那些最终都会经过 round2()。
+const R2 = (expr) => 'ROUND(' + expr + ',2)'
+
 // ===== 税（口径在这一个地方定，别处只调用） =====
 // 用户原话：「有些应收应付是含税金的，有些是不含税金的，税率是不固定的，有些税金是另外收付的」。
 // 所以：kind = '含税' | '不含税'（空=没标，就当不含税、税额 0）；
@@ -362,6 +374,39 @@ async function opClaim(db, cid, kind) {
     throw e
   }
 }
+// 第 68 轮 P0-2：入口闸门专用的「一条 batch 占坑」。
+// opClaim 是 DELETE 旧的 + INSERT 新的两条语句 = 两趟数据库；写接口每次多两趟，
+// 在 D1 上就是多 120ms。合成一条 batch 只算一趟。
+async function opClaimOnce(db, cid, kind) {
+  if (!cid) return true
+  const key = opKey(cid, kind)
+  const cutoff = new Date(Date.now() + TZ_MS - 60000).toISOString()
+  const rs = await db.batch([
+    db.prepare('DELETE FROM op_dedupe WHERE client_id=? AND COALESCE(ref_id,-1)=-1 AND created_at < ?').bind(key, cutoff),
+    db.prepare('INSERT OR IGNORE INTO op_dedupe (client_id, kind, ref_id, created_at) VALUES (?,?,-1,?)').bind(key, kind, now())
+  ])
+  const ins = changesOf(rs && rs[1])
+  if (ins > 0) claimTrack(db, cid, kind)
+  return ins > 0
+}
+// 第 68 轮 P0-2：入口幂等闸门用的小工具。
+// 只读 POST/PATCH/PUT/DELETE 且「体不大」的请求（上传分片几十兆，不能整个读进内存），
+// 从 body 里取 client_id —— 取不到就返回空串，等于不做闸门（老脚本不带 client_id 也不受影响）。
+const WRITE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE'])
+async function writeCidOf(req) {
+  try {
+    if (!WRITE_METHODS.has(String(req.method || '').toUpperCase())) return ''
+    const cl = Number(req.headers.get('content-length') || 0)
+    if (cl > 1048576) return ''   // 大包（上传分片 / 整包恢复）不读，按原样放行
+    const j = await req.clone().json().catch(() => null)
+    const cid = j && j.client_id
+    return cid ? String(cid) : ''
+  } catch (e) { return '' }
+}
+// 路径要做成稳定的键：去掉 query（?month= 之类不该影响幂等），只留 pathname
+function safePath(u) {
+  try { return new URL(u).pathname } catch (e) { return String(u || '').split('?')[0] }
+}
 // 占到坑但活儿没干成（参数后来发现不对、被并发守卫挡回去、抛异常）→ 把坑放掉，别把用户的重试也挡了
 async function opRelease(db, cid, kind) {
   if (!cid) return
@@ -383,6 +428,15 @@ function changesOf(r) {
   if (r.meta && r.meta.changes != null) return num(r.meta.changes)
   if (r.changes != null) return num(r.changes)
   return 0
+}
+// 第 68 轮 P0-3：乐观锁的「先比一次」这一半。真正防丢更新的是 SQL 里的
+// `rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?` —— 两个并发请求都能过这道前置检查，
+// 但只有一个能改到行（changes=1），另一个 changes=0 回 409。这里只是让常见情况早点报错、话说清楚。
+// rev 没传（老客户端 / 脚本）就不拦，保持兼容。
+function revConflict(cur, rev, what) {
+  if (rev === undefined || rev === null || rev === '') return null
+  if (num(rev) === num(cur && cur.rev)) return null
+  return { error: (what || '这条记录') + '刚被别人改过，请刷新后再改', code: 'conflict' }
 }
 function chunkIds(ids, n = 90) {
   const out = []
@@ -549,7 +603,14 @@ const EXTRA_COLS = {
   payables: [['written_off', 'REAL DEFAULT 0'], ['rev', 'INTEGER DEFAULT 0'], ['import_batch', 'TEXT'], ['created_by', 'TEXT'], ['tax_kind', "TEXT DEFAULT ''"], ['tax_rate', 'REAL DEFAULT 0'], ['tax_amt', 'REAL DEFAULT 0']],
   // 有没有票是收付款那一刻才知道的（用户原话），所以记在流水上，不记在单上。
   ledger: [['account_id', 'INTEGER DEFAULT 0'], ['cash', 'INTEGER DEFAULT 1'], ['import_batch', 'TEXT'], ['inv_state', "TEXT DEFAULT ''"], ['inv_no', "TEXT DEFAULT ''"], ['tax', 'REAL DEFAULT 0']],
-  accounts: [['inv_default', "TEXT DEFAULT ''"]],
+  accounts: [['inv_default', "TEXT DEFAULT ''"], ['rev', 'INTEGER DEFAULT 0']],
+  // 第 68 轮 P0-3：这几个表的改单接口没有乐观锁 —— 两个人同时在两个窗口改同一笔，
+  // 后保存的把前一个的改动整个盖掉，还都提示「保存成功」。补 rev，改的时候 WHERE rev=? 卡住。
+  debts: [['rev', 'INTEGER DEFAULT 0']],
+  prepaids: [['rev', 'INTEGER DEFAULT 0']],
+  recon_log: [['rev', 'INTEGER DEFAULT 0']],
+  quotes: [['rev', 'INTEGER DEFAULT 0']],
+  invoices: [['rev', 'INTEGER DEFAULT 0']],
   dunning_log: [['promise_date', 'TEXT']],
   import_log: [['batch', 'TEXT']],
   loans: [['import_batch', 'TEXT']],
@@ -3827,8 +3888,8 @@ app.get('/statement-batch', async (c) => {
     ownP = [sc.name]
   }
   const sql = isAr
-    ? "SELECT MIN(" + PDISP('customer') + ") AS party, COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY " + PKEY('customer')
-    : "SELECT MIN(" + PDISP('supplier') + ") AS party, COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY " + PKEY('supplier')
+    ? "SELECT MIN(" + PDISP('customer') + ") AS party, COUNT(*) n, COALESCE(ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY " + PKEY('customer')
+    : "SELECT MIN(" + PDISP('supplier') + ") AS party, COUNT(*) n, COALESCE(ROUND(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) left_amt, MIN(due_date) first_due, MIN(created_at) first_day, MIN(substr(created_at,1,10)) oldest FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0)" + ownF + " GROUP BY " + PKEY('supplier')
   const [aggR, mNewR, sentR] = await Promise.all([
     db.prepare(sql).bind(...ownP).all().catch((e) => { noteFail(e, '批量对账单'); return { results: [] } }),
     (isAr
@@ -4798,7 +4859,8 @@ const debtView = (d, repays) => {
     principal: p, rate, term_months: n, start_date: start, end_date: endDate,
     account_id: num(d.account_id), remark: d.remark || '', status: closed ? 'closed' : 'open',
     remain, monthly_interest: monthly, paid_principal: round2(paidP), paid_interest: round2(paidI),
-    next_due: nextDue, next_amount: nextAmount, overdue, days_to_due: nextDue ? Math.round((new Date(nextDue) - new Date(today)) / 86400000) : null
+    next_due: nextDue, next_amount: nextAmount, overdue, days_to_due: nextDue ? Math.round((new Date(nextDue) - new Date(today)) / 86400000) : null,
+    rev: num(d.rev)   // 第 68 轮 P0-3：改单要带回去，后端拿它当乐观锁
   }
 }
 
@@ -4858,6 +4920,8 @@ app.patch('/debts/:id', async (c) => {
   const db = c.env.DB
   const d = await db.prepare('SELECT * FROM debts WHERE id=?').bind(id).first()
   if (!d) return c.json({ error: '没有这笔借款' }, 404)
+  const rc0 = revConflict(d, b.rev, '这笔借款')
+  if (rc0) return c.json(rc0, 409)
   if (await isMonthLocked(db, (d.start_date || d.created_at || '').slice(0, 7))) {
     return c.json({ error: '这笔借款所在的月份已结账锁定，改不了（先解锁）', code: 'month_locked' }, 403)
   }
@@ -4875,13 +4939,16 @@ app.patch('/debts/:id', async (c) => {
   }
   // 改本金必须同一条新增里把当初那笔「借进来」的流水一起改，否则账户余额和债务表当场对不上
   const st = [
-    db.prepare('UPDATE debts SET lender=?, kind=?, principal=?, rate=?, start_date=?, term_months=?, pay_kind=?, remark=?, status=? WHERE id=?')
-      .bind(b.lender !== undefined ? String(b.lender) : d.lender, b.kind || d.kind, newP, b.rate !== undefined ? num(b.rate) : num(d.rate), b.start_date || d.start_date, b.term_months !== undefined ? num(b.term_months) : num(d.term_months), b.pay_kind || d.pay_kind, b.remark !== undefined ? String(b.remark) : d.remark, b.status || d.status, id)
+    db.prepare('UPDATE debts SET lender=?, kind=?, principal=?, rate=?, start_date=?, term_months=?, pay_kind=?, remark=?, status=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
+      .bind(b.lender !== undefined ? String(b.lender) : d.lender, b.kind || d.kind, newP, b.rate !== undefined ? num(b.rate) : num(d.rate), b.start_date || d.start_date, b.term_months !== undefined ? num(b.term_months) : num(d.term_months), b.pay_kind || d.pay_kind, b.remark !== undefined ? String(b.remark) : d.remark, b.status || d.status, id, num(d.rev))
   ]
   if (pChanged) {
     st.push(db.prepare("UPDATE ledger SET amount=? WHERE id=(SELECT MIN(id) FROM ledger WHERE ref_type='debt' AND ref_id=? AND direction='in')").bind(round2(newP), id))
   }
-  try { await db.batch(st) } catch (e) { noteFail(e, '改借款'); return c.json({ error: '没改成，再试一次', code: 'db' }, 500) }
+  try {
+    const rs = await db.batch(st)
+    if (changesOf(rs && rs[0]) === 0) return c.json({ error: '这笔借款刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
+  } catch (e) { noteFail(e, '改借款'); return c.json({ error: '没改成，再试一次', code: 'db' }, 500) }
   await logAudit(db, '改借款', String(d.lender || ''), pChanged ? `本金 ${moneyT(round2(num(d.principal)))} → ${moneyT(round2(newP))}` : '改了资料', 'debt:' + id, act(c))
   return c.json({ ok: true })
 })
@@ -5066,7 +5133,8 @@ const prepaidView = async (db, p, doneRows0) => {
     active: num(p.active) ? 'open' : 'closed', amortized, remain: round2(num(p.total) - amortized),
     deposit: months === 0,
     done_months: doneMonths.length, next_month: nextMonth,
-    end_month: months ? monthOf(monthAdd(start, months - 1)) : ''
+    end_month: months ? monthOf(monthAdd(start, months - 1)) : '',
+    rev: num(p.rev)   // 第 68 轮 P0-3：乐观锁
   }
 }
 
@@ -5162,11 +5230,15 @@ app.patch('/prepaids/:id', async (c) => {
   const db = c.env.DB
   const p = await db.prepare('SELECT * FROM prepaids WHERE id=?').bind(id).first()
   if (!p) return c.json({ error: '没找到' }, 404)
+  const rc1 = revConflict(p, b.rev, '这笔预付')
+  if (rc1) return c.json(rc1, 409)
   // 第 10 轮 D1：改预付会影响它的摊销月份，已结账的月份不许改。
   const pm = String(p.start_date || p.created_at || '').slice(0, 7)
   if (pm && (await isMonthLocked(db, pm))) return c.json({ error: `${pm} 已结账锁定，先解锁再改这笔预付`, code: 'month_locked' }, 403)
-  if (b.active !== undefined) await db.prepare('UPDATE prepaids SET active=? WHERE id=?').bind(b.active ? 1 : 0, id).run()
-  if (b.name !== undefined) await db.prepare('UPDATE prepaids SET name=? WHERE id=?').bind(String(b.name), id).run()
+  // 第 68 轮 P0-3：两个字段以前各发一条 UPDATE，中间失败就只改了一半。合成一条 + rev 闸门。
+  const rp = await db.prepare('UPDATE prepaids SET active=?, name=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
+    .bind(b.active !== undefined ? (b.active ? 1 : 0) : num(p.active), b.name !== undefined ? String(b.name) : String(p.name || ''), id, num(p.rev)).run()
+  if (!changesOf(rp)) return c.json({ error: '这笔预付刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
   return c.json({ ok: true })
 })
 
@@ -6060,7 +6132,7 @@ app.post('/parse-import', async (c) => {
   return c.json({
     type, count: good.length, bad_count: bad.length, total, cost_total: costTotal,
     profit: round2(total - costTotal),
-    rows: rows.slice(0, 200), shown: Math.min(200, rows.length), truncated: rows.length > 200,
+    rows: rows.slice(0, CAP.list), shown: Math.min(CAP.list, rows.length), truncated: rows.length > CAP.list,
     parties, new_parties: parties.filter((x) => x.is_new).map((x) => x.name)
   })
 })
@@ -6103,8 +6175,8 @@ app.post('/import-rows', async (c) => {
 // 对账核对：粘贴「客户 金额」，和系统里当前未结金额比
 const reconcileCore = async (db, type, rows) => {
   const sys = type === 'ap'
-    ? (await db.prepare("SELECT supplier AS party, COALESCE(SUM(CASE WHEN amount - COALESCE(paid,0) - COALESCE(written_off,0) > 0 THEN amount - COALESCE(paid,0) - COALESCE(written_off,0) ELSE 0 END),0) AS left FROM payables GROUP BY supplier").all()).results
-    : (await db.prepare("SELECT customer AS party, COALESCE(SUM(CASE WHEN price - COALESCE(paid,0) - COALESCE(written_off,0) > 0 THEN price - COALESCE(paid,0) - COALESCE(written_off,0) ELSE 0 END),0) AS left FROM orders GROUP BY customer").all()).results
+    ? (await db.prepare("SELECT supplier AS party, COALESCE(ROUND(SUM(CASE WHEN amount - COALESCE(paid,0) - COALESCE(written_off,0) > 0 THEN amount - COALESCE(paid,0) - COALESCE(written_off,0) ELSE 0 END),2),0) AS left FROM payables GROUP BY supplier").all()).results
+    : (await db.prepare("SELECT customer AS party, COALESCE(ROUND(SUM(CASE WHEN price - COALESCE(paid,0) - COALESCE(written_off,0) > 0 THEN price - COALESCE(paid,0) - COALESCE(written_off,0) ELSE 0 END),2),0) AS left FROM orders GROUP BY customer").all()).results
   const norm = (t) => String(t || '').replace(/[（(].*?[)）]|有限公司|公司|厂|店|\s/g, '')
   const hit = (name) => {
     const n = norm(name)
@@ -6893,9 +6965,13 @@ app.patch('/recon-log/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}))
   const cur = await c.env.DB.prepare('SELECT * FROM recon_log WHERE id=?').bind(id).first()
   if (!cur) return c.json({ error: '这条核对记录不存在' }, 404)
+  const rc2 = revConflict(cur, b.rev, '这条核对记录')
+  if (rc2) return c.json(rc2, 409)
   const done = b.done === undefined ? num(cur.done) : (b.done ? 1 : 0)
   const note = b.note === undefined ? String(cur.note || '') : String(b.note)
-  await c.env.DB.prepare('UPDATE recon_log SET done=?, note=? WHERE id=?').bind(done, note, id).run()
+  const rl = await c.env.DB.prepare('UPDATE recon_log SET done=?, note=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
+    .bind(done, note, id, num(cur.rev)).run()
+  if (!changesOf(rl)) return c.json({ error: '这条核对记录刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
   return c.json({ ok: true })
 })
 
@@ -7219,7 +7295,7 @@ app.get('/my-work', async (c) => {
   const { results: nd } = await db.prepare(noDueSql).bind(...ownP, ...ownP, ...ownP, ...ownP).all()
   // 车间压着多少（在制）：首页「今天的活」里显示一行，点进去看明细
   const wipRow = await db.prepare(`SELECT COUNT(*) cnt, COALESCE(SUM(COALESCE(cost,0)),0) cost,
-      COALESCE(SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)),0) left_amt,
+      COALESCE(ROUND(SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)),2),0) left_amt,
       COALESCE(MAX(CAST(julianday(?) - julianday(COALESCE((SELECT MAX(p.created_at) FROM process_log p WHERE p.order_id=orders.id), created_at)) AS INTEGER)),0) mx
     FROM orders WHERE COALESCE(status,0) < 2`).bind(today).first().catch((e) => { noteFail(e, '首页在制'); return null })
   const wipCnt = num(wipRow && wipRow.cnt), wipCost = round2(num(wipRow && wipRow.cost)),
@@ -8080,8 +8156,8 @@ async function wxPush(db, items) {
 async function dueReminderItems(db) {
   const today = now().slice(0, 10)
   const soon = new Date(Date.now() + TZ_MS + 7 * 86400000).toISOString().slice(0, 10)
-  const ar = (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
-  const ap = (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
+  const ar = (await db.prepare("SELECT COUNT(*) n, COALESCE(ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
+  const ap = (await db.prepare("SELECT COUNT(*) n, COALESCE(ROUND(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 AND substr(COALESCE(due_date,''),1,10) BETWEEN ? AND ?").bind(today, soon).first())
   const na = num(ar && ar.n)
   const np = num(ap && ap.n)
   if (!na && !np) return null
@@ -8285,7 +8361,7 @@ const accountBalances = async (db) => {
     // 未指定账户的老流水（account_id 为 0 或空）归到第一个账户，保证总余额对得上
     const i = round2(own.i + (a.id === firstId ? zero.i : 0))
     const o = round2(own.o + (a.id === firstId ? zero.o : 0))
-    return { id: a.id, name: a.name, kind: a.kind, opening: round2(num(a.opening)), in: i, out: o, balance: round2(num(a.opening) + i - o), inv_default: String(a.inv_default || ''), inv_text: INV_STATES[String(a.inv_default || '')] || '' }
+    return { id: a.id, name: a.name, kind: a.kind, opening: round2(num(a.opening)), in: i, out: o, balance: round2(num(a.opening) + i - o), inv_default: String(a.inv_default || ''), inv_text: INV_STATES[String(a.inv_default || '')] || '', rev: num(a.rev) }
   })
   try { _balCache.set(db, { v: list, at: Date.now() }) } catch (e) {}
   return list
@@ -8329,6 +8405,8 @@ app.patch('/accounts/:id', async (c) => {
   const db = c.env.DB
   const a = await db.prepare('SELECT * FROM accounts WHERE id=?').bind(id).first()
   if (!a) return c.json({ error: '账户不存在' }, 404)
+  const rc3 = revConflict(a, pb.rev, '这个账户')
+  if (rc3) return c.json(rc3, 409)
   const nm = name !== undefined ? String(name).trim() || a.name : a.name
   const invNext = pb.inv_default !== undefined ? invOf(pb.inv_default) : String(a.inv_default || '')
   // 第 24 轮 A4：期初是「全局」的数（每个月都加上它）。以前 opening 传空串 → num('')=0 →
@@ -8348,8 +8426,9 @@ app.patch('/accounts/:id', async (c) => {
       if (num(lk.n) > 0) return c.json({ error: '已经有 ' + num(lk.n) + ' 个月结过账了，期初不能再改（归档快照会跟实时对不上）。要补差额请记一笔「调整」。', code: 'month_locked' }, 400)
     }
   }
-  await db.prepare('UPDATE accounts SET name=?, opening=?, inv_default=? WHERE id=?')
-    .bind(nm, openNext, invNext, id).run()
+  const ra = await db.prepare('UPDATE accounts SET name=?, opening=?, inv_default=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
+    .bind(nm, openNext, invNext, id, num(a.rev)).run()
+  if (!changesOf(ra)) return c.json({ error: '这个账户刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
   await logAudit(db, '改账户', nm, `${nm} 期初 ${openNext}${invNext ? '，平时' + INV_STATES[invNext] : ''}`)
   return c.json({ ok: true, inv_default: invNext, opening: openNext })
 })
@@ -8635,7 +8714,7 @@ app.get('/funding', async (c) => {
   const one = (sql) => db.prepare(sql).first().catch((e) => { noteFail(e, '资金三条线'); return null })
   const [adv, loan, debts, reps] = await Promise.all([
     db.prepare('SELECT type, COUNT(*) n, COALESCE(SUM(amount - COALESCE(used,0)),0) r FROM advances GROUP BY type').all().catch((e) => { noteFail(e, '资金三条线'); return { results: [] } }),
-    one('SELECT COUNT(DISTINCT staff) s, COUNT(*) n, COALESCE(SUM(amount - COALESCE(used,0) - COALESCE(returned,0)),0) r FROM loans WHERE amount - COALESCE(used,0) - COALESCE(returned,0) > 0.005'),
+    one('SELECT COUNT(DISTINCT staff) s, COUNT(*) n, COALESCE(ROUND(SUM(amount - COALESCE(used,0) - COALESCE(returned,0)),2),0) r FROM loans WHERE amount - COALESCE(used,0) - COALESCE(returned,0) > 0.005'),
     db.prepare("SELECT * FROM debts WHERE COALESCE(status,'')<>'closed'").all().catch(() => ({ results: [] })),
     db.prepare("SELECT debt_id, COALESCE(SUM(amount),0) t FROM debt_repays WHERE kind='principal' GROUP BY debt_id").all().catch(() => ({ results: [] }))
   ])
@@ -9664,6 +9743,7 @@ app.get('/import-template-pack', async (c) => {
   let custs = []
   let sups = []
   let staffs = []
+  const fillTotal = { customers: 0, suppliers: 0 }
   if (doFill) {
     // 每个来源单独 try：以前三条查询套在一个 try 里，第二条（客户档案）一旦出错，
     // 第三条（供应商名）就根本没跑 —— 结果「应付对账」页永远是空表，还没人报错。
@@ -9679,8 +9759,12 @@ app.get('/import-template-pack', async (c) => {
     await addName("SELECT DISTINCT customer AS n FROM orders WHERE TRIM(COALESCE(customer,''))<>'' ORDER BY n LIMIT 500", custs)
     await addName("SELECT DISTINCT party AS n FROM party_profiles WHERE TRIM(COALESCE(party,''))<>'' ORDER BY n LIMIT 500", custs)
     await addName("SELECT DISTINCT supplier AS n FROM payables WHERE TRIM(COALESCE(supplier,''))<>'' ORDER BY n LIMIT 500", sups)
-    custs = custs.slice(0, 500)
-    sups = sups.slice(0, 500)
+    // 第 68 轮 P0-4：以前静默截到 500 家 —— 客户上千家的账本，模板里就少了人，
+    // 老板填完发现「怎么有一家不在了」。记下原始家数，截断了就在响应里明说。
+    fillTotal.customers = custs.length
+    fillTotal.suppliers = sups.length
+    custs = custs.slice(0, CAP.list + 300)
+    sups = sups.slice(0, CAP.list + 300)
     // 员工名：借支 / 报销的「员工」列、支出的「经手人」列做成下拉。
     // 名字打错一个字，这一笔就对不上人 —— 员工的借支余额、「只看自己录的单」全靠这个字串对。
     try {
@@ -9744,6 +9828,8 @@ app.get('/import-template-pack', async (c) => {
     ok: true, tpl: p, name: P.name + '.xlsx', desc: P.desc,
     sheets: P.sheets.map((s) => ({ sheet: s.sheet, type: s.type })),
     fills: { customers: custs.length, suppliers: sups.length, staffs: staffs.length },
+    fill_total: { customers: fillTotal.customers, suppliers: fillTotal.suppliers },
+    fill_truncated: fillTotal.customers > custs.length || fillTotal.suppliers > sups.length,
     dv_dropped: dvDropped.length ? dvDropped.map((d) => ({ sheet: d.sheet, sq: d.sq, count: d.rest.length })) : undefined,
     warn: dvDropped.length ? ('有 ' + dvDropped.reduce((n, d) => n + d.rest.length, 0) + ' 个名字没放进下拉（Excel 一次最多装 255 个字符），都在最后那页「下拉没列全的名字」里，复制粘贴就行') : undefined,
     b64: toB64(xlsx)
@@ -11052,7 +11138,7 @@ async function packImpact(db, groups) {
   const arB = round2((await arApLeftAt(db, day, 'ar').catch(() => ({ t: 0 }))).t)
   const apB = round2((await arApLeftAt(db, day, 'ap').catch(() => ({ t: 0 }))).t)
   const cashB = round2(accs.reduce((a, x) => a + num(x.balance), 0))
-  const loanRow = await db.prepare('SELECT COALESCE(SUM(MAX(amount - COALESCE(used,0) - COALESCE(returned,0),0)),0) AS t FROM loans').first().catch(() => ({ t: 0 }))
+  const loanRow = await db.prepare('SELECT COALESCE(ROUND(SUM(MAX(amount - COALESCE(used,0) - COALESCE(returned,0),0)),2),0) AS t FROM loans').first().catch(() => ({ t: 0 }))
   const loanB = round2(num(loanRow && loanRow.t))
   const debtB = round2(await debtLeftAt(db, day).catch(() => 0))
   // 预收/预付也要在这个「导完会变成多少」里出现，否则试算的家底和首页对不上（A6 之后家底含这两项）
@@ -11256,7 +11342,9 @@ async function reimportPlan(db, type, rows) {
   const out = {
     ok: true, type, rows: changes.length, change_cnt: cnt('ok'), same_cnt: cnt('same'),
     locked_cnt: cnt('locked'), err_cnt: cnt('err'), skipped,
-    changes: changes.filter((x) => x.state !== 'same').slice(0, 300),
+    change_total: cnt('ok') + cnt('locked') + cnt('err'),
+    changes: changes.filter((x) => x.state !== 'same').slice(0, CAP.list + 100),
+    changes_truncated: cnt('ok') + cnt('locked') + cnt('err') > CAP.list + 100,
     head_map: map
   }
   out.text = changes.length === 0 ? '这个表里没有可对比的行'
@@ -13026,7 +13114,7 @@ async function monthAuditData(db, month, type) {
     GROUP BY p, ROUND(COALESCE(${cols.amt},0),2) HAVING COUNT(*) >= 2`).bind(month).all(),
     cols.isAr
       ? db.prepare(`SELECT customer AS p,
-        SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)) AS owe, MIN(created_at) AS first_at
+        ROUND(SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)),2) AS owe, MIN(created_at) AS first_at
       FROM orders WHERE price - COALESCE(paid,0) - COALESCE(written_off,0) > 0.005
         AND substr(created_at,1,7) < ?
         AND date(created_at) <= date('now', '-${AUDIT_OVERDUE_DAYS} day')
@@ -13776,7 +13864,7 @@ app.get('/ar-summary', async (c) => {
         ...(sf.on ? [today, today, today, dayAfter(7), today, dayAfter(7), sf.who] : [today, today, today, dayAfter(7), today, dayAfter(7)])).first(),
       q('SELECT COUNT(*) n, COALESCE(SUM(price),0) t FROM orders WHERE month=?' + sAr + oAr, ...(sf.on ? [m, sf.who] : [m])).first(),
       q("SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='in' AND ref_type='order' AND month=?" + sArL + (sc.on ? ' AND ref_id IN (SELECT id FROM orders WHERE customer IN (SELECT party FROM party_staff WHERE staff=?))' : ''), ...(sf.on ? [m, sf.who] : [m])).first(),
-      q('SELECT customer name, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005' + sAr + oAr + ' GROUP BY customer ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
+      q('SELECT customer name, COALESCE(ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005' + sAr + oAr + ' GROUP BY customer ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
     ])
     const top = (topR && topR.results) || []
     return c.json({
@@ -13800,7 +13888,7 @@ app.get('/ar-summary', async (c) => {
       ...(sf.on ? [today, today, today, dayAfter(7), today, dayAfter(7), sf.who] : [today, today, today, dayAfter(7), today, dayAfter(7)])).first(),
     q('SELECT COUNT(*) n, COALESCE(SUM(amount),0) t FROM payables WHERE month=?' + sAp + oAp, ...(sf.on ? [m, sf.who] : [m])).first(),
     q("SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='out' AND ref_type='payable' AND month=?" + sApL + (sc.on ? ' AND ref_id IN (SELECT id FROM payables WHERE supplier IN (SELECT party FROM party_staff WHERE staff=?))' : ''), ...(sf.on ? [m, sf.who] : [m])).first(),
-    q('SELECT supplier name, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005' + sAp + oAp + ' GROUP BY supplier ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
+    q('SELECT supplier name, COALESCE(ROUND(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005' + sAp + oAp + ' GROUP BY supplier ORDER BY t DESC LIMIT 3', ...(sf.on ? [sf.who] : [])).all()
   ])
   const top = (topR && topR.results) || []
   return c.json({
@@ -13831,7 +13919,7 @@ app.get('/ap-by-category', async (c) => {
   const [addR, paidR, openR] = await Promise.all([
     q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(amount),0) t FROM payables WHERE month=?${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [month, sf.who] : [month])).all(),
     q(`SELECT ${CAT} c, COALESCE(SUM(l.amount),0) t FROM ledger l JOIN payables p ON p.id=l.ref_id WHERE l.ref_type='payable' AND l.direction='out' AND l.month=?${sfP}${ownP} GROUP BY c`, ...(sf.on ? [month, sf.who] : [month])).all().catch(() => ({ results: [] })),
-    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
+    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(ROUND(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) t FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
   ])
   const paidMap = new Map((paidR.results || []).map((x) => [x.c, round2(num(x.t))]))
   const openMap = new Map((openR.results || []).map((x) => [x.c, { n: num(x.n), t: round2(num(x.t)) }]))
@@ -13874,7 +13962,7 @@ app.get('/ar-by-category', async (c) => {
   const [addR, paidR, openR] = await Promise.all([
     q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(price),0) t FROM orders WHERE month=?${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [month, sf.who] : [month])).all(),
     q(`SELECT ${CAT} c, COALESCE(SUM(l.amount),0) t FROM ledger l JOIN orders o ON o.id=l.ref_id WHERE l.ref_type='order' AND l.direction='in' AND l.month=?${sfO}${ownO} GROUP BY c`, ...(sf.on ? [month, sf.who] : [month])).all().catch(() => ({ results: [] })),
-    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
+    q(`SELECT ${CAT} c, COUNT(*) n, COALESCE(ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) t FROM orders WHERE COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005${sfF}${ownF} GROUP BY c ORDER BY t DESC`, ...(sf.on ? [sf.who] : [])).all().catch(() => ({ results: [] }))
   ])
   const paidMap = new Map((paidR.results || []).map((x) => [x.c, round2(num(x.t))]))
   const openMap = new Map((openR.results || []).map((x) => [x.c, { n: num(x.n), t: round2(num(x.t)) }]))
@@ -14305,7 +14393,7 @@ app.get('/party-items', async (c) => {
   const isAr = sp.get('type') !== 'ap'
   const party = (sp.get('party') || '').trim()
   if (!party) return c.json({ ok: false, error: '没说是哪一家' })
-  const lim = Math.min(200, Math.max(1, Math.round(Number(sp.get('limit')) || 100)))
+  const lim = Math.min(CAP.list, Math.max(1, Math.round(Number(sp.get('limit')) || 100)))
   const T = isAr ? 'orders' : 'payables'
   const NAME = isAr ? 'customer' : 'supplier'
   const AMT = isAr ? 'price' : 'amount'
@@ -14580,7 +14668,7 @@ function qSlim(r) {
     note: r.note || '', valid_days: num(r.valid_days) || 15, status: st, status_text: Q_ST[st] || st,
     days_left: qDaysLeft(r), created_at: String(r.created_at || '').slice(0, 10),
     sent_at: String(r.sent_at || '').slice(0, 10), decided_at: String(r.decided_at || '').slice(0, 10),
-    order_id: num(r.order_id) || 0
+    order_id: num(r.order_id) || 0, rev: num(r.rev)   // 第 68 轮 P0-3：乐观锁
   }
 }
 async function qGet(db, id) {
@@ -14722,7 +14810,7 @@ app.get('/quotes', async (c) => {
   const db = c.env.DB
   const st = String(c.req.query('status') || '')
   const party = String(c.req.query('party') || '').trim()
-  const lim = Math.min(300, Math.max(1, Math.round(Number(c.req.query('limit')) || 100)))
+  const lim = Math.min(CAP.list + 100, Math.max(1, Math.round(Number(c.req.query('limit')) || 100)))
   let sql = 'SELECT * FROM quotes WHERE 1=1'
   const binds = []
   if (party) { sql += ' AND party=?'; binds.push(party) }
@@ -14757,13 +14845,16 @@ app.patch('/quotes/:id', async (c) => {
   if (!r) return c.json({ error: '报价单不存在' }, 404)
   if (qState(r) !== 'draft') return c.json({ error: '已经发出去的报价不能改，另开一份' }, 400)
   const b = await c.req.json().catch(() => ({}))
+  const rc4 = revConflict(r, b.rev, '这份报价')
+  if (rc4) return c.json(rc4, 409)
   const price = b.price === undefined ? round2(num(r.price)) : round2(num(b.price))
   const cost = b.cost === undefined ? round2(num(r.cost)) : round2(num(b.cost))
-  await db.prepare('UPDATE quotes SET party=?,item=?,qty=?,price=?,cost=?,margin=?,note=?,valid_days=? WHERE id=?')
+  const rq = await db.prepare('UPDATE quotes SET party=?,item=?,qty=?,price=?,cost=?,margin=?,note=?,valid_days=?,rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
     .bind(b.party === undefined ? r.party : String(b.party).trim(), b.item === undefined ? r.item : String(b.item).slice(0, 60),
       b.qty === undefined ? num(r.qty) || 1 : (num(b.qty) || 1), price, cost, qMargin(price, cost),
       b.note === undefined ? r.note : String(b.note).slice(0, 200),
-      b.valid_days === undefined ? num(r.valid_days) || 15 : Math.min(180, Math.max(1, num(b.valid_days))), id).run()
+      b.valid_days === undefined ? num(r.valid_days) || 15 : Math.min(180, Math.max(1, num(b.valid_days))), id, num(r.rev)).run()
+  if (!changesOf(rq)) return c.json({ error: '这份报价刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
   return c.json({ ok: true })
 })
 
@@ -14972,7 +15063,7 @@ app.post('/orders', async (c) => {
   // 超信用额度提醒（不拦，只提醒）
   let warn = null
   // 额度那条和「这单还欠多少」那条合成一句，省一趟往返
-  const limR = await db.prepare("SELECT l.limit_amount AS lim, (SELECT COALESCE(SUM(MAX(0, price - COALESCE(paid,0) -  COALESCE(written_off,0))),0) FROM orders WHERE customer=?) AS unpaid FROM credit_limits l WHERE l.party=?").bind(customer, customer).first()
+  const limR = await db.prepare("SELECT l.limit_amount AS lim, (SELECT COALESCE(ROUND(SUM(MAX(0, price - COALESCE(paid,0) -  COALESCE(written_off,0))),2),0) FROM orders WHERE customer=?) AS unpaid FROM credit_limits l WHERE l.party=?").bind(customer, customer).first()
   if (limR && num(limR.lim) > 0) {
     const unpaid = round2(num(limR.unpaid))
     const over = round2(unpaid - num(limR.lim))
@@ -16011,7 +16102,7 @@ app.delete('/month-lock/:month', async (c) => {
 app.get('/audit-logs', async (c) => {
   // 第 24 轮 B10：以前写死 LIMIT 100，「上个月谁改过这张单」得靠导出全表。
   // 现在支持 limit/offset（仍然默认 100、上限 500），返回形状不变（还是裸数组）。
-  const lim = Math.min(500, Math.max(1, Math.round(Number(c.req.query('limit')) || 100)))
+  const lim = Math.min(CAP.export / 10, Math.max(1, Math.round(Number(c.req.query('limit')) || 100)))
   const off = Math.max(0, Math.round(Number(c.req.query('offset')) || 0))
   const { results } = await c.env.DB.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?').bind(lim, off).all()
   return c.json(results)
@@ -16060,8 +16151,8 @@ app.get('/month-brief', async (c) => {
     db.prepare(`SELECT amount, remark, created_at FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
     db.prepare(`SELECT amount, category, remark, created_at FROM ledger WHERE direction='out' AND cash=1 AND ${CASH_EXCLUDE} AND month=? ORDER BY amount DESC LIMIT 1`).bind(m).first(),
     db.prepare("SELECT customer, item_name, price, created_at FROM orders WHERE month=? ORDER BY price DESC LIMIT 1").bind(m).first(),
-    db.prepare("SELECT customer, SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(created_at) AS oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY left DESC LIMIT 1").first(),
-    db.prepare("SELECT supplier, SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)) AS left, MIN(due_date) AS due FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY left DESC LIMIT 1").first()
+    db.prepare("SELECT customer, ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2) AS left, MIN(created_at) AS oldest FROM orders WHERE price - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY customer ORDER BY left DESC LIMIT 1").first(),
+    db.prepare("SELECT supplier, ROUND(SUM(amount - COALESCE(paid,0) -  COALESCE(written_off,0)),2) AS left, MIN(due_date) AS due FROM payables WHERE amount - 0.005 > COALESCE(paid,0) + COALESCE(written_off,0) GROUP BY supplier ORDER BY left DESC LIMIT 1").first()
   ])
   const title = (ttl && ttl.title) || '加工厂'
   const tMap = {}
@@ -16225,7 +16316,7 @@ app.get('/year-customers', async (c) => {
     db.prepare(
       `SELECT customer AS party, COUNT(*) AS cnt, COALESCE(SUM(price),0) AS income,
               COALESCE(SUM(COALESCE(cost,0)),0) AS cost, COALESCE(SUM(paid),0) AS paid,
-              COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) AS unpaid,
+              COALESCE(ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) AS unpaid,
               MIN(substr(created_at,1,10)) AS first_day, MAX(substr(created_at,1,10)) AS last_day
          FROM orders WHERE substr(created_at,1,4)=? GROUP BY customer ORDER BY income DESC`
     ).bind(y).all(),
@@ -16421,8 +16512,8 @@ app.get('/cash-bridge', async (c) => {
   // 差不为 0 说明有人直接改过单子的「已收/已付」却没记流水（或者手工删过流水）。这事跟月份无关，算总量。
   const docChk = async () => {
     const one = async (sql) => num(((await db.prepare(sql).first()) || {}).v)
-    const arDoc = await one("SELECT COALESCE(SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)),0) AS v FROM orders")
-    const apDoc = await one("SELECT COALESCE(SUM(amount - COALESCE(paid,0) - COALESCE(written_off,0)),0) AS v FROM payables")
+    const arDoc = await one("SELECT COALESCE(ROUND(SUM(price - COALESCE(paid,0) - COALESCE(written_off,0)),2),0) AS v FROM orders")
+    const apDoc = await one("SELECT COALESCE(ROUND(SUM(amount - COALESCE(paid,0) - COALESCE(written_off,0)),2),0) AS v FROM payables")
     const arLed = await one(`SELECT COALESCE(SUM(price),0)
       - (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND cash=1 AND ref_type='order')
       + (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='out' AND cash=1 AND ref_type='order')
@@ -18884,7 +18975,7 @@ app.get('/statement-log', async (c) => {
   const db = c.env.DB
   const party = String(c.req.query('party') || '').trim()
   const month = String(c.req.query('month') || '').slice(0, 7)
-  const limit = Math.max(1, Math.min(200, num(c.req.query('limit')) || 60))
+  const limit = Math.max(1, Math.min(CAP.list, num(c.req.query('limit')) || CAP.page))
   let sql = 'SELECT * FROM statement_log WHERE 1=1'
   const b = []
   if (party) { sql += ' AND party=?'; b.push(party) }
@@ -19112,7 +19203,7 @@ async function dueRows(db, type, months, party, limit, offset, scope, kw) {
   const tot = totR || {}
   const rowsTotal = num(tot.n)
   const total = round2(num(tot.tot))
-  const size = Math.max(10, Math.min(300, num(limit) || 60))
+  const size = Math.max(10, Math.min(CAP.scan / 10, num(limit) || CAP.page))
   const off0 = Math.max(0, num(offset) || 0)
   let page = []
   if (rowsTotal > 0 && off0 < rowsTotal) {
@@ -19216,7 +19307,7 @@ app.get('/due-schedule-xlsx', async (c) => {
   const scope = sc.on ? { on: true, sql: `${col} IN (SELECT party FROM party_staff WHERE staff=?)`, binds: [sc.name] } : null
   // cap 是给回归测试用的（造 2000 张未结单太慢），生产上不传就按 DUE_EXPORT_CAP
   const capQ = num(c.req.query('cap'))
-  const ex = await dueExportRows(db, type, num(c.req.query('months')) || 6, scope, capQ ? Math.max(10, Math.min(5000, capQ)) : 0)
+  const ex = await dueExportRows(db, type, num(c.req.query('months')) || 6, scope, capQ ? Math.max(10, Math.min(CAP.export, capQ)) : 0)
   const r = ex.head
   const head = ['单号', '单位', '产品/说明', '金额', '未结', '开单日', '到期日', '状态']
   const rows = [head].concat(ex.rows.map((x) => [x.id, x.party, x.item, x.amount, x.left, x.created_at, x.due || '', x.state + (x.guess ? '（按账期推算）' : '')]))
@@ -21308,7 +21399,7 @@ const IMPORT_UNDO_TYPES = ['ar', 'ar_init', 'ap', 'ap_init', 'expense', 'other_i
 app.get('/import-log', async (c) => {
   const db = c.env.DB
   // 第 24 轮 B10：加 limit/offset（默认 50、上限 300），查历史导入都能往后翻。
-  const lim = Math.min(300, Math.max(1, Math.round(Number(c.req.query('limit')) || 50)))
+  const lim = Math.min(CAP.list + 100, Math.max(1, Math.round(Number(c.req.query('limit')) || 50)))
   const off = Math.max(0, Math.round(Number(c.req.query('offset')) || 0))
   const rows = (await db.prepare('SELECT * FROM import_log ORDER BY id DESC LIMIT ? OFFSET ?').bind(lim, off).all()).results || []
   const out = rows.map((r) => {
@@ -22385,7 +22476,7 @@ app.get('/error-log', async (c) => {
   // 保留 90 天、但要能一次看到更多：以前固定只给最近 7 天、固定 30 行、msg 切到 160 字，
   // 于是「三天前那次 500」既翻不到、也看不清错误原文。现在天数/行数/关键字都能自己定。
   const days = Math.min(90, Math.max(1, num(c.req.query('days'), 7)))
-  const limit = Math.min(300, Math.max(5, num(c.req.query('limit'), 50)))
+  const limit = Math.min(CAP.list + 100, Math.max(5, num(c.req.query('limit'), 50)))
   const offset = Math.max(0, num(c.req.query('offset'), 0))
   const kw = String(c.req.query('kw') || '').trim()
   const only = String(c.req.query('status') || '').trim()
@@ -22400,7 +22491,7 @@ app.get('/error-log', async (c) => {
   // 分页必须在**合并之后**做：以前把 limit/offset 发给每一本账，9 本账就会各回 5 行 →
   // 「limit=5」实际给了 45 行，offset 也是每本各跳过 5 行，翻页会跳着丢。
   // 现在每本先取到「offset+limit」这么多，合并排序后再统一切片。
-  const need = Math.min(3000, offset + limit)
+  const need = Math.min(CAP.scan, offset + limit)
   let rows = [], totalN = 0
   for (const [bid, bdb] of dbs) {
     if (!bdb) continue
@@ -22914,7 +23005,8 @@ app.patch('/payables/:id', async (c) => {
 // 编辑现付支出流水
 app.patch('/ledger/:id', async (c) => {
   const id = c.req.param('id')
-  const { amount, category, remark } = await c.req.json().catch(() => ({}))
+  const body = await c.req.json().catch(() => ({}))
+  const { amount, category, remark } = body
   const db = c.env.DB
   const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND ref_type IN ('expense','fixed')").bind(id).first()
   if (!l) return c.json({ error: '支出记录不存在' }, 404)
@@ -22931,7 +23023,17 @@ app.patch('/ledger/:id', async (c) => {
   const isLoanExp = num(l.cash) === 0 && String(l.ref_type || '') === 'expense' && num(l.ref_id) > 0
   const loan = isLoanExp ? await db.prepare('SELECT * FROM loans WHERE id=?').bind(num(l.ref_id)).first().catch(() => null) : null
   const delta = round2(a - num(l.amount))
-  const stmts = [db.prepare('UPDATE ledger SET amount=?, category=?, remark=? WHERE id=?').bind(a, cat2, rem2, id)]
+  // 第 68 轮 P0-3：这条流水没有 rev 列（ledger 是流水表，加列要迁移 1 万多行），
+  // 改用「值级乐观锁」：WHERE 里带上原值，别人先改了 changes 就是 0 → 409。
+  // 调用方可以显式传 expect_amount（页面上显示的那个数），这样「打开页面 → 别人改了 → 我保存」
+  // 也能被挡住；不传就退回「请求刚读到的值」，至少能挡住同一瞬间的并发改。
+  const expAmt = body.expect_amount !== undefined && body.expect_amount !== null && body.expect_amount !== ''
+    ? num(body.expect_amount) : num(l.amount)
+  if (Math.abs(expAmt - num(l.amount)) > 0.005) {
+    return c.json({ error: '这条流水刚被别人改过（现在是 ' + moneyT(round2(num(l.amount))) + '），刷新再看一眼', code: 'conflict' }, 409)
+  }
+  const stmts = [db.prepare('UPDATE ledger SET amount=?, category=?, remark=? WHERE id=? AND amount=? AND COALESCE(category,\'\')=? AND COALESCE(remark,\'\')=?')
+    .bind(a, cat2, rem2, id, expAmt, String(l.category || ''), String(l.remark || ''))]
   if (loan && Math.abs(delta) >= 0.005) {
     const maxUse = round2(num(loan.amount) - num(loan.returned))
     if (round2(num(loan.used) + delta) > maxUse + 0.005) {
@@ -22941,9 +23043,14 @@ app.patch('/ledger/:id', async (c) => {
       .bind(delta, num(loan.id), delta))
   }
   const doneE = await db.batch(stmts)
+  if (!changesOf(doneE[0])) {
+    return c.json({ error: '这条流水刚被别人改过（或被撤掉了），刷新再看一眼', code: 'conflict' }, 409)
+  }
   if (stmts.length > 1 && !changesOf(doneE[doneE.length - 1])) {
     // 借支那边刚被改过：把流水改回去，别留下「流水改了、欠款没改」的半个状态
-    try { await db.prepare('UPDATE ledger SET amount=?, category=?, remark=? WHERE id=?').bind(num(l.amount), l.category, l.remark, id).run() } catch (e) { noteFail(e, '编辑支出·回滚') }
+    try {
+      await db.prepare('UPDATE ledger SET amount=?, category=?, remark=? WHERE id=? AND amount=?').bind(num(l.amount), l.category, l.remark, id, a).run()
+    } catch (e) { noteFail(e, '编辑支出·回滚') }
     return c.json({ error: '这笔借支刚被改过（可能刚报过销/刚还过钱），刷新再看一眼', code: 'stale' }, 409)
   }
   await logAudit(db, '编辑支出', cat2, `${cat2} ${moneyT(a)}${loan ? '（同时把借支「已报销」调了 ' + delta + '）' : ''}`)
@@ -23209,7 +23316,7 @@ app.get('/settled', async (c) => {
       AND (?='' OR (COALESCE(t.${partyCol},'') || ' ' || COALESCE(t.${itemCol},'') || ' ' || COALESCE(t.operator,'')) LIKE ?)`
   const bind4 = [monthOn, month, kw, kwLike]
   const joinOn = 'FROM ' + tbl + ' t LEFT JOIN ' + FLOW + ' f ON f.rid = t.id WHERE ' + SETTLED + ' AND ' + FLT
-  const size = Math.max(10, Math.min(300, num(sp.get('limit')) || 100))
+  const size = Math.max(10, Math.min(CAP.scan / 10, num(sp.get('limit')) || 100))
   const off = Math.max(0, num(sp.get('offset')) || 0)
   const [statR, pageR, monR2] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(t.${amtCol}),0) AS total,
@@ -25181,7 +25288,7 @@ app.get('/invoice-todo', async (c) => {
     : '收了钱的单子都开过票了，没有要补的。'
   return c.json({
     ok: true, rate, count: rows.length, total, tax_total: taxTotal, net_total: round2(total - taxTotal),
-    parties, rows: rows.slice(0, 200), text,
+    parties, rows: rows.slice(0, CAP.list), rows_total: rows.length, rows_truncated: rows.length > CAP.list, text,
     skipped: { count: num(skipped && skipped.n), amount: round2(num(skipped && skipped.t)) },
     all_text: rows.length ? rows.map((r) => r.text).join('\n') : ''
   })
@@ -25248,13 +25355,16 @@ app.patch('/invoices/:id', async (c) => {
   const db = c.env.DB
   const iv = await db.prepare('SELECT * FROM invoices WHERE id=?').bind(id).first()
   if (!iv) return c.json({ error: '发票不存在' }, 404)
-  await db.prepare('UPDATE invoices SET no=?, party=?, amount=?, tax=?, date=?, remark=? WHERE id=?')
+  const rc5 = revConflict(iv, body.rev, '这张发票')
+  if (rc5) return c.json(rc5, 409)
+  const ri = await db.prepare('UPDATE invoices SET no=?, party=?, amount=?, tax=?, date=?, remark=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
     .bind(body.no !== undefined ? String(body.no) : iv.no,
       body.party !== undefined ? String(body.party).trim() || iv.party : iv.party,
       body.amount !== undefined ? num(body.amount) : num(iv.amount),
       body.tax !== undefined ? num(body.tax) : num(iv.tax),
       body.date !== undefined ? (toIsoDate(body.date) || iv.date) : iv.date,
-      body.remark !== undefined ? String(body.remark) : iv.remark, id).run()
+      body.remark !== undefined ? String(body.remark) : iv.remark, id, num(iv.rev)).run()
+  if (!changesOf(ri)) return c.json({ error: '这张发票刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
   return c.json({ ok: true })
 })
 
@@ -26485,7 +26595,52 @@ export default {
     // 首页按时段统计、按月查账全部少一块，自检还会天天报「单据没记上月份」。
     // ensureMonthCols 自己有 PRAGMA 判断，列齐了就只剩两三条查询，每个 isolate 一次。
     try { await ensureMonthCols(db) } catch (e) { noteFail(e, '补月份兜底') }
-    const resp = await als.run({ fails: [], claims: [] }, () => app.fetch(req, { ...env, DB: db, BOOK: book, ENV_ALL: env }, ctx))
+    // 第 68 轮 P0-2：通用幂等闸门。
+    // 208 条写路由里只有 26 条自己调了 opClaim —— 其余 182 条（包括「记借款」「记固定支出」
+    // 「改单」「批量补到期日」「从订单开票」这些会动钱的）在弱网重发、手机连点两下、
+    // 微信「退出又进来再点一次」时都会记两笔，而且两次都提示成功，账上看不出哪笔是多的。
+    // 与其一条条往 182 个 handler 里插 opClaim（改错一处就是新 bug），不如在入口统一挡：
+    // 只要请求带了 client_id（三个客户端的所有写请求都带），就按「client_id + 方法 + 路径」
+    // 占一次坑；占了才往下走，没占到的直接回跟现有 opClaim 一样的「重复了」响应。
+    // 这样新加的路由天然也有幂等保护，不用记得去写。
+    const wCid = await writeCidOf(req)
+    const wKind = wCid ? ('auto:' + req.method + ' ' + safePath(req.url)) : ''
+    const store = { fails: [], claims: [] }
+    let wClaimed = false
+    const resp = await als.run(store, async () => {
+      if (wCid) {
+        const got = await opClaimOnce(db, wCid, wKind).catch(() => true)
+        if (!got) {
+          return new Response(JSON.stringify({ ok: true, dup_ok: true, replayed: 1, text: '这一笔已经记过了，不用再点一次' }),
+            { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'x-idempotent-replay': '1' } })
+        }
+        wClaimed = true
+      }
+      try {
+        return await app.fetch(req, { ...env, DB: db, BOOK: book, ENV_ALL: env }, ctx)
+      } catch (e) {
+        // handler 抛异常：把坑放掉，否则用户改完再点会被当成「重复请求」，这笔永远记不上
+        if (wClaimed) { try { await opRelease(db, wCid, wKind) } catch (e2) {} }
+        throw e
+      }
+    })
+    // 这一笔没成（4xx，或 200 但 body 里 ok:false）：坑不能留着。
+    // 否则「格式填错 → 马上改对再点一次」会被入口闸门判成重复，用户会以为系统坏了。
+    // 只放「还挂在 -1 上」的坑：handler 自己记完账会 opMark 成真单号，那种要留着防重。
+    if (wClaimed) {
+      let failed = resp && resp.status >= 400
+      if (!failed && resp && resp.status < 300) {
+        try {
+          const body2 = await resp.clone().json()
+          if (body2 && body2.ok === false) failed = true
+        } catch (e) { /* 不是 JSON 就当成功 */ }
+      }
+      if (failed) {
+        // opRelease 只删「还挂在 ref_id=-1」的坑；handler 已经记账并 opMark 成真单号的不会被动到，
+        // 所以这里无脑放一次是安全的。
+        try { await opRelease(db, wCid, wKind) } catch (e) {}
+      }
+    }
     // 第 11 轮 B7：这一趟以 5xx 收场（handler 抛异常，或者 finally 里没放坑），
     // 把还挂着的幂等坑放掉 —— 否则用户重试会被当成「重复请求」，这一笔就永远记不上。
     if (resp && resp.status >= 500) {
@@ -26749,7 +26904,7 @@ app.get('/target-forecast', async (c) => {
   const yy = num(m.slice(0, 4))
   const mm = num(m.slice(5, 7))
   const monthEnd = m + '-' + String(new Date(Date.UTC(yy, mm, 0)).getUTCDate()).padStart(2, '0')
-  const open = (await db.prepare("SELECT COALESCE(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),0) a, COUNT(*) n FROM orders WHERE price - COALESCE(paid,0) -  COALESCE(written_off,0) > 0.005 AND substr(COALESCE(due_date, created_at),1,10) <= ?").bind(monthEnd).all()).results
+  const open = (await db.prepare("SELECT COALESCE(ROUND(SUM(price - COALESCE(paid,0) -  COALESCE(written_off,0)),2),0) a, COUNT(*) n FROM orders WHERE price - COALESCE(paid,0) -  COALESCE(written_off,0) > 0.005 AND substr(COALESCE(due_date, created_at),1,10) <= ?").bind(monthEnd).all()).results
   const openAmt = round2(num(open && open[0] && open[0].a))
   const openCnt = num(open && open[0] && open[0].n)
   const expect = round2(openAmt * rate)

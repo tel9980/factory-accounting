@@ -2516,7 +2516,7 @@
           <view class="row2">总额 {{item.total}} · {{item.deposit ? '押金，不摊（退租时收回）' : '每月 ' + item.per_month + ' · 已摊 ' + item.amortized + '（' + item.done_months + '/' + item.months + ' 个月）'}}</view>
           <view class="row2" wx:if="{{item.next_month}}">下次摊销 {{item.next_month}} 约 {{item.per_month}} 元</view>
           <view class="btns">
-            <button size="mini" wx:if="{{is_boss}}" bindtap="togglePrepaid" data-id="{{item.id}}" data-active="{{item.active}}">{{item.active=='open' ? '停摊' : '继续摊'}}</button>
+            <button size="mini" wx:if="{{is_boss}}" bindtap="togglePrepaid" data-id="{{item.id}}" data-active="{{item.active}}" data-rev="{{item.rev}}">{{item.active=='open' ? '停摊' : '继续摊'}}</button>
             <button size="mini" wx:if="{{is_boss}}" bindtap="delPrepaid" data-id="{{item.id}}">删</button>
           </view>
         </view>
@@ -3730,9 +3730,9 @@
         <view class="row2">期初{{item.opening}} · 进{{item.in}} · 出{{item.out}}{{item.inv_text ? ' · 平时' + item.inv_text : ' · 收付时再问有票没票'}}</view>
         <view class="btns">
           <button size="mini" wx:if="{{item.id!=acc_id}}" bindtap="setDefaultAcc" data-i="{{index}}">设为默认</button>
-          <button size="mini" bindtap="pickAccInv" data-id="{{item.id}}" data-v="{{item.inv_default||''}}">平时有无票</button>
+          <button size="mini" bindtap="pickAccInv" data-id="{{item.id}}" data-v="{{item.inv_default||''}}" data-rev="{{item.rev}}">平时有无票</button>
           <button size="mini" bindtap="editOpening" data-id="{{item.id}}">改期初</button>
-          <button size="mini" bindtap="renameAccount" data-id="{{item.id}}">改名</button>
+          <button size="mini" bindtap="renameAccount" data-id="{{item.id}}" data-rev="{{item.rev}}">改名</button>
           <button size="mini" bindtap="delAccount" data-id="{{item.id}}">删</button>
         </view>
       </view>

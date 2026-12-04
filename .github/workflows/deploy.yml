@@ -122,6 +122,10 @@ jobs:
       # 这条把「文件算出来的数」和「文档写的数」两边都钉住，纯读文件不联网。
       - name: 演示账套与演练文档对得上（新手照着做不会对不上数）
         run: node scripts/check-demo-pack.mjs
+      # 上限常量与截断回报自检：第 68 轮把散在 8 处的分页/导出上限统一成 CAP.*，
+      # 并要求截断时必须回 rows_total/truncated（不许静默少给）。纯读文件。
+      - name: 上限常量与截断回报自检
+        run: node scripts/check-caps.mjs
 
   smoke:
     name: 起本地服务，GET 全打一遍 + 写接口按业务顺序跑一遍
@@ -409,6 +413,19 @@ jobs:
       # 这几条以前没有任何自动化断言，只能靠人拿纸算 —— 第 21 轮就是这么查出四个错的。
       - name: 账套口径核验（净利七处对齐 / 桥接行覆盖 / 打印页不缺格）
         run: node scripts/test-ledger.mjs --base http://127.0.0.1:8791 --key 8888
+      # 改单乐观锁（第 68 轮 P0-3）：借款/预付/账户/报价/发票/对账记录六个 PATCH 原来没有 rev，
+      # 两个窗口同时改同一笔，后保存的把前一个整个盖掉，两边都提示「保存成功」。
+      # 这条验「旧 rev 必须 409 + code=conflict」「不传 rev 仍能改（老客户端）」「支出流水用 expect_amount 值级锁」。
+      - name: 改单乐观锁（旧 rev 必须 409，不能静默覆盖）
+        run: node scripts/test-rev.mjs --base http://127.0.0.1:8791 --key 8888
+      # 分位精度（第 68 轮 P0-1）：金额列是 REAL，多条「SUM(a-b-c)」没有 ROUND 就会漂分。
+      # 真记 300 笔 0.07 + 10 笔 0.01，然后扫 23 个报数接口，任何 3 位以上小数都算失败。
+      - name: 分位精度（记账到分，不许浮点噪声外泄）
+        run: node scripts/test-money-precision.mjs --base http://127.0.0.1:8791 --key 8888
+      # 入口幂等闸门（第 68 轮 P0-2）：208 条写路由原来只有 26 条自己去重，
+      # 现在入口按 client_id 统一占坑。这条守「重发不落库」「失败要放坑」「不带 client_id 照常写」。
+      - name: 入口幂等闸门（弱网重发 / 连点两下不会记两笔）
+        run: node scripts/test-idempotency.mjs --base http://127.0.0.1:8791 --key 8888
       # 免安装版（exe / Docker 镜像）跑的是同一份 backend/index.js，只是把 Cloudflare 的 D1
       # 换成了本机 SQLite（server/d1.mjs）。这层适配最容易悄悄坏：batch 不是事务、
       # run() 返回的形状不对（README 迭代 285 那个「库存已扣却回 409」），都会让账记歪但不报错。

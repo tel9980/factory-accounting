@@ -234,7 +234,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   created_at TEXT NOT NULL,
   -- 这个账户平时收付「有没有票」的习惯：'yes' 有票 / 'no' 没票 / 'part' 部分 / 空=每次现问。
   -- 对公户一般有票、个人户一般没票，收付款时按它带出默认值，省得每笔都点。
-  inv_default TEXT DEFAULT ''
+  inv_default TEXT DEFAULT '',
+  rev INTEGER DEFAULT 0            -- 乐观锁
 );
 
 CREATE TABLE IF NOT EXISTS categories (
@@ -294,6 +295,7 @@ CREATE TABLE IF NOT EXISTS recon_log (
   state TEXT,
   done INTEGER DEFAULT 0,
   note TEXT,
+  rev INTEGER DEFAULT 0,           -- 乐观锁
   created_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_recon_log_month ON recon_log(month);
@@ -521,6 +523,7 @@ CREATE TABLE IF NOT EXISTS quotes (
   order_id INTEGER,
   sent_at TEXT,
   decided_at TEXT,
+  rev INTEGER DEFAULT 0,           -- 乐观锁
   created_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_quotes_status ON quotes(status, created_at);
@@ -669,6 +672,7 @@ CREATE TABLE IF NOT EXISTS debts (
   account_id INTEGER DEFAULT 0,
   remark TEXT DEFAULT '',
   status TEXT DEFAULT 'open',
+  rev INTEGER DEFAULT 0,          -- 乐观锁：每次改 +1，防止两个窗口互相覆盖
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_debts_status ON debts(status);
@@ -693,6 +697,7 @@ CREATE TABLE IF NOT EXISTS invoices (
   date TEXT,
   remark TEXT DEFAULT '',
   order_id INTEGER DEFAULT 0,
+  rev INTEGER DEFAULT 0,           -- 乐观锁
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_invoices_date ON invoices(date);
@@ -750,6 +755,7 @@ CREATE TABLE IF NOT EXISTS prepaids (
   account_id INTEGER DEFAULT 0,
   remark TEXT DEFAULT '',
   active INTEGER DEFAULT 1,        -- 1=在摊 0=摊完/停摊
+  rev INTEGER DEFAULT 0,           -- 乐观锁
   created_at TEXT NOT NULL
 );
 

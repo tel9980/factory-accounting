@@ -2404,7 +2404,7 @@ Page({
           // 第 12 轮 D2：Number("8,000")||0 会把带千分位的期初静默清零，用户以为记进去了其实不是。
           const opening = this.toAmount(r.content)
           if (opening === null) return wx.showToast({ title: '金额格式不对', icon: 'error', duration: 2000 })
-          this.req({ url: API_BASE + '/accounts/' + id, method: 'PATCH', data: { opening }, success: () => this.refresh() })
+          this.req({ url: API_BASE + '/accounts/' + id, method: 'PATCH', data: { opening, rev: a.rev }, success: () => this.refresh() })
         }
       }
     })
@@ -2416,7 +2416,7 @@ Page({
       title: '给账户改名', editable: true, content: a.name || '',
       success: (r) => {
         if (r.confirm && r.content) {
-          this.req({ url: API_BASE + '/accounts/' + id, method: 'PATCH', data: { name: r.content.trim() }, success: () => this.refresh() })
+          this.req({ url: API_BASE + '/accounts/' + id, method: 'PATCH', data: { name: r.content.trim(), rev: a.rev }, success: () => this.refresh() })
         }
       }
     })
@@ -5475,7 +5475,7 @@ Page({
     const r = (this.data.recon_log.rows || [])[e.currentTarget.dataset.i]
     if (!r) return
     this.req({
-      url: API_BASE + '/recon-log/' + r.id, method: 'PATCH', data: { done: !r.done },
+      url: API_BASE + '/recon-log/' + r.id, method: 'PATCH', data: { done: !r.done, rev: r.rev },
       success: () => this.loadReconLog()
     })
   },
@@ -8006,7 +8006,7 @@ Page({
     const ds = e.currentTarget.dataset
     const on = ds.active !== 'open'
     this.req({
-      url: API_BASE + '/prepaids/' + ds.id, method: 'PATCH', data: { active: on },
+      url: API_BASE + '/prepaids/' + ds.id, method: 'PATCH', data: { active: on, rev: ds.rev },
       success: () => { this.loadPrepaids(); this.refresh() }
     })
   },
@@ -10871,7 +10871,7 @@ Page({
         const k = (opts[r.tapIndex] || {}).k
         if (k === undefined) return
         this.req({
-          url: API_BASE + '/accounts/' + id, method: 'PATCH', data: { inv_default: k },
+          url: API_BASE + '/accounts/' + id, method: 'PATCH', data: { inv_default: k, rev: e.currentTarget.dataset.rev },
           success: () => {
             wx.showToast({ title: '记下了', icon: 'success' })
             this.loadAccounts()

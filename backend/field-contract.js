@@ -7,7 +7,8 @@ export const FIELD_CONTRACT = {
       "fields": [
         "inv_default",
         "name",
-        "opening"
+        "opening",
+        "rev"
       ]
     },
     "PATCH /debts/:id": {
@@ -18,6 +19,7 @@ export const FIELD_CONTRACT = {
         "principal",
         "rate",
         "remark",
+        "rev",
         "start_date",
         "status",
         "term_months"
@@ -30,6 +32,7 @@ export const FIELD_CONTRACT = {
         "no",
         "party",
         "remark",
+        "rev",
         "tax"
       ]
     },
@@ -37,6 +40,7 @@ export const FIELD_CONTRACT = {
       "fields": [
         "amount",
         "category",
+        "expect_amount",
         "remark"
       ]
     },
@@ -80,7 +84,8 @@ export const FIELD_CONTRACT = {
     "PATCH /prepaids/:id": {
       "fields": [
         "active",
-        "name"
+        "name",
+        "rev"
       ]
     },
     "PATCH /quotes/:id": {
@@ -91,13 +96,15 @@ export const FIELD_CONTRACT = {
         "party",
         "price",
         "qty",
+        "rev",
         "valid_days"
       ]
     },
     "PATCH /recon-log/:id": {
       "fields": [
         "done",
-        "note"
+        "note",
+        "rev"
       ]
     },
     "POST /accounts": {
