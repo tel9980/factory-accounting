@@ -665,7 +665,7 @@ const plOf = async (db, mm, opts) => {
     cost: costAccrual, cost_cash: cashOut, writeoff: woAr, writeoff_ap: woAp, writeoff_net: wo, mat_buy: matBuy,
     // 料算两遍的提示：单子上填了材料成本，同时又拿现金买了料记为「材料」支出 —— 两边都进成本就重了。
     // 系统不会自动替你减（谁该算哪边只有你知道），但必须说出来，否则成本永远偏高还查不到。
-    cost_hint: (mat > 0 && matBuy > 0) ? `本月单子上填的材料成本 ¥${mat}，另外还记了「材料/采购」类现金支出 ¥${matBuy}。如果这些料已经算在单子的材料成本里，成本就重复了 —— 单子上填的料如果是现钱买的，这里那笔支出应该只记「没进单子的料」或者干脆不记。` : '',
+    cost_hint: (mat > 0 && matBuy > 0) ? `本月单子上填的材料成本 ${moneyT(mat)}，另外还记了「材料/采购」类现金支出 ${moneyT(matBuy)}。如果这些料已经算在单子的材料成本里，成本就重复了 —— 单子上填的料如果是现钱买的，这里那笔支出应该只记「没进单子的料」或者干脆不记。` : '',
     profit, margin: income > 0 ? round2((profit / income) * 100) : 0,
     profit_accrual: profitAccrual, profit_cash: profitCash,
     cash_in_op: cashInOp, cash_out_op: cashOutOp, tax_in: taxIn, tax_out: taxOut,
@@ -1716,14 +1716,14 @@ app.get('/account-recon', async (c) => {
   const totalIn = round2(rows.reduce((a, r) => a + r.income, 0) + noIn)
   const totalOut = round2(rows.reduce((a, r) => a + r.outcome, 0) + noOut)
   const issues = []
-  if (noN > 0) issues.push({ tone: 'warn', text: `有 ${noN} 笔流水没记是哪个账户（收 ¥${noIn}／付 ¥${noOut}）。账户余额里先算进了「${(accs[0] && accs[0].name) || '第一个账户'}」，最好补一下（流水 → 改）` })
-  rows.forEach((r) => { if (r.balance < 0) issues.push({ tone: 'bad', text: `${r.name} 现在是 −¥${Math.abs(r.balance)}：这个账户记的钱比实际多，去流水里核对几笔` }) })
+  if (noN > 0) issues.push({ tone: 'warn', text: `有 ${noN} 笔流水没记是哪个账户（收 ${moneyT(noIn)}／付 ${moneyT(noOut)}）。账户余额里先算进了「${(accs[0] && accs[0].name) || '第一个账户'}」，最好补一下（流水 → 改）` })
+  rows.forEach((r) => { if (r.balance < 0) issues.push({ tone: 'bad', text: `${r.name} 现在是 −${moneyT(Math.abs(r.balance))}：这个账户记的钱比实际多，去流水里核对几笔` }) })
   const paidS = round2(num(paidR && paidR.s))
   const flowS = round2(num(flowR && flowR.s))
   const gap = round2(flowS - paidS)
-  if (Math.abs(gap) >= 0.01) issues.push({ tone: 'warn', text: `收款流水共 ¥${flowS}，其中挂单据的 ¥${paidS}，另外 ¥${gap} 是预收款/借款这类没有对应单据的（正常），如果多出来的记不清是啥，去流水里看一眼` })
+  if (Math.abs(gap) >= 0.01) issues.push({ tone: 'warn', text: `收款流水共 ${moneyT(flowS)}，其中挂单据的 ${moneyT(paidS)}，另外 ${moneyT(gap)} 是预收款/借款这类没有对应单据的（正常），如果多出来的记不清是啥，去流水里看一眼` })
   if (failed) issues.unshift({ tone: 'bad', text: `有 ${failed} 项数据没取到（网络或数据库瞬时错误），下面的数字可能不全，刷新再看一次` })
-  const text = (mode === 'day' ? `${date} 收付` : `${month} 收付`) + '：收 ¥' + totalIn + '（' + rows.reduce((a, r) => a + r.in_n, 0) + ' 笔）、付 ¥' + totalOut + '\n' +
+  const text = (mode === 'day' ? `${date} 收付` : `${month} 收付`) + '：收 ' + moneyT(totalIn) + '（' + rows.reduce((a, r) => a + r.in_n, 0) + ' 笔）、付 ' + moneyT(totalOut) + '\n' +
     (rows.length ? rows.map((r) => `${r.name}：收 ${r.income}／付 ${r.outcome}，余额 ${r.balance}`).join('\n') : '还没有资金账户') +
     (issues.length ? '\n要注意：\n' + issues.map((i) => '· ' + i.text).join('\n') : '\n各账户都对得上 ✓')
   return c.json({ ok: true, mode, label, from, to, rows, no_acc: { in: noIn, out: noOut, n: noN }, total_in: totalIn, total_out: totalOut, total_net: round2(totalIn - totalOut), paid_doc: paidS, paid_flow: flowS, failed, issues, text })
@@ -1768,7 +1768,7 @@ app.get('/access-guide', async (c) => {
       '② 看他最近记了什么，把可疑的核对一遍（设置 → 查看员工最近记了什么）',
       num(noDue && noDue.n) > 0 ? '③ 有 ' + num(noDue.n) + ' 张单没写到期日：点「单位 → 账期」补上，不然不会提醒你收钱' : '③ 单据到期日都齐了（没有漏填的）',
       '④ 如果他见过老板口令：改一次老板口令（设置 → 改口令），并把恢复码重设（旧纸作废）',
-      '⑤ 应交待：未收 ' + round2(num(openAr && openAr.amt)) + ' 元（' + num(openAr && openAr.n) + ' 单）、应付 ' + round2(num(openAp && openAp.amt)) + ' 元（' + num(openAp && openAp.n) + ' 单）；点「账本交接包」把现状打成一张纸',
+      '⑤ 应交待：未收 ' + moneyT(openAr && openAr.amt) + '（' + num(openAr && openAr.n) + ' 单）、应付 ' + moneyT(openAp && openAp.amt) + '（' + num(openAp && openAp.n) + ' 单）；点「账本交接包」把现状打成一张纸',
       '⑥ 最后备份一次并结掉这个月的账（报表 → 月底收尾）',
     ] },
   ]
@@ -2392,7 +2392,7 @@ app.get('/supply-price', async (c) => {
       party: r.party, cnt: num(r.cnt), total: round2(num(r.total)), avg: round2(num(r.avg)),
       max: round2(num(r.max)), min: round2(num(r.min)), last_day: r.last_day, bar: Math.min(100, Math.round(num(r.total) / Math.max(1, num(rows[0] && rows[0].total)) * 100))
     }))
-    return c.json({ ok: true, count: list.length, rows: list, text: list.length ? '按采购额排：' + list.slice(0, 5).map((r) => r.party + ' ¥' + r.total).join('、') : '还没有采购记录。' })
+    return c.json({ ok: true, count: list.length, rows: list, text: list.length ? '按采购额排：' + list.slice(0, 5).map((r) => r.party + ' ' + moneyT(r.total)).join('、') : '还没有采购记录。' })
   }
   const q = (await db.prepare('SELECT id, amount, remark, substr(created_at,1,10) day FROM payables WHERE supplier=? ORDER BY id DESC LIMIT 30').bind(party).all().catch(() => ({ results: [] }))).results || []
   const amts = q.map((x) => num(x.amount))
@@ -2404,16 +2404,16 @@ app.get('/supply-price', async (c) => {
   let hint = ''
   if (amount > 0 && histAvg > 0) {
     pct = Math.round((amount - histAvg) / histAvg * 1000) / 10
-    hint = Math.abs(pct) < 10 ? '和这家平时的价位差不多（平均 ¥' + round2(histAvg) + '）'
-      : pct > 0 ? '比这家平时贵 ' + pct + '%（平均 ¥' + round2(histAvg) + '）——是不是涨了价，或者这批料好一点？'
-        : '比这家平时便宜 ' + (-pct) + '%（平均 ¥' + round2(histAvg) + '），可以问一句为什么'
+    hint = Math.abs(pct) < 10 ? '和这家平时的价位差不多（平均 ' + moneyT(histAvg) + '）'
+      : pct > 0 ? '比这家平时贵 ' + pct + '%（平均 ' + moneyT(histAvg) + '）——是不是涨了价，或者这批料好一点？'
+        : '比这家平时便宜 ' + (-pct) + '%（平均 ' + moneyT(histAvg) + '），可以问一句为什么'
   }
   const rows = q.slice(0, 8).map((x) => ({ id: num(x.id), day: x.day, amount: round2(num(x.amount)), remark: x.remark || '' }))
   return c.json({
     ok: true, party, cnt, avg: round2(avg), hist_avg: round2(histAvg),
     max: cnt ? round2(Math.max(...amts)) : 0, min: cnt ? round2(Math.min(...amts)) : 0,
     last: cnt ? round2(amts[0]) : 0, amount: round2(amount), pct, hint, rows,
-    text: cnt ? '「' + party + '」共 ' + cnt + ' 笔采购，平均 ¥' + round2(avg) + '（最高 ¥' + round2(Math.max(...amts)) + '、最低 ¥' + round2(Math.min(...amts)) + '）。' + (hint ? hint : '') : '「' + party + '」还没有采购记录，这是第一笔。'
+    text: cnt ? '「' + party + '」共 ' + cnt + ' 笔采购，平均 ' + moneyT(avg) + '（最高 ' + moneyT(Math.max(...amts)) + '、最低 ' + moneyT(Math.min(...amts)) + '）。' + (hint ? hint : '') : '「' + party + '」还没有采购记录，这是第一笔。'
   })
 })
 
@@ -2719,7 +2719,7 @@ app.post('/material-moves', async (c) => {
     await mmRelease()
     return c.json({ error: `「${name}」库存刚刚被别人领走了，现在只剩 ${round2(num(agg && agg.left))}，请刷新后再记`, code: 'over_out', left: round2(num(agg && agg.left)) }, 409)
   }
-  await logAudit(db, kind === 'out' ? '材料领用' : '材料进货', name, `${name} ${kind === 'out' ? '领' : '进'} ${qty}${amount > 0 ? ' ¥' + amount : ''}`, '', act(c))
+  await logAudit(db, kind === 'out' ? '材料领用' : '材料进货', name, `${name} ${kind === 'out' ? '领' : '进'} ${qty}${amount > 0 ? ' ' + moneyT(amount) : ''}`, '', act(c))
   await opMark(db, cidMM, 'material-move', 0)
   const agg2 = await db.prepare("SELECT SUM(CASE WHEN kind='in' THEN qty ELSE -qty END) AS left FROM material_moves WHERE material=?").bind(name).first()
   return c.json({ ok: true, left: round2(num(agg2 && agg2.left)) })
@@ -2770,7 +2770,7 @@ app.get('/frame-prices', async (c) => {
   const rows = ((q && q.results) || []).map((r) => ({
     id: r.id, party: r.party || '', item: r.item || '（全部产品）', price: round2(num(r.price)), unit: r.unit || '件',
     start_date: String(r.start_date || '').slice(0, 10), end_date: String(r.end_date || '').slice(0, 10), note: r.note || '',
-    text: `${r.party} · ${r.item || '全部产品'}：${round2(num(r.price))} 元/${r.unit || '件'}${r.note ? '（' + r.note + '）' : ''}`
+    text: `${r.party} · ${r.item || '全部产品'}：${numT(round2(num(r.price)))} 元/${r.unit || '件'}${r.note ? '（' + r.note + '）' : ''}`
   }))
   const parts = new Set(rows.map((r) => r.party))
   return c.json({
@@ -2789,7 +2789,7 @@ app.post('/frame-prices', async (c) => {
   if (price <= 0) return c.json({ error: '框架价要大于 0' }, 400)
   await db.prepare('INSERT INTO frame_prices (party, item, price, unit, start_date, end_date, note, active, created_at) VALUES (?,?,?,?,?,?,?,1,?)')
     .bind(party, String(body.item || '').trim(), price, String(body.unit || '件').trim(), toIsoDate(body.start_date) || null, toIsoDate(body.end_date) || null, String(body.note || '').trim(), now()).run()
-  await logAudit(db, '加框架价', party, `${party} ${body.item || '全部'} ¥${price}`, '', act(c))
+  await logAudit(db, '加框架价', party, `${party} ${body.item || '全部'} ${moneyT(price)}`, '', act(c))
   return c.json({ ok: true })
 })
 app.delete('/frame-prices/:id', async (c) => {
@@ -2799,7 +2799,7 @@ app.delete('/frame-prices/:id', async (c) => {
   const r = await db.prepare('SELECT * FROM frame_prices WHERE id=?').bind(id).first()
   if (!r) return c.json({ error: '没有这条框架价' }, 404)
   await db.prepare('UPDATE frame_prices SET active=0 WHERE id=?').bind(id).run()
-  await logAudit(db, '停用框架价', r.party, `${r.party} ${r.item || '全部'} ¥${num(r.price)}`, '', act(c))
+  await logAudit(db, '停用框架价', r.party, `${r.party} ${r.item || '全部'} ${moneyT(num(r.price))}`, '', act(c))
   return c.json({ ok: true })
 })
 app.get('/frame-check', async (c) => {
@@ -2815,7 +2815,7 @@ app.get('/frame-check', async (c) => {
   return c.json({
     ok: true, has: true, frame_price: fp, unit: fr.unit || '件', item: fr.item || '',
     price: round2(price), below,
-    text: `${party} ${fr.item ? '「' + fr.item + '」' : ''}框架价 ${fp} 元/${fr.unit || '件'}${price > 0 ? (below ? `，这单 ${round2(price)} 低了 ${round2(fp - price)}` : `，这单 ${round2(price)} 没低于框架价`) : ''}`
+    text: `${party} ${fr.item ? '「' + fr.item + '」' : ''}框架价 ${numT(fp)} 元/${fr.unit || '件'}${price > 0 ? (below ? `，这单 ${round2(price)} 低了 ${round2(fp - price)}` : `，这单 ${round2(price)} 没低于框架价`) : ''}`
   })
 })
 
@@ -2881,7 +2881,7 @@ app.get('/outsource-book', async (c) => {
   const openAmount = round2(openRows.reduce((t, r) => t + r.price, 0))
   const text = all.length === 0
     ? (month ? `${month} 没有外协记录。` : '还没有外协记录。')
-    : `【外协】（${month || '全部'}）共 ${all.length} 笔、¥${round2(all.reduce((t, r) => t + r.price, 0))}；还压在外面 ${openRows.length} 笔、¥${openAmount}${lateRows.length ? `，其中 ${lateRows.length} 笔已超期` : ''}。`
+    : `【外协】（${month || '全部'}）共 ${all.length} 笔、${moneyT(round2(all.reduce((t, r) => t + r.price, 0)))}；还压在外面 ${openRows.length} 笔、${moneyT(openAmount)}${lateRows.length ? `，其中 ${lateRows.length} 笔已超期` : ''}。`
   return c.json({
     ok: true, today, month, status, count: all.length, amount: round2(all.reduce((t, r) => t + r.price, 0)),
     open_cnt: openRows.length, open_amount: openAmount, late_cnt: lateRows.length,
@@ -2908,7 +2908,7 @@ app.post('/outsource', async (c) => {
   await db.prepare(`INSERT INTO outsourcing (party, order_id, item, qty, price, sent_date, due_date, status, note, by, created_at)
     VALUES (?,?,?,?,?,?,?,'open',?,?,?)`)
     .bind(party, num(body.order_id) || 0, String(body.item || '').trim(), oq, price, sent, due, String(body.note || '').trim(), act(c), created).run()
-  await logAudit(db, '外协发出', party, `${party} ${body.item || ''} ¥${price}`, '', act(c))
+  await logAudit(db, '外协发出', party, `${party} ${body.item || ''} ${moneyT(price)}`, '', act(c))
   return c.json({ ok: true })
 })
 app.post('/outsource/:id/back', async (c) => {
@@ -2933,7 +2933,7 @@ app.delete('/outsource/:id', async (c) => {
   if (!o) return c.json({ error: '没有这条外协记录' }, 404)
   if (await isMonthLocked(db, String(o.created_at || '').slice(0, 7))) return c.json({ error: '该月份已结账锁定' }, 403)
   await db.prepare('DELETE FROM outsourcing WHERE id=?').bind(id).run()
-  await logAudit(db, '删外协记录', o.party, `${o.party} ¥${num(o.price)}`, '', act(c))
+  await logAudit(db, '删外协记录', o.party, `${o.party} ${moneyT(num(o.price))}`, '', act(c))
   return c.json({ ok: true })
 })
 
@@ -2990,7 +2990,7 @@ app.get('/delivery-plan', async (c) => {
   if (rows.length && !overdue && !high) advice.push({ tone: 'ok', text: '这周的活排得开，按顺序做就行' })
   const text = rows.length === 0
     ? `${days} 天内没有要交的活。`
-    : `【这周要交的活 · 到 ${until}】共 ${rows.length} 张，合计 ¥${amount}。${overdue ? `已过期 ${overdue} 张，` : ''}${high ? `要赶 ${high} 张。` : '暂无要赶的。'}`
+    : `【这周要交的活 · 到 ${until}】共 ${rows.length} 张，合计 ${moneyT(amount)}。${overdue ? `已过期 ${overdue} 张，` : ''}${high ? `要赶 ${high} 张。` : '暂无要赶的。'}`
   return c.json({
     ok: true, today, days, until, count: rows.length, amount,
     overdue, high, warn: rows.filter((r) => r.risk === 'warn').length,
@@ -3155,16 +3155,16 @@ app.get('/rework-book', async (c) => {
   const advice = []
   if (!rows.length) advice.push({ tone: 'ok', text: `${period}没有记过返工、报废或客诉 👏 如果真没出过问题，说明活做得稳。` })
   else {
-    advice.push({ tone: total > 0 ? 'bad' : 'warn', text: `${period}返工/报废/客诉 ${rows.length} 笔，损失 ¥${total}` + (income > 0 ? `，相当于接单额 ¥${income} 的 ${pct}%` : '') + '。' })
-    if (topReason) advice.push({ tone: 'warn', text: `最常出的问题是「${topReason.reason}」：${topReason.count} 次，¥${topReason.amount}。这个环节开工前多看一眼，比返工省钱。` })
-    if (faultSelf > 0) advice.push({ tone: 'warn', text: `其中自己做坏占 ¥${faultSelf}——要么是赶工，要么是没看清图纸；同一道工序反复出问题，就该换做法或者换人带一下。` })
-    if (topParty) advice.push({ tone: 'info', text: `亏得最多的是 ${topParty.party}：${topParty.count} 次 ¥${topParty.amount}。这家要求是不是特别细？下次报价把返工风险算进去。` })
+    advice.push({ tone: total > 0 ? 'bad' : 'warn', text: `${period}返工/报废/客诉 ${rows.length} 笔，损失 ${moneyT(total)}` + (income > 0 ? `，相当于接单额 ${moneyT(income)} 的 ${pct}%` : '') + '。' })
+    if (topReason) advice.push({ tone: 'warn', text: `最常出的问题是「${topReason.reason}」：${topReason.count} 次，${moneyT(topReason.amount)}。这个环节开工前多看一眼，比返工省钱。` })
+    if (faultSelf > 0) advice.push({ tone: 'warn', text: `其中自己做坏占 ${moneyT(faultSelf)}——要么是赶工，要么是没看清图纸；同一道工序反复出问题，就该换做法或者换人带一下。` })
+    if (topParty) advice.push({ tone: 'info', text: `亏得最多的是 ${topParty.party}：${topParty.count} 次 ${moneyT(topParty.amount)}。这家要求是不是特别细？下次报价把返工风险算进去。` })
   }
   const text = [
     `【${(await getTitle(db)).title}】${period} 返工/报废/客诉`,
-    `共 ${rows.length} 笔，损失 ¥${total}` + (income > 0 ? `（占接单额 ${pct}%）` : ''),
-    ...Object.values(byKind).filter((k) => k.count).map((k) => `· ${k.label}：${k.count} 笔 ¥${k.amount}`),
-    ...Object.values(byFault).filter((f) => f.count).map((f) => `· ${f.label}：${f.count} 笔 ¥${f.amount}`),
+    `共 ${rows.length} 笔，损失 ${moneyT(total)}` + (income > 0 ? `（占接单额 ${pct}%）` : ''),
+    ...Object.values(byKind).filter((k) => k.count).map((k) => `· ${k.label}：${k.count} 笔 ${moneyT(k.amount)}`),
+    ...Object.values(byFault).filter((f) => f.count).map((f) => `· ${f.label}：${f.count} 笔 ${moneyT(f.amount)}`),
     ...advice.map((a) => '· ' + a.text)
   ].join('\n')
   return c.json({
@@ -3191,7 +3191,7 @@ app.post('/rework', async (c) => {
   await db.prepare('INSERT INTO reworks (kind, date, month, party, order_id, item, qty, cost, reason, fault, fix, note, by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(kind, day, mm, party, num(body.order_id), String(body.item || ''), num(body.qty), cost,
       String(body.reason || ''), RW_FAULT[body.fault] ? body.fault : '', String(body.fix || ''), String(body.note || ''), act(c), now()).run()
-  await logAudit(db, '记' + RW_KIND[kind], party || '—', `${RW_KIND[kind]} ¥${cost} ${body.reason || ''}`, '', act(c))
+  await logAudit(db, '记' + RW_KIND[kind], party || '—', `${RW_KIND[kind]} ${moneyT(cost)} ${body.reason || ''}`, '', act(c))
   return c.json({ ok: true })
 })
 
@@ -3298,7 +3298,7 @@ app.get('/wage-rates', async (c) => {
   const rows = (results || []).map((r) => ({
     id: r.id, worker: r.worker || '', item: r.item || '', process: r.process || '',
     rate: num(r.rate), unit: r.unit || '件', active: num(r.active, 1),
-    text: `${r.worker || '（通用）'}${r.item ? ' · ' + r.item : ''}${r.process ? ' · ' + r.process : ''}：${num(r.rate)} 元/${r.unit || '件'}`
+    text: `${r.worker || '（通用）'}${r.item ? ' · ' + r.item : ''}${r.process ? ' · ' + r.process : ''}：${numT(num(r.rate))} 元/${r.unit || '件'}`
   }))
   return c.json({ ok: true, rows, count: rows.length, units: WAGE_UNITS, text: rows.length ? `一共 ${rows.length} 条单价` : '还没设单价，先加一条「谁·干什么活·一件多少钱」' })
 })
@@ -3312,7 +3312,7 @@ app.post('/wage-rates', async (c) => {
   if (num(body.rate) <= 0) return c.json({ error: '一件多少钱要大于 0' }, 400)
   await db.prepare('INSERT INTO wage_rates (worker, item, process, rate, unit, active, created_at) VALUES (?,?,?,?,?,1,?)')
     .bind(worker, String(body.item || '').trim(), String(body.process || '').trim(), num(body.rate), String(body.unit || '件'), now()).run()
-  await logAudit(db, '设计件单价', worker, `${worker} ${body.item || ''} ${body.process || ''} ¥${num(body.rate)}/${body.unit || '件'}`, '', act(c))
+  await logAudit(db, '设计件单价', worker, `${worker} ${body.item || ''} ${body.process || ''} ${moneyT(num(body.rate))}/${body.unit || '件'}`, '', act(c))
   return c.json({ ok: true })
 })
 
@@ -3339,7 +3339,7 @@ app.get('/wage-records', async (c) => {
     amount: num(r.amount), note: r.note || '', by: r.by || ''
   }))
   const total = rows.reduce((s, r) => s + r.amount, 0)
-  return c.json({ ok: true, month: mm, rows, count: rows.length, total: Math.round(total * 100) / 100, text: rows.length ? `${mm} 记了 ${rows.length} 笔工，合计 ¥${Math.round(total * 100) / 100}` : `${mm} 还没记工` })
+  return c.json({ ok: true, month: mm, rows, count: rows.length, total: Math.round(total * 100) / 100, text: rows.length ? `${mm} 记了 ${rows.length} 笔工，合计 ${moneyT(Math.round(total * 100) / 100)}` : `${mm} 还没记工` })
 })
 
 app.post('/wage-records', async (c) => {
@@ -3379,7 +3379,7 @@ app.post('/wage-records', async (c) => {
     await db.batch(stmts.slice(i, i + D1_MAX_STMTS))
   }
   const sum = centsSum(okList, (r) => r.amount)
-  await logAudit(db, '记工', okList[0].worker, `${okList.length} 条，合计 ¥${centsSum(okList, (r) => r.amount)}`, '', act(c))
+  await logAudit(db, '记工', okList[0].worker, `${okList.length} 条，合计 ${moneyT(centsSum(okList, (r) => r.amount))}`, '', act(c))
   return c.json({ ok: true, added: okList.length, total: centsSum(okList, (r) => r.amount), errors: errs })
 })
 
@@ -3446,10 +3446,10 @@ app.get('/payroll', async (c) => {
   const p = await payrollOf(db, mm)
   const locked = await isMonthLocked(db, mm)
   const unpaid = p.rows.filter((r) => r.left > 0.005)
-  const ddTxt = p.deduct_total > 0.005 ? `，扣宿舍水电等 ¥${p.deduct_total}，实发 ¥${p.net_total}` : ''
+  const ddTxt = p.deduct_total > 0.005 ? `，扣宿舍水电等 ${moneyT(p.deduct_total)}，实发 ${moneyT(p.net_total)}` : ''
   const text = !p.rows.length
     ? `${mm} 还没有记工记录。先在下面「记一笔工」填：今天谁、干了什么活、多少件。`
-    : `${mm} ${p.people} 人记工，应发 ¥${p.total}${ddTxt}，已发 ¥${p.paid_total}，还差 ¥${p.left_total}` + (unpaid.length ? `（${unpaid.map((r) => r.worker).join('、')} 还没发完）` : '，都发完了 ✓')
+    : `${mm} ${p.people} 人记工，应发 ${moneyT(p.total)}${ddTxt}，已发 ${moneyT(p.paid_total)}，还差 ${moneyT(p.left_total)}` + (unpaid.length ? `（${unpaid.map((r) => r.worker).join('、')} 还没发完）` : '，都发完了 ✓')
   return c.json({ ok: true, ...p, locked, unpaid_cnt: unpaid.length, text })
 })
 
@@ -3548,7 +3548,7 @@ app.post('/payroll/pay', async (c) => {
   }
   await opMark(db, cidW, 'payroll-pay', 0)
   const sum = centsSum(done, (d) => d.amount)
-  await logAudit(db, '发工资', done.map((d) => d.worker).join('、'), `${mm} 共 ¥${centsSum(done, (d) => d.amount)}`, '', act(c))
+  await logAudit(db, '发工资', done.map((d) => d.worker).join('、'), `${mm} 共 ${moneyT(centsSum(done, (d) => d.amount))}`, '', act(c))
   return c.json({ ok: true, paid: done.map((d) => ({ worker: d.worker, amount: d.amount })), total: centsSum(done, (d) => d.amount) })
 })
 
@@ -3593,7 +3593,7 @@ app.post('/wage-deducts', async (c) => {
       .bind(mm, w, kind, round2(amt), String(b.remark || ''), act(c), ts).run()
     done.push({ id: r.meta && r.meta.last_row_id, worker: w, amount: round2(amt) })
   }
-  await logAudit(db, '工资扣款', done.map((d) => d.worker).join('、'), `${mm} ${kind} 每人 ¥${round2(amt)}`, '', act(c))
+  await logAudit(db, '工资扣款', done.map((d) => d.worker).join('、'), `${mm} ${kind} 每人 ${moneyT(round2(amt))}`, '', act(c))
   return c.json({ ok: true, added: done.length, rows: done, month: mm })
 })
 
@@ -3604,7 +3604,7 @@ app.delete('/wage-deducts/:id', async (c) => {
   if (!row) return c.json({ error: '没找到这条扣款' }, 404)
   if (await isMonthLocked(db, String(row.month || ''))) return c.json({ error: `${row.month} 已结账锁定，先解锁再改` }, 403)
   await db.prepare('DELETE FROM wage_deduct WHERE id=?').bind(id).run()
-  await logAudit(db, '删工资扣款', row.worker, `${row.month} ${row.kind} ¥${round2(num(row.amount))}`, '', act(c))
+  await logAudit(db, '删工资扣款', row.worker, `${row.month} ${row.kind} ${moneyT(round2(num(row.amount)))}`, '', act(c))
   return c.json({ ok: true })
 })
 
@@ -3715,41 +3715,41 @@ app.get('/cash-forecast', async (c) => {
       note: '已经过了约定日期，越早安排越好' + (apOver && apOver.oldest ? '，最早 ' + String(apOver.oldest).slice(0, 10) + ' 就到期了' : '') }] : []),
     ...(arOvN ? [{ k: 'ar_over', label: '已逾期没收回（' + arOvN + ' 笔）', amount: arOvT,
       note: '逾期不等于收不到，催回来就是现金；这里没把它算进「该收」' }] : []),
-    { k: 'safe', label: '就算一分钱收不回，够不够付', amount: safe, note: safe >= 0 ? '够，余 ' + round2(safe) + ' 元' : '差 ' + round2(-safe) + ' 元' },
-    { k: 'opt', label: '应收都按时到账的话', amount: optimistic, note: optimistic >= 0 ? '够，余 ' + round2(optimistic) + ' 元' : '还差 ' + round2(-optimistic) + ' 元' }
+    { k: 'safe', label: '就算一分钱收不回，够不够付', amount: safe, note: safe >= 0 ? '够，余 ' + numT(safe) + ' 元' : '差 ' + numT(-safe) + ' 元' },
+    { k: 'opt', label: '应收都按时到账的话', amount: optimistic, note: optimistic >= 0 ? '够，余 ' + numT(optimistic) + ' 元' : '还差 ' + numT(-optimistic) + ' 元' }
   ]
   let advice = ''
   if (failed.length) advice = '这次没算出来（' + failed.length + ' 项数据没拉到），别照着下面的数字安排周转，过一会儿再点一次。'
-  else if (!cash && !arT && !apT) advice = '这几天没有要收要付的款，账上现金 ' + cash + ' 元。'
+  else if (!cash && !arT && !apT) advice = '这几天没有要收要付的款，账上现金 ' + numT(cash) + ' 元。'
   else if (safe < 0) {
     const t0 = (apTop.results || [])[0]
     const a0 = (arTop.results || [])[0]
-    advice = '这 ' + days + ' 天要付 ' + mustPay + ' 元，账上只有 ' + cash + ' 元，差 ' + round2(-safe) + ' 元。'
-    if (a0) advice += '先把 ' + a0.party + ' 的 ' + round2(num(a0.left_amt)) + ' 元催回来（' + a0.due + ' 到期）。'
+    advice = '这 ' + days + ' 天要付 ' + numT(mustPay) + ' 元，账上只有 ' + numT(cash) + ' 元，差 ' + numT(-safe) + ' 元。'
+    if (a0) advice += '先把 ' + a0.party + ' 的 ' + numT(num(a0.left_amt)) + ' 元催回来（' + a0.due + ' 到期）。'
     if (t0) advice += '实在来不及，和 ' + t0.party + ' 说一声晚几天付。'
   } else if (optimistic < 0) {
-    advice = '账上够付，但要把该收的 ' + arT + ' 元收回来才周转得开——现在账上 ' + cash + ' 元，要付 ' + mustPay + ' 元。'
+    advice = '账上够付，但要把该收的 ' + numT(arT) + ' 元收回来才周转得开——现在账上 ' + numT(cash) + ' 元，要付 ' + numT(mustPay) + ' 元。'
   } else {
-    advice = '这 ' + days + ' 天的钱够用：账上 ' + cash + ' 元，要付 ' + mustPay + ' 元，还要收 ' + arT + ' 元。'
+    advice = '这 ' + days + ' 天的钱够用：账上 ' + numT(cash) + ' 元，要付 ' + numT(mustPay) + ' 元，还要收 ' + numT(arT) + ' 元。'
   }
   const ovNote = (apOvN || arOvN)
-    ? '\n另外：' + (apOvN ? '有 ' + apOvT + ' 元应付已经逾期（' + apOvN + ' 笔），这部分是眼下最急的' : '')
+    ? '\n另外：' + (apOvN ? '有 ' + numT(apOvT) + ' 元应付已经逾期（' + apOvN + ' 笔），这部分是眼下最急的' : '')
       + (apOvN && arOvN ? '；' : '')
-      + (arOvN ? '有 ' + arOvT + ' 元应收已经逾期（' + arOvN + ' 笔），最久的 ' + String((arOver && arOver.oldest) || '').slice(0, 10) + ' 就到期了 —— 催回来比等新单快' : '')
+      + (arOvN ? '有 ' + numT(arOvT) + ' 元应收已经逾期（' + arOvN + ' 笔），最久的 ' + String((arOver && arOver.oldest) || '').slice(0, 10) + ' 就到期了 —— 催回来比等新单快' : '')
     : ''
   const ndArN = num(noDue && noDue.ar_n)
   const ndApN = num(noDue && noDue.ap_n)
   const ndArT = round2(num(noDue && noDue.ar_t))
   const ndApT = round2(num(noDue && noDue.ap_t))
-  const noDueNote = (ndArN || ndApN) ? '另有没约定日期的欠款' + (ndArN ? '：客户欠 ' + ndArT + ' 元（' + ndArN + ' 笔）' : '') + (ndApN ? '：欠供应商 ' + ndApT + ' 元（' + ndApN + ' 笔）' : '') + '，想排进计划就给这些单补个到期日。' : ''
+  const noDueNote = (ndArN || ndApN) ? '另有没约定日期的欠款' + (ndArN ? '：客户欠 ' + numT(ndArT) + ' 元（' + ndArN + ' 笔）' : '') + (ndApN ? '；欠供应商 ' + numT(ndApT) + ' 元（' + ndApN + ' 笔）' : '') + '，想排进计划就给这些单补个到期日。' : ''
   // 第 45 轮：现金是负数时，下面那套「够不够付」的推算全是错的起点 ——
   // 账上不可能真有 -19 万，通常是「收款记了但账户选错」「支出记了两次」「期初余额填错」。
   // 以前照样输出「先催 XX 的 1150 元」，等于拿一个假数字教老板做决定。这里先把话说破。
   const cashNeg = num(cash) < 0
   const cashNegNote = cashNeg
-    ? '\n⚠ 账上现金是负的（¥' + cash + '）—— 这不像真欠钱，多半是：有收款没记、支出重复记了、或者账户期初余额填错了。先把账户余额对一遍（电脑填表 → 账户），下面的推算是按现在这个数算的。'
+    ? '\n⚠ 账上现金是负的（' + moneyT(cash) + '）—— 这不像真欠钱，多半是：有收款没记、支出重复记了、或者账户期初余额填错了。先把账户余额对一遍（电脑填表 → 账户），下面的推算是按现在这个数算的。'
     : ''
-  const text = '【这 ' + days + ' 天的钱够不够】\n账上现金 ¥' + cash + cashNegNote + '\n' + days + ' 天内该收 ¥' + arT + '，该付 ¥' + mustPay + (apOvT ? '（含已逾期 ' + apOvT + '）' : '') + '\n' + advice + ovNote + (noDueNote ? '\n' + noDueNote : '') + (dailyNet ? '\n（近 90 天平均每天净流入 ¥' + dailyNet + '）' : '')
+  const text = '【这 ' + days + ' 天的钱够不够】\n账上现金 ' + moneyT(cash) + cashNegNote + '\n' + days + ' 天内该收 ' + moneyT(arT) + '，该付 ' + moneyT(mustPay) + (apOvT ? '（含已逾期 ' + moneyT(apOvT) + '）' : '') + '\n' + advice + ovNote + (noDueNote ? '\n' + noDueNote : '') + (dailyNet ? '\n（近 90 天平均每天净流入 ' + moneyT(dailyNet) + '）' : '')
   return c.json({ ok: true, failed: failed.length > 0, days, today, cash, ar_due: arT, ap_due: apT, ar_no_due: ndArT, ap_no_due: ndApT, ar_no_due_n: ndArN, ap_no_due_n: ndApN, no_due_note: noDueNote, safe, optimistic, daily_net: dailyNet, ar_n: num(arDue && arDue.n), ap_n: num(apDue && apDue.n),
     ar_overdue: arOvT, ar_overdue_n: arOvN, ap_overdue: apOvT, ap_overdue_n: apOvN,
     must_pay: mustPay, ar_top: arTop.results || [], ap_top: apTop.results || [], rows, advice, text,
@@ -3854,13 +3854,13 @@ app.get('/statement-batch', async (c) => {
     const newAmt = round2(num(newMap[r.party]))
     const lines = isAr
       ? [`${r.party}，对一下账：`,
-         `到 ${today}，还有 ${num(r.n)} 笔加工费没结，共 ${left} 元。`,
-         newAmt > 0 ? `其中 ${month} 月新做 ${newAmt} 元。` : '',
+         `到 ${today}，还有 ${num(r.n)} 笔加工费没结，共 ${numT(left)} 元。`,
+         newAmt > 0 ? `其中 ${month} 月新做 ${numT(newAmt)} 元。` : '',
          over > 0 ? `最早一笔已超期 ${over} 天，麻烦安排一下。` : '',
          '明细我发你对账单，有对不上的地方跟我说，我改。']
       : [`${r.party}，对一下账：`,
-         `到 ${today}，还有 ${num(r.n)} 笔货款没付，共 ${left} 元。`,
-         newAmt > 0 ? `其中 ${month} 月新增 ${newAmt} 元。` : '',
+         `到 ${today}，还有 ${num(r.n)} 笔货款没付，共 ${numT(left)} 元。`,
+         newAmt > 0 ? `其中 ${month} 月新增 ${numT(newAmt)} 元。` : '',
          over > 0 ? `最早一笔已到期 ${over} 天。` : '',
          '麻烦确认一下金额，有出入我这边改。']
     const sent = sentMap[norm(r.party)] || { times: 0, last: '' }
@@ -3871,13 +3871,13 @@ app.get('/statement-batch', async (c) => {
   rows.sort((a, b) => b.left - a.left)
   const total = round2(rows.reduce((s, x) => s + x.left, 0))
   const allText = rows.length
-    ? (isAr ? `【对账提醒】到 ${today}，共 ${rows.length} 家还欠加工费，合计 ${total} 元：\n` : `【对账提醒】到 ${today}，共 ${rows.length} 家还欠货款，合计 ${total} 元：\n`)
-      + rows.map((x) => `${x.party}：${x.left} 元（${x.cnt} 笔${x.overdue_days ? `，最早超 ${x.overdue_days} 天` : ''}）`).join('\n')
+    ? (isAr ? `【对账提醒】到 ${today}，共 ${rows.length} 家还欠加工费，合计 ${numT(total)} 元：\n` : `【对账提醒】到 ${today}，共 ${rows.length} 家还欠货款，合计 ${numT(total)} 元：\n`)
+      + rows.map((x) => `${x.party}：${numT(x.left)} 元（${x.cnt} 笔${x.overdue_days ? `，最早超 ${x.overdue_days} 天` : ''}）`).join('\n')
     : (isAr ? '没有欠加工费的客户，账是清的。' : '没有欠货款的供应商，账是清的。')
   const unsent = rows.filter((x) => !x.sent_this_month)
   const unsentTotal = round2(unsent.reduce((s2, x) => s2 + x.left, 0))
   const sentNote = rows.length
-    ? `${month} 已发 ${rows.length - unsent.length} 家，还没发 ${unsent.length} 家${unsent.length ? `（欠 ${unsentTotal} 元）` : ''}`
+    ? `${month} 已发 ${rows.length - unsent.length} 家，还没发 ${unsent.length} 家${unsent.length ? `（欠 ${numT(unsentTotal)} 元）` : ''}`
     : ''
   return c.json({ ok: true, type, month, count: rows.length, total, rows, all_text: allText,
     sent_count: rows.length - unsent.length, unsent_count: unsent.length, unsent_total: unsentTotal, sent_note: sentNote })
@@ -4181,7 +4181,7 @@ async function handoverData(db, env) {
   const rowLine = (r, isAr) => {
     const p = pmap[norm(r.party)] || {}
     const d = daysSince(r.oldest)
-    return `${r.party}：${isAr ? '欠' : '应付'} ¥${round2(num(r.amt))}（${num(r.n)} 笔${d ? '，最久 ' + d + ' 天' : ''}）${p.phone ? ' 电话 ' + p.phone : ''}${p.contact ? ' 对接 ' + p.contact : ''}`
+    return `${r.party}：${isAr ? '欠' : '应付'} ${moneyT(round2(num(r.amt)))}（${num(r.n)} 笔${d ? '，最久 ' + d + ' 天' : ''}）${p.phone ? ' 电话 ' + p.phone : ''}${p.contact ? ' 对接 ' + p.contact : ''}`
   }
   const sections = []
   sections.push({ title: '一、这本账是什么', lines: [
@@ -4192,12 +4192,12 @@ async function handoverData(db, env) {
     books.length ? `一共 ${books.length} 本账（互相独立，顶部可切）：` + books.map((b) => `${b.name}（${b.orders} 张单 / ${b.flows} 笔流水）`).join('；') : ''
   ].filter(Boolean) })
   sections.push({ title: '二、现在账上有什么', lines: [
-    `应收未收：${num(arF && arF.cnt)} 笔，共 ¥${arAmt}${arF && arF.oldest && daysSince(arF.oldest) > 0 ? '（最久一笔 ' + daysSince(arF.oldest) + ' 天前）' : ''}`,
-    `应付未付：${num(apF && apF.cnt)} 笔，共 ¥${apAmt}${apF && apF.oldest && daysSince(apF.oldest) > 0 ? '（最久一笔 ' + daysSince(apF.oldest) + ' 天前）' : ''}`,
-    `手头现金：¥${cashTotal}` + (accList.length ? '（' + accList.map((a) => `${a.name} ¥${round2(num(a.balance))}`).join('、') + '）' : ''),
-    `借款（要还的）：¥${round2(num(nw.debt))}　预收款还没抵：¥${adv.in}　预付款还没到货：¥${adv.out}　员工借支没清：¥${round2(num(loanF && loanF.amt))}`,
-    `净资产（现金 + 应收 − 应付 − 借款）：¥${round2(num(nw.net))}`,
-    `已开发票：${num(invF && invF.cnt)} 张，共 ¥${round2(num(invF && invF.amt))}（发票只做台账，不影响收支与利润）`
+    `应收未收：${num(arF && arF.cnt)} 笔，共 ${moneyT(arAmt)}${arF && arF.oldest && daysSince(arF.oldest) > 0 ? '（最久一笔 ' + daysSince(arF.oldest) + ' 天前）' : ''}`,
+    `应付未付：${num(apF && apF.cnt)} 笔，共 ${moneyT(apAmt)}${apF && apF.oldest && daysSince(apF.oldest) > 0 ? '（最久一笔 ' + daysSince(apF.oldest) + ' 天前）' : ''}`,
+    `手头现金：${moneyT(cashTotal)}` + (accList.length ? '（' + accList.map((a) => `${a.name} ${moneyT(round2(num(a.balance)))}`).join('、') + '）' : ''),
+    `借款（要还的）：${moneyT(round2(num(nw.debt)))}　预收款还没抵：${moneyT(adv.in)}　预付款还没到货：${moneyT(adv.out)}　员工借支没清：${moneyT(round2(num(loanF && loanF.amt)))}`,
+    `净资产（现金 + 应收 − 应付 − 借款）：${moneyT(round2(num(nw.net)))}`,
+    `已开发票：${num(invF && invF.cnt)} 张，共 ${moneyT(round2(num(invF && invF.amt)))}（发票只做台账，不影响收支与利润）`
   ] })
   const arTopR = (arTop && arTop.results) || []
   if (arTopR.length) sections.push({ title: '三、欠得最多的客户（先催这几家）', lines: arTopR.map((r) => rowLine(r, true)) })
@@ -4211,7 +4211,7 @@ async function handoverData(db, env) {
   if (num(noDueF && noDueF.n) > 0) todo.push(`有 ${num(noDueF.n)} 张单没约定收付款日（设个默认账期就会自动算）`)
   if (!cashTotal && !accList.some((a) => num(a.opening))) todo.push('账户期初还是 0：把现在手头现金、银行卡余额填上（设置 → 资金账户）')
   const negAcc = accList.filter((a) => num(a.balance) < -0.005)
-  if (negAcc.length) todo.push(`${negAcc.map((a) => a.name).join('、')} 余额是负的（${negAcc.map((a) => a.name + ' ¥' + round2(num(a.balance))).join('、')}）：多半是支出没挂账户、或期初忘了填，先核对一下（设置 → 资金账户）`)
+  if (negAcc.length) todo.push(`${negAcc.map((a) => a.name).join('、')} 余额是负的（${negAcc.map((a) => a.name + ' ' + moneyT(a.balance)).join('、')}）：多半是支出没挂账户、或期初忘了填，先核对一下（设置 → 资金账户）`)
   if (!noteF || !String(noteF.value || '').trim()) todo.push('还没写「交接备注」：谁对接供应商、有什么口头约定，写一句比什么都强')
   sections.push({ title: '六、还没办完的事', lines: todo.length ? todo : ['没有遗留问题，账是干净的。'] })
   sections.push({ title: '七、接手的人怎么用（照着做就行）', lines: [
@@ -4286,6 +4286,27 @@ const escHtml = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (m) => ({ '
 // 用内联 SVG（不占额外请求、不依赖静态资源托管）。
 const FAVICON_LINK = '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 32 32\'%3E%3Crect width=\'32\' height=\'32\' rx=\'7\' fill=\'%231f6feb\'/%3E%3Crect x=\'7\' y=\'9\' width=\'18\' height=\'3\' rx=\'1.5\' fill=\'%23fff\'/%3E%3Crect x=\'7\' y=\'15\' width=\'18\' height=\'3\' rx=\'1.5\' fill=\'%23fff\' opacity=\'.8\'/%3E%3Crect x=\'7\' y=\'21\' width=\'11\' height=\'3\' rx=\'1.5\' fill=\'%23fff\' opacity=\'\'.6\'/%3E%3C/svg%3E">'
 
+// 第 66 轮：同一笔钱在两个地方长两个样子 —— 页面（看账台/老板屏）是 ¥1,234,759.91，
+// 而接口拼出来的文案（一句话汇报、对账单、催款清单、体检提醒）是 ¥1234759.91：
+// 后端当初直接把数字插进模板字符串，页面那边才调 money()。
+// 后果：老板照抄到微信发客户、客户对着对账单逐位数，少一个逗号就差一位（几十万当几万）。
+// 全站文案统一走这个 —— 整数不带小数、有角分才带两位，与老板屏 bossFm 的呈现一致。
+// 注意：必须定义在 fmtMoney 之前、且在文件顶层（放进去会只在该函数内部可见）。
+const moneyT = (x) => {
+  const v = round2(num(x))
+  const a = Math.abs(v)
+  const s = Math.abs(a - Math.round(a)) < 0.005 ? String(Math.round(a)) : a.toFixed(2)
+  return (v < 0 ? '-¥' : '¥') + s.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+// 有些句子是「共 12,345.67 元」这种（数字后面带「元」），不能再用带 ¥ 的 moneyT，
+// 否则会变成「¥12,345.67 元」。这里只做千分位。
+const numT = (x) => {
+  const v = round2(num(x))
+  const a = Math.abs(v)
+  const t = Math.abs(a - Math.round(a)) < 0.005 ? String(Math.round(a)) : a.toFixed(2)
+  return (v < 0 ? '-' : '') + t.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
 const fmtMoney = (v) => {
   // 传进来的可能是 '8,000' / '¥8000' 这种字符串（有些页面直接拼了库里的文本），先洗干净
   const raw = typeof v === 'string' ? v.replace(/[¥￥,\s元]/g, '') : v
@@ -4827,7 +4848,7 @@ app.post('/debts', async (c) => {
   let done
   try { done = await db.batch(st) } catch (e) { noteFail(e, '建借款'); return c.json({ error: '借款没记上，再点一次', code: 'db' }, 500) }
   const id = num(done && done[0] && done[0].meta && done[0].meta.last_row_id)
-  await logAudit(db, '建借款', String(b.lender || ''), `本金 ¥${round2(principal)}`, 'debt:' + id, act(c))
+  await logAudit(db, '建借款', String(b.lender || ''), `本金 ${moneyT(round2(principal))}`, 'debt:' + id, act(c))
   return c.json({ ok: true, id })
 })
 
@@ -4861,7 +4882,7 @@ app.patch('/debts/:id', async (c) => {
     st.push(db.prepare("UPDATE ledger SET amount=? WHERE id=(SELECT MIN(id) FROM ledger WHERE ref_type='debt' AND ref_id=? AND direction='in')").bind(round2(newP), id))
   }
   try { await db.batch(st) } catch (e) { noteFail(e, '改借款'); return c.json({ error: '没改成，再试一次', code: 'db' }, 500) }
-  await logAudit(db, '改借款', String(d.lender || ''), pChanged ? `本金 ¥${round2(num(d.principal))} → ¥${round2(newP)}` : '改了资料', 'debt:' + id, act(c))
+  await logAudit(db, '改借款', String(d.lender || ''), pChanged ? `本金 ${moneyT(round2(num(d.principal)))} → ${moneyT(round2(newP))}` : '改了资料', 'debt:' + id, act(c))
   return c.json({ ok: true })
 })
 
@@ -4902,7 +4923,7 @@ app.delete('/debts/:id', async (c) => {
     db.prepare('DELETE FROM debts WHERE id=?').bind(id)
   ]
   try { await db.batch(st) } catch (e) { noteFail(e, '删借款'); return c.json({ error: '没删掉，再试一次', code: 'db' }, 500) }
-  await logAudit(db, '删借款', String(d.lender || ''), `本金 ¥${round2(num(d.principal))}（已放进回收站，30 天内可以还原）`, 'debt:' + id, act(c))
+  await logAudit(db, '删借款', String(d.lender || ''), `本金 ${moneyT(round2(num(d.principal)))}（已放进回收站，30 天内可以还原）`, 'debt:' + id, act(c))
   return c.json({ ok: true, trash: b, text: '已经删了，放进了回收站（30 天内能还原）' })
 })
 
@@ -4923,7 +4944,7 @@ app.post('/debts/:id/repay', async (c) => {
     const reps0 = (await db.prepare('SELECT * FROM debt_repays WHERE debt_id=?').bind(id).all()).results
     capLeft = num(debtView(d, reps0).remain)
     if (amount > capLeft + 0.005) {
-      return c.json({ error: `这笔借款只剩 ${round2(capLeft)} 元本金没还，还不了 ${round2(amount)} 元（多还的部分请记成「付利息」或改借款本金）`, code: 'too_much' }, 400)
+      return c.json({ error: `这笔借款只剩 ${numT(round2(capLeft))} 元本金没还，还不了 ${numT(round2(amount))} 元（多还的部分请记成「付利息」或改借款本金）`, code: 'too_much' }, 400)
     }
   }
   // 还款记录 + 那笔现金流出必须一起落库，否则「还款记录有了、钱没出去」。
@@ -4947,13 +4968,13 @@ app.post('/debts/:id/repay', async (c) => {
         ]
     const doneRep = await db.batch(stRep)
     if (kind === 'principal' && (!changesOf(doneRep[0]) || !changesOf(doneRep[1]))) {
-      return c.json({ error: `这笔借款只剩 ${round2(capLeft)} 元本金没还（可能刚被别人还过一笔），刷新看一眼`, code: 'too_much' }, 409)
+      return c.json({ error: `这笔借款只剩 ${numT(round2(capLeft))} 元本金没还（可能刚被别人还过一笔），刷新看一眼`, code: 'too_much' }, 409)
     }
   } catch (e) { noteFail(e, '记还款'); return c.json({ error: '没记上，再点一次', code: 'db' }, 500) }
   const reps = (await db.prepare('SELECT * FROM debt_repays WHERE debt_id=?').bind(id).all()).results
   const v = debtView(d, reps)
   if (v.remain <= 0) await db.prepare("UPDATE debts SET status='closed' WHERE id=?").bind(id).run()
-  await logAudit(db, kind === 'principal' ? '还借款本金' : '付借款利息', String(d.lender || ''), `¥${round2(amount)}`, 'debt:' + id, act(c))
+  await logAudit(db, kind === 'principal' ? '还借款本金' : '付借款利息', String(d.lender || ''), `${moneyT(round2(amount))}`, 'debt:' + id, act(c))
   return c.json({ ok: true, remain: v.remain, monthly_interest: v.monthly_interest, closed: v.remain <= 0 })
 })
 
@@ -6209,7 +6230,7 @@ app.get('/price-lookup', async (c) => {
     days_ago: daysSince(last.created_at),
     cnt: num(agg && agg.cnt), avg_price: round2(num(agg && agg.avg_price)),
     min_price: round2(num(agg && agg.min_price)), max_price: round2(num(agg && agg.max_price)),
-    text: `上次给 ${party}${last.item ? ' 的「' + last.item + '」' : ''} 报 ${round2(num(last.price))} 元${num(last.cost) > 0 ? '（成本 ' + round2(num(last.cost)) + '）' : ''}，${daysSince(last.created_at)} 天前`
+    text: `上次给 ${party}${last.item ? ' 的「' + last.item + '」' : ''} 报 ${numT(round2(num(last.price)))} 元${num(last.cost) > 0 ? '（成本 ' + round2(num(last.cost)) + '）' : ''}，${daysSince(last.created_at)} 天前`
   })
 })
 
@@ -6304,7 +6325,7 @@ app.post('/recon-fix', async (c) => {
       cutDone = round2(cutDone + use)
     }
     if (!(cutDone > 0)) return c.json({ error: '这些单都在已结账月份，先解锁再核销' }, 403)
-    await logAudit(db, isAp2 ? '核销应付差额' : '核销应收差额', party, `${party} 对账核销 ¥${cutDone}`)
+    await logAudit(db, isAp2 ? '核销应付差额' : '核销应收差额', party, `${party} 对账核销 ${moneyT(cutDone)}`)
     b.cut_amount = cutDone
     b.cut_left = leftCut
   }
@@ -6313,7 +6334,7 @@ app.post('/recon-fix', async (c) => {
   const state = String(b.state || (mode === 'add' ? 'more' : mode === 'cut' ? 'less' : 'match'))
   // 第 19 轮 B7：这句话会原样印在给客户签字的确认单上（recon_log.note → /recon-print），
   // 以前写「对方对账单上没有」，而看这张纸的正是「对方」。改成第二人称。
-  const note = mode === 'add' ? `补记 ${amount} 元` : (mode === 'cut' ? `核销差额 ${round2(num(b.cut_amount))} 元（您对账单上没有这笔，按您单上的数结清）` : '核对过，不补记')
+  const note = mode === 'add' ? `补记 ${numT(amount)} 元` : (mode === 'cut' ? `核销差额 ${numT(round2(num(b.cut_amount)))} 元（您对账单上没有这笔，按您单上的数结清）` : '核对过，不补记')
   // 已经有这家待处理的核对记录就把它改成已处理，不重复堆一条
   const old = await db.prepare('SELECT id FROM recon_log WHERE month=? AND type=? AND party=? AND done=0 ORDER BY id DESC').bind(month, type, party).first()
   if (old) {
@@ -6333,11 +6354,11 @@ function conclusionText(o) {
   const rec = Array.isArray(o.rec) ? o.rec : []
   const lines = [
     `对账期间：${month}`,
-    `期初${isAp ? '应付' : '应收'}：${open} 元`,
-    `本期新增：${add} 元（${addCnt} 笔）`,
-    `本期${isAp ? '已付' : '已收'}：${paid} 元（${paidCnt} 笔）`,
-    wo > 0 ? `本期核销：${wo} 元` : '',
-    `期末${isAp ? '应付' : '应收'}：${end} 元`,
+    `期初${isAp ? '应付' : '应收'}：${numT(open)} 元`,
+    `本期新增：${numT(add)} 元（${addCnt} 笔）`,
+    `本期${isAp ? '已付' : '已收'}：${numT(paid)} 元（${paidCnt} 笔）`,
+    wo > 0 ? `本期核销：${numT(wo)} 元` : '',
+    `期末${isAp ? '应付' : '应收'}：${numT(end)} 元`,
     rec.length ? '差异处理：' + rec.map((x) => `${x.party} 单上 ${num(x.imported)} / 我这 ${num(x.system)}${x.note ? '（' + x.note + '）' : ''}`).join('；') : ''
   ].filter(Boolean)
   const text = `【对账结论 · ${month}】${party}\n` + lines.slice(1).join('\n') + `\n\n上面这笔数两边对上了就回我一句「对」，我把这期结了。`
@@ -6484,7 +6505,7 @@ app.get('/recon-conclusion', async (c) => {
   return c.json({ ok: true, single: false, month, type, count: rows.length, total_end: totalEnd, unconfirmed, rows, warn,
     log_gap: logFail,
     all_text: rows.map((x) => x.text).join('\n\n'),
-    text: (rows.length ? `这个月有 ${rows.length} 家要出对账结论，期末合计 ${totalEnd} 元，还有 ${unconfirmed} 家没确认。` : '这个月没有要出对账结论的单位。') + warn })
+    text: (rows.length ? `这个月有 ${rows.length} 家要出对账结论，期末合计 ${numT(totalEnd)} 元，还有 ${unconfirmed} 家没确认。` : '这个月没有要出对账结论的单位。') + warn })
 })
 
 // 对方回「对」了 → 记一笔确认（同一家同月只留最新一条）
@@ -6505,8 +6526,8 @@ app.post('/recon-confirm', async (c) => {
   }
   const r = await db.prepare('INSERT INTO recon_confirm (month, type, party, amount, imported, system, diff, note, by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
     .bind(month, type, party, o.end, num(b.imported), num(b.system), round2(num(b.imported) - num(b.system)), String(b.note || '').trim(), act(c), now()).run()
-  await logAudit(db, '对账确认', party, `${month} 确认期末 ${o.end} 元`)
-  return c.json({ ok: true, id: r.meta && r.meta.last_row_id, party, month, amount: o.end, text: `已记下：${party} ${month} 期末 ${o.end} 元，对方确认过。` })
+  await logAudit(db, '对账确认', party, `${month} 确认期末 ${numT(o.end)} 元`)
+  return c.json({ ok: true, id: r.meta && r.meta.last_row_id, party, month, amount: o.end, text: `已记下：${party} ${month} 期末 ${numT(o.end)} 元，对方确认过。` })
 })
 
 app.get('/recon-confirm', async (c) => {
@@ -6664,7 +6685,7 @@ app.post('/recon-fix-batch', async (c) => {
         done.push({ party, state, mode: 'new', amount: imported })
       } else { skipped++; continue }
       // 台账留痕
-      const note = state === 'less' ? `核销差额 ${gap} 元（对方对账单上没有）` : (state === 'new' ? `新建 ${imported} 元（系统里原来没这家）` : `补记 ${gap} 元`)
+      const note = state === 'less' ? `核销差额 ${numT(gap)} 元（对方对账单上没有）` : (state === 'new' ? `新建 ${numT(imported)} 元（系统里原来没这家）` : `补记 ${numT(gap)} 元`)
       const old = await db.prepare('SELECT id FROM recon_log WHERE month=? AND type=? AND party=? AND done=0 ORDER BY id DESC').bind(month, type, party).first()
       if (old) {
         await db.prepare('UPDATE recon_log SET imported=?, system=?, diff=?, state=?, done=1, note=? WHERE id=?')
@@ -6683,7 +6704,7 @@ app.post('/recon-fix-batch', async (c) => {
   // 第 11 轮 B6：以前某一家的 DB 写失败只 push 一条 mode:'error'，响应照样 ok:true 并 opMark，
   // 于是「这家没处理」被静默固化：用户按成功重试时又被判重复请求，再也补不上。
   const errs = done.filter((x) => x.mode === 'error')
-  let text = `对账处理完：补记 ${nAdd} 家（共 ¥${added}）` + (nCut ? `，核销差额 ${nCut} 家（共 ¥${cut}）` : '') + (skipped ? `，跳过 ${skipped} 家` : '') + '。'
+  let text = `对账处理完：补记 ${nAdd} 家（共 ${moneyT(added)}）` + (nCut ? `，核销差额 ${nCut} 家（共 ${moneyT(cut)}）` : '') + (skipped ? `，跳过 ${skipped} 家` : '') + '。'
   if (errs.length) {
     text = `对账只处理了一部分：成功 ${done.length - errs.length} 家，另有 ${errs.length} 家写库失败（${errs.slice(0, 3).map((x) => x.party).join('、')}${errs.length > 3 ? '…' : ''}）。失败的那几家请再点一次「处理差异」。`
     if (cidFix) await opRelease(db, cidFix, 'recon-fix')
@@ -6739,14 +6760,14 @@ async function reconMonthStat(db, m, type) {
   const lines = []
   lines.push(`【${title}】${m} 对账小结（${NM}）`)
   lines.push(`对过账的单位：${logs.length} 家（一致 ${matchN} 家，有差异 ${logs.length - matchN} 家）`)
-  if (fixedN || fixedAmt) lines.push(`差异处理：补记 ${fixedN} 笔，合计 ¥${fixedAmt}`)
+  if (fixedN || fixedAmt) lines.push(`差异处理：补记 ${fixedN} 笔，合计 ${moneyT(fixedAmt)}`)
   if (diffParties.length) lines.push(`有差异但不补的：${diffParties.slice(0, 6).join('、')}${diffParties.length > 6 ? ' 等 ' + diffParties.length + ' 家' : ''}`)
   if (openN) lines.push(`还没处理完：${openN} 家（台账里点一下标记）`)
-  lines.push(`还没对过的：${never.length} 家${neverLeft ? `，欠 ¥${neverLeft}` : ''}${never.length ? '（' + never.slice(0, 4).map((x) => x.party).join('、') + (never.length > 4 ? ' 等' : '') + '）' : ''}`)
+  lines.push(`还没对过的：${never.length} 家${neverLeft ? `，欠 ${moneyT(neverLeft)}` : ''}${never.length ? '（' + never.slice(0, 4).map((x) => x.party).join('、') + (never.length > 4 ? ' 等' : '') + '）' : ''}`)
   if (statements || disputes) lines.push(`发出对账单 ${statements} 份${disputes ? `，对方有异议 ${disputes} 份${disputesOpen ? `（还没处理 ${disputesOpen} 份）` : '（都处理完了）'}` : ''}`)
   if (dayList.length) lines.push(`对账的日子：${dayList.map((d) => d + ' 号').join('、')}`)
   let advice = ''
-  if (never.length) advice = `还有 ${never.length} 家没对（欠 ¥${neverLeft}），挑欠得最多的先对一遍`
+  if (never.length) advice = `还有 ${never.length} 家没对（欠 ${moneyT(neverLeft)}），挑欠得最多的先对一遍`
   else if (openN) advice = `这个月都对了，但有 ${openN} 家差异还没处理完，点一下标记就行`
   else if (!logs.length) advice = '这个月还没对过账，先从欠款最多的 3 家开始'
   else advice = '这个月对账做完了，差异都处理了，下个月照这个节奏'
@@ -6937,10 +6958,10 @@ app.get('/recon-dunning', async (c) => {
     let text = ''
     if (r.state === 'more') {
       const d = round2(Math.abs(num(r.diff)))
-      text = `${party} 你好，对了一下账：你那边记的是 ${on} 元，${me}是 ${mine} 元，差 ${d} 元。方便的话把这 ${d} 元对应的单子或收款记录发我一下，我这边好对上。`
+      text = `${party} 你好，对了一下账：你那边记的是 ${numT(on)} 元，${me}是 ${numT(mine)} 元，差 ${numT(d)} 元。方便的话把这 ${numT(d)} 元对应的单子或收款记录发我一下，我这边好对上。`
     } else if (r.state === 'less') {
       const d = round2(Math.abs(num(r.diff)))
-      text = `${party} 你好，对账发现我这边记的 ${mine} 元比你那边 ${on} 元多了 ${d} 元，可能是我重复记了或者你已经付过一笔我没记上。我这边核一下，回头给你准数。`
+      text = `${party} 你好，对账发现我这边记的 ${numT(mine)} 元比你那边 ${numT(on)} 元多了 ${numT(d)} 元，可能是我重复记了或者你已经付过一笔我没记上。我这边核一下，回头给你准数。`
     } else if (r.state === 'new') {
       text = `${party} 你好，我这边账上还没有你的往来，麻烦把这边的对账单（或者记的金额）发我一下，我建个账好对上。`
     } else continue
@@ -7105,15 +7126,15 @@ app.get('/next-step', async (c) => {
   const cand = []
   const push = (pri, k, title, why, tab, amount) => cand.push({ pri, k, title, why, tab, amount: round2(num(amount)) })
   const ao = rows(arOld)[0]
-  if (ao) { const d = daysSince(ao.due); push(100 + Math.min(d, 300), 'chase', `催一下 ${ao.party}`, `${ao.due} 就该给的 ${round2(num(ao.left_amt))} 元，已经拖了 ${d} 天`, 'bill:ar', ao.left_amt) }
+  if (ao) { const d = daysSince(ao.due); push(100 + Math.min(d, 300), 'chase', `催一下 ${ao.party}`, `${ao.due} 就该给的 ${numT(round2(num(ao.left_amt)))} 元，已经拖了 ${d} 天`, 'bill:ar', ao.left_amt) }
   const po = rows(apOld)[0]
-  if (po) { const d = daysSince(po.due); push(95 + Math.min(d, 300), 'pay', `该给 ${po.party} 付款了`, `${po.due} 到期，${round2(num(po.left_amt))} 元还没付，拖了 ${d} 天`, 'bill:ap', po.left_amt) }
+  if (po) { const d = daysSince(po.due); push(95 + Math.min(d, 300), 'pay', `该给 ${po.party} 付款了`, `${po.due} 到期，${numT(round2(num(po.left_amt)))} 元还没付，拖了 ${d} 天`, 'bill:ap', po.left_amt) }
   if (num(c0.recon_open) > 0) push(90 + Math.min(num(c0.recon_open), 9), 'recon', '把对账差异处理掉', `有 ${num(c0.recon_open)} 条差异还没处理，拖着结账会被拦`, 'report:bill', 0)
   if (num(c0.ar_soon) + num(c0.ap_soon) > 0) push(70 + num(c0.ar_soon) + num(c0.ap_soon), 'soon', '把 7 天内到期的钱过一遍', `这周有 ${num(c0.ar_soon)} 笔要收、${num(c0.ap_soon)} 笔要付`, 'home:home', 0)
   if (num(c0.no_cost) > 0) push(62 + Math.min(num(c0.no_cost), 20), 'cost', '给没填成本的单补上成本', `${num(c0.no_cost)} 张单没填材料/外协成本，毛利算不准`, 'bill:ar', 0)
   // 车间压着的活：卡太久、或者押的钱明显多，就提醒一句（钱在车间里等于压着现金）
-  if (num(c0.wip_stuck) > 0) push(64 + Math.min(num(c0.wip_stuck), 30), 'wipstuck', `去车间问一句：${num(c0.wip_stuck)} 张单卡住了`, `有 ${num(c0.wip_stuck)} 张单超过 14 天没动，押着材料 ¥${round2(num(c0.wip_cost))}`, 'report:stat', c0.wip_cost)
-  else if (num(c0.wip_cnt) >= 5 && num(c0.wip_cost) >= 5000) push(45, 'wip', '看一眼车间里压了多少钱', `${num(c0.wip_cnt)} 张没交完，押着材料 ¥${round2(num(c0.wip_cost))}`, 'report:stat', c0.wip_cost)
+  if (num(c0.wip_stuck) > 0) push(64 + Math.min(num(c0.wip_stuck), 30), 'wipstuck', `去车间问一句：${num(c0.wip_stuck)} 张单卡住了`, `有 ${num(c0.wip_stuck)} 张单超过 14 天没动，押着材料 ${moneyT(round2(num(c0.wip_cost)))}`, 'report:stat', c0.wip_cost)
+  else if (num(c0.wip_cnt) >= 5 && num(c0.wip_cost) >= 5000) push(45, 'wip', '看一眼车间里压了多少钱', `${num(c0.wip_cnt)} 张没交完，押着材料 ${moneyT(round2(num(c0.wip_cost)))}`, 'report:stat', c0.wip_cost)
   // 钱够不够付：现金 + 这周该收 vs 这周该付
   try {
     // 第 17 轮 B1：账户余额查挂了以前返回 [] → cashSum=0 → 一定推「这周的钱可能不够付」。
@@ -7124,7 +7145,7 @@ app.get('/next-step', async (c) => {
     } else {
       const cashSum = accList.reduce((t, x) => t + num(x && x.balance), 0)
       const gap = round2(cashSum + num(c0.ar_soon_amt) - num(c0.ap_soon_amt))
-      if (gap < 0 && num(c0.ap_soon_amt) > 0) push(96, 'cash', '这周的钱可能不够付', '账上 ¥' + round2(cashSum) + '，这周要付 ¥' + round2(num(c0.ap_soon_amt)) + '、该收 ¥' + round2(num(c0.ar_soon_amt)) + '，还差 ¥' + Math.abs(gap), 'home:home', Math.abs(gap))
+      if (gap < 0 && num(c0.ap_soon_amt) > 0) push(96, 'cash', '这周的钱可能不够付', '账上 ' + moneyT(cashSum) + '，这周要付 ' + moneyT(num(c0.ap_soon_amt)) + '、该收 ' + moneyT(num(c0.ar_soon_amt)) + '，还差 ' + moneyT(Math.abs(gap)), 'home:home', Math.abs(gap))
     }
   } catch (e) { noteFail(e, '下一步') }
   // 工序卡住：没交付、又很久没动的单
@@ -7210,7 +7231,7 @@ app.get('/my-work', async (c) => {
   const count = todo + (noDueCnt > 0 ? 1 : 0)
   let text = ''
   if (todo) text = `今天有 ${todo} 件事：该收 ${R.length} 笔、该付 ${P.length} 笔、${G.filter(g => g.no_progress).length} 张单还没更新进度`
-  if (noDueCnt > 0) text += `${text ? '；' : '今天有 1 件事：'}还有 ${noDueCnt} 笔单子没约定收付款日（¥${noDueAmt}），设了账期到点才会提醒你`
+  if (noDueCnt > 0) text += `${text ? '；' : '今天有 1 件事：'}还有 ${noDueCnt} 笔单子没约定收付款日（${moneyT(noDueAmt)}），设了账期到点才会提醒你`
   if (!text) text = '今天没有非办不可的事 👍'
   if (failed.length) text = '⚠️ 这次有几项没算出来（不是真的没事），点一下刷新重试。' + (text && text !== '今天没有非办不可的事 👍' ? '' : '')
   return c.json({
@@ -7652,10 +7673,10 @@ app.get('/boss-board', async (c) => {
       // 超过现金两倍就明说这是上限，不是预期。
       collect_heavy: !!(bal > 0 && fwd[0] && fwd[0].collect > bal * 2),
       line: (shorts.length
-        ? `按已开单的到期日粗算，${shorts[0].month} 会短 ¥${bossFm(-shorts[0].cash)}${shorts.length > 1 ? '（共 ' + shorts.length + ' 个月要垫钱）' : ''}；最紧的是 ${worst.month}，届时约 ¥${worst.cash_t}。`
-        : `按已开单的到期日粗算，本月到往后三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ¥${worst ? worst.cash_t : '0'}。`)
+        ? `按已开单的到期日粗算，${shorts[0].month} 会短 ¥${bossFm(-shorts[0].cash)}${shorts.length > 1 ? '（共 ' + shorts.length + ' 个月要垫钱）' : ''}；最紧的是 ${worst.month}，届时约 ${moneyT(worst.cash_t)}。`
+        : `按已开单的到期日粗算，本月到往后三个月都不缺钱；最紧的 ${worst ? worst.month : '—'} 届时还有 ${moneyT(worst ? worst.cash_t : '0')}。`)
         + (bal > 0 && fwd[0] && fwd[0].collect > bal * 2
-          ? `⚠ 第一格那 ¥${fwd[0].collect_t} 是把已经逾期的全按这个月能收回来算的 —— 实际收不到这么多，当上限看。`
+          ? `⚠ 第一格那 ${moneyT(fwd[0].collect_t)} 是把已经逾期的全按这个月能收回来算的 —— 实际收不到这么多，当上限看。`
           : '')
         + (noDue > 0 ? `另有 ${noDueN} 笔共 ¥${bossFm(noDue)} 没填到期日，没算进这三个月 —— 补上到期日这一屏才准。` : '')
     }
@@ -8065,8 +8086,8 @@ async function dueReminderItems(db) {
   const np = num(ap && ap.n)
   if (!na && !np) return null
   const parts = []
-  if (na) parts.push('要收 ' + round2(num(ar.t)) + ' 元（' + na + ' 笔）')
-  if (np) parts.push('要付 ' + round2(num(ap.t)) + ' 元（' + np + ' 笔）')
+  if (na) parts.push('要收 ' + moneyT(ar.t) + '（' + na + ' 笔）')
+  if (np) parts.push('要付 ' + moneyT(ap.t) + '（' + np + ' 笔）')
   return { title: '7 天内到期款项', time: soon, note: parts.join('，') }
 }
 // 第 16 轮 D1：三个毛病一起修。
@@ -8294,7 +8315,7 @@ app.post('/accounts', async (c) => {
   if (has) return c.json({ error: '已经有同名账户了' }, 400)
   const ins = await db.prepare('INSERT INTO accounts (name, kind, opening, created_at, inv_default) VALUES (?,?,?,?,?)')
     .bind(nm, String(kind || 'cash'), num(openingIn), now(), invDef0).run()
-  await logAudit(db, '新增账户', nm, `${nm} 期初 ¥${num(openingIn)}`)
+  await logAudit(db, '新增账户', nm, `${nm} 期初 ${moneyT(num(openingIn))}`)
   // 第 33 轮：把新账户的 id 一起回出去。以前只回 { ok:true }，调用方想知道「刚建的是哪一条」
   // 只能再拉一次 /accounts 自己去找 —— 拉回来的顺序不保证，找错就改到别人账上了。
   const newId = num(ins && ins.meta && ins.meta.last_row_id)
@@ -8642,7 +8663,7 @@ app.get('/funding', async (c) => {
   if (pin.amt > 0) rows.push({ k: 'prepaid_in', label: '客户先给的钱（预收款）', amt: pin.amt, cnt: pin.cnt, tab: 'me', tip: '还没干活就已经收的钱，要用货/加工抵掉，不是赚到的' })
   if (pout.amt > 0) rows.push({ k: 'prepaid_out', label: '付给供应商的预付款', amt: pout.amt, cnt: pout.cnt, tab: 'me', tip: '钱付了、料还没到，记着催货或抵货款' })
   if (num(L.r) > 0) rows.push({ k: 'loan', label: '员工借支没清', amt: round2(num(L.r)), cnt: num(L.n), tab: 'me', tip: `${num(L.s)} 个人还挂着钱，报销或退回来就平了` })
-  if (dPrin > 0) rows.push({ k: 'debt', label: '外面借的钱（还没还完）', amt: dPrin, cnt: dCnt, tab: 'me', tip: `每月利息约 ${dInt} 元${dOver ? `，有 ${dOver} 笔还款已过期` : ''}` })
+  if (dPrin > 0) rows.push({ k: 'debt', label: '外面借的钱（还没还完）', amt: dPrin, cnt: dCnt, tab: 'me', tip: `每月利息约 ${numT(dInt)} 元${dOver ? `，有 ${dOver} 笔还款已过期` : ''}` })
   const parts = rows.map((r) => `${r.label} ${r.amt}`)
   const text = rows.length
     ? `还没结清的往来：${parts.join('；')}。这些钱都不算收入/利润，只是欠着或被欠着。`
@@ -8704,7 +8725,7 @@ app.post('/advances', async (c) => {
     throw e
   }
   await opMark(db, cid, 'advance', aid)
-  await logAudit(db, t === 'in' ? '收预收款' : '付预付款', nm, `${nm} ¥${a}`)
+  await logAudit(db, t === 'in' ? '收预收款' : '付预付款', nm, `${nm} ${moneyT(a)}`)
   return c.json({ ok: true, id: aid })
 })
 
@@ -8719,7 +8740,7 @@ async function delAdvanceById(db, id) {
     db.prepare('DELETE FROM advances WHERE id=?').bind(id),
     db.prepare("DELETE FROM ledger WHERE ref_type='advance' AND ref_id=?").bind(id)
   ])
-  await logAudit(db, '删除预收预付', ad.party, `${ad.party} ¥${ad.amount}`)
+  await logAudit(db, '删除预收预付', ad.party, `${ad.party} ${moneyT(ad.amount)}`)
   return { status: 200, body: { ok: true } }
 }
 
@@ -8801,7 +8822,7 @@ app.post('/orders/:id/apply-advance', async (c) => {
     try { if (fix.length) await db.batch(fix) } catch (e) { noteFail(e, '预收抵扣·回滚') }
     return c.json({ error: won ? '预收款刚被别人用掉了，这次没抵扣成功，请刷新后重试' : '单据金额已变化，请刷新后重试', code: 'stale' }, 409)
   }
-  await logAudit(db, '预收抵扣', o.customer, `${o.customer} 用预收抵扣 ¥${total}`)
+  await logAudit(db, '预收抵扣', o.customer, `${o.customer} 用预收抵扣 ${moneyT(total)}`)
   return c.json({ ok: true, applied: total })
 })
 
@@ -8866,7 +8887,7 @@ app.post('/payables/:id/apply-advance', async (c) => {
     try { if (fixP.length) await db.batch(fixP) } catch (e) { noteFail(e, '预付抵扣·回滚') }
     return c.json({ error: wonP ? '预付款刚被别人用掉了，这次没抵扣成功，请刷新后重试' : '单据金额已变化，请刷新后重试', code: 'stale' }, 409)
   }
-  await logAudit(db, '预付抵扣', p.supplier, `${p.supplier} 用预付抵扣 ¥${total}`)
+  await logAudit(db, '预付抵扣', p.supplier, `${p.supplier} 用预付抵扣 ${moneyT(total)}`)
   return c.json({ ok: true, applied: total })
 })
 
@@ -8972,7 +8993,7 @@ app.post('/loans', async (c) => {
     throw e
   }
   await opMark(db, cidL, 'loan', lid)
-  await logAudit(db, '员工借支', nm, `${nm} 借出 ¥${a}`)
+  await logAudit(db, '员工借支', nm, `${nm} 借出 ${moneyT(a)}`)
   return c.json({ ok: true, id: lid })
 })
 
@@ -9011,7 +9032,7 @@ app.post('/loans/:id/reimburse', async (c) => {
   ])
   if (!changesOf(doneRe[1]) || !changesOf(doneRe[0])) return c.json({ error: '这笔借支刚被改过（可能刚报过销/刚还过钱），刷新再看一眼', code: 'stale' }, 409)
   if (cidR) await opMark(db, cidR, 'loan-reimburse', id)
-  await logAudit(db, '员工报销', l.staff, `${l.staff} 报销冲借支 ¥${a}`)
+  await logAudit(db, '员工报销', l.staff, `${l.staff} 报销冲借支 ${moneyT(a)}`)
   return c.json({ ok: true, amount: a, remain: round2(remain - a) })
 })
 
@@ -9054,7 +9075,7 @@ app.post('/loans/:id/return', async (c) => {
     if (fixL.length) { try { await db.batch(fixL) } catch (e) { noteFail(e, '退回借支·回滚') } }
     return c.json({ error: '这笔借支刚被改过（可能刚报过销/刚还过钱），刷新再看一眼', code: 'stale' }, 409)
   }
-  await logAudit(db, '退回借支', l.staff, `${l.staff} 退回 ¥${a}`)
+  await logAudit(db, '退回借支', l.staff, `${l.staff} 退回 ${moneyT(a)}`)
   return c.json({ ok: true, amount: a, remain: round2(remain - a) })
 })
 
@@ -9072,7 +9093,7 @@ app.delete('/loans/:id', async (c) => {
     db.prepare('DELETE FROM loans WHERE id=?').bind(id),
     db.prepare("DELETE FROM ledger WHERE ref_type='loan' AND ref_id=?").bind(id)
   ])
-  await logAudit(db, '删借支', l.staff, `${l.staff} ¥${l.amount}`)
+  await logAudit(db, '删借支', l.staff, `${l.staff} ${moneyT(l.amount)}`)
   return c.json({ ok: true })
 })
 
@@ -10628,7 +10649,7 @@ app.post('/import-pack', async (c) => {
         out.push({
           sheet: sh.name, type, type_name: tName,
           count: bodyRows.length, imported: num(r.imported), dup_count: num(r.dup_count), locked_count: num(r.skipped_locked), total: num(r.total),
-          errors: [...(r.dup || []).slice(0, 3).map((x) => `像重复没导：${x.party} ¥${x.amount}（${x.date} 已有一笔）`), ...(r.stale || []).slice(0, 3).map((x) => `借支对不上没报成：${x}`)],
+          errors: [...(r.dup || []).slice(0, 3).map((x) => `像重复没导：${x.party} ${moneyT(x.amount)}（${x.date} 已有一笔）`), ...(r.stale || []).slice(0, 3).map((x) => `借支对不上没报成：${x}`)],
           text: `导进 ${num(r.imported)} 行${num(r.dup_count) ? `，${num(r.dup_count)} 行像重复没导` : ''}${num(r.skipped_locked) ? `，${num(r.skipped_locked)} 行在已结账月份` : ''}`
         })
       }
@@ -10644,7 +10665,7 @@ app.post('/import-pack', async (c) => {
       else await db.prepare('DELETE FROM settings WHERE key=?').bind(fpKey).run()
     } catch (e) { noteFail(e, '整包导入·记指纹') }
   }
-  if (!dry) await logAudit(db, '整包导入', String(body.name || 'Excel'), `共 ${totalImported} 行，合计 ¥${totalAmount}`, '', act(c))
+  if (!dry) await logAudit(db, '整包导入', String(body.name || 'Excel'), `共 ${totalImported} 行，合计 ${moneyT(totalAmount)}`, '', act(c))
   // 试算：这批真导进去之后，现金/应收/应付会变成多少（只算不写）
   let impact = null
   if (dry && impGroups.length) {
@@ -10656,7 +10677,7 @@ app.post('/import-pack', async (c) => {
     text: dry
       ? '看一遍对不对，没问题点「确认导入」：' + lines.join('；')
       : (totalImported
-        ? `导完了，一共 ${totalImported} 行、合计 ¥${totalAmount}。` + (lines.length ? '（' + lines.join('；') + '）' : '')
+        ? `导完了，一共 ${totalImported} 行、合计 ${moneyT(totalAmount)}。` + (lines.length ? '（' + lines.join('；') + '）' : '')
         : '这本表一页都没填数据，什么都没导进去。填好再传一次。')
   })
 })
@@ -10749,7 +10770,7 @@ async function previewImport(db, type, rawRows) {
       const amt = cellNumber(v)
       if (!String(party).trim()) hardErr = '没写账户名'
       else if (amt === null) hardErr = '期初余额不是数字'
-      else { amount = round2(amt); extra = '把这个账户的期初设成 ¥' + round2(amt) + '（反复导不会翻倍）' + (rm ? '，' + String(rm) : '') }
+      else { amount = round2(amt); extra = '把这个账户的期初设成 ' + moneyT(amt) + '（反复导不会翻倍）' + (rm ? '，' + String(rm) : '') }
     }
     else if (type === 'term') {
       // 默认账期：整页只有一个数
@@ -10810,7 +10831,7 @@ async function previewImport(db, type, rawRows) {
         amount = round2(qty)
         cost = round2(price === null ? 0 : price)
         if (dt2 && looksLikeDate(dt2)) { d = toIsoDate(dt2); dateGiven = true }
-        extra = '入库 ' + round2(qty) + ' ' + category + '，单价 ¥' + round2(price === null ? 0 : price) + '，合计 ¥' + round2(qty * (price === null ? 0 : price)) + '（只记库存，不动现金）'
+        extra = '入库 ' + round2(qty) + ' ' + category + '，单价 ' + moneyT(price === null ? 0 : price) + '，合计 ' + moneyT(qty * (price === null ? 0 : price)) + '（只记库存，不动现金）'
       }
     }
     else if (type === 'wage_rate') {
@@ -10821,7 +10842,7 @@ async function previewImport(db, type, rawRows) {
       category = String(ut || '').trim() || '件'
       if (!String(party).trim()) hardErr = '没写工序名'
       else if (!(rate > 0)) hardErr = '单价不是数字'
-      else { amount = round2(rate); extra = '通用工序价 ' + round2(rate) + ' 元/' + category + (rk ? '，' + String(rk) : '') }
+      else { amount = round2(rate); extra = '通用工序价 ' + numT(rate) + ' 元/' + category + (rk ? '，' + String(rk) : '') }
     }
     else if (type === 'credit') {
       // 信用额度：客户, 额度, 备注(可空)
@@ -10830,7 +10851,7 @@ async function previewImport(db, type, rawRows) {
       const amt = cellNumber(v)
       if (!String(party).trim()) hardErr = '没写客户名'
       else if (!(amt >= 0)) hardErr = '额度不是数字'
-      else { amount = round2(amt); extra = '把这家额度设成 ¥' + round2(amt) + '（同一家重复导是覆盖，不会叠加）' + (rk ? '，' + String(rk) : '') }
+      else { amount = round2(amt); extra = '把这家额度设成 ' + moneyT(amt) + '（同一家重复导是覆盖，不会叠加）' + (rk ? '，' + String(rk) : '') }
     }
     else if (type === 'frame') {
       // 框架价：客户, 产品, 单价, 起始日(可空), 备注(可空)
@@ -10844,7 +10865,7 @@ async function previewImport(db, type, rawRows) {
       else {
         amount = round2(price)
         if (sd && looksLikeDate(sd)) { d = toIsoDate(sd); dateGiven = true }
-        extra = '开单时单价默认 ¥' + round2(price) + (rk ? '，' + String(rk) : '')
+        extra = '开单时单价默认 ' + moneyT(price) + (rk ? '，' + String(rk) : '')
       }
     }
     parsed.push({ party: String(party).trim(), item: String(item).trim(), amount: round2(amount), cost: round2(cost), category: String(category).trim(), months: num(months), date: (d || t).slice(0, 10), date_given: dateGiven, extra, hardErr: hardErr ? String(hardErr) : '' })
@@ -10893,7 +10914,7 @@ async function previewImport(db, type, rawRows) {
         // 跟真导（importRows）用同一条规则：只看「同一天」。以前预览是 ±7 天、真导也是 ±7 天，
         // 两处各写一份但都是这个错；现在两边都收成「同一天」，预览说什么真导就做什么。
         const hit = (src[(type === 'expense' || type === 'other_in') ? norm(x.category) + '|' + x.amount : k] || []).find((d) => d === x.date)
-        if (hit) { r.dup = true; r.dup_text = `系统里 ${hit} 已经有一笔一样的（¥${x.amount}）` }
+        if (hit) { r.dup = true; r.dup_text = `系统里 ${hit} 已经有一笔一样的（${moneyT(x.amount)}）` }
       }
       // 这一批自己里面重了（同一个表里抄了两遍）
       const bk = ((type === 'expense' || type === 'other_in') ? norm(x.category) : norm(x.party)) + '|' + x.amount + '|' + x.date
@@ -10935,14 +10956,14 @@ async function previewImport(db, type, rawRows) {
         if (!h || h.cnt <= 0) continue
         const after = round2(h.sum + num(r.amount))
         const o = { row: r.i, party: r.party, month: mo, have_count: h.cnt, have_sum: h.sum, add: round2(num(r.amount)), after,
-          text: `${r.party} ${mo} 已经有 ${h.cnt} 笔、合计 ¥${h.sum}；这一行会再记一笔 ¥${r.amount}，${type === 'ap_recon' ? '应付' : '应收'}变 ¥${after}` }
+          text: `${r.party} ${mo} 已经有 ${h.cnt} 笔、合计 ${moneyT(h.sum)}；这一行会再记一笔 ${moneyT(r.amount)}，${type === 'ap_recon' ? '应付' : '应收'}变 ${moneyT(after)}` }
         overlaps.push(o)
         r.overlap_text = o.text
       }
     }
   }
   const parts = [`认出 ${out.length} 行`]
-  if (okCnt) parts.push(`能导 ${okCnt} 行（合计 ¥${total}）`)
+  if (okCnt) parts.push(`能导 ${okCnt} 行（合计 ${moneyT(total)}）`)
   if (dupCnt) parts.push(`${dupCnt} 行像重复`)
   if (badCnt) parts.push(`${badCnt} 行有问题`)
   if (lockCnt) parts.push(`${lockCnt} 行在已结账月份`)
@@ -11039,7 +11060,7 @@ async function packImpact(db, groups) {
   after.net_worth = round2(after.cash + after.ar - after.ap - after.debt - after.adv_in + after.adv_out)
   const delta = {}
   for (const k of ['cash', 'ar', 'ap', 'loan', 'debt', 'adv_in', 'adv_out', 'net_worth']) delta[k] = round2(after[k] - before[k])
-  const f = (x) => (num(x) < 0 ? '-¥' + Math.abs(round2(x)) : '¥' + round2(x))
+  const f = (x) => moneyT(x)
   const mv = (a, b) => `${f(a)} → ${f(b)}`
   if (delta.ar) notes.push(delta.ar > 0 ? `客户会多欠你 ${f(delta.ar)}（应收 ${mv(before.ar, after.ar)}）` : `应收会少 ${f(-delta.ar)}（${mv(before.ar, after.ar)}）`)
   if (delta.ap) notes.push(delta.ap > 0 ? `你会多欠供应商/外发 ${f(delta.ap)}（应付 ${mv(before.ap, after.ap)}）` : `应付会少 ${f(-delta.ap)}（${mv(before.ap, after.ap)}）`)
@@ -11257,7 +11278,7 @@ app.post('/import-xlsx', async (c) => {
     if (body.preview === true) {
       const inSum = round2(parsed.rows.filter((x) => x.direction === 'in').reduce((a, x) => a + x.amount, 0))
       const outSum = round2(parsed.rows.filter((x) => x.direction === 'out').reduce((a, x) => a + x.amount, 0))
-      return c.json({ ok: true, preview: true, type: 'bank', layout: parsed.layout, layout_text: LAYOUT_CN[parsed.layout] || parsed.layout, skipped: parsed.skipped, rows: parsed.rows.slice(0, 200), count: parsed.rows.length, in_sum: inSum, out_sum: outSum, text: '认出 ' + parsed.rows.length + ' 笔（收 ¥' + inSum + ' / 付 ¥' + outSum + '）' + (parsed.skipped ? '，跳过 ' + parsed.skipped + ' 笔不计收支/退款的' : '') })
+      return c.json({ ok: true, preview: true, type: 'bank', layout: parsed.layout, layout_text: LAYOUT_CN[parsed.layout] || parsed.layout, skipped: parsed.skipped, rows: parsed.rows.slice(0, 200), count: parsed.rows.length, in_sum: inSum, out_sum: outSum, text: '认出 ' + parsed.rows.length + ' 笔（收 ' + moneyT(inSum) + ' / 付 ' + moneyT(outSum) + '）' + (parsed.skipped ? '，跳过 ' + parsed.skipped + ' 笔不计收支/退款的' : '') })
     }
     const db = c.env.DB
     const ts = now()
@@ -11591,9 +11612,9 @@ app.get('/merge-summary', async (c) => {
   const text = !used.length
     ? `${mm} 三本账都还是空的，没什么可合并的。`
     : used.length === 1
-      ? `${mm} 只有「${used[0].name}」有账：接单 ${used[0].income} 元、净利 ${used[0].profit} 元、家底 ${used[0].net} 元。另外 ${books.length - used.length} 本还空着。`
-      : `${mm} ${used.length} 本合计：接单 ${totals.income} 元、净利 ${totals.profit} 元（净利率 ${totals.margin}%）、手头现金 ${totals.cash} 元、家底 ${totals.net} 元。` +
-        `赚得最多的是「${best.name}」（净利 ${best.profit} 元，占 ${best.profit_share}%）。`
+      ? `${mm} 只有「${used[0].name}」有账：接单 ${numT(used[0].income)} 元、净利 ${numT(used[0].profit)} 元、家底 ${numT(used[0].net)} 元。另外 ${books.length - used.length} 本还空着。`
+      : `${mm} ${used.length} 本合计：接单 ${numT(totals.income)} 元、净利 ${numT(totals.profit)} 元（净利率 ${totals.margin}%）、手头现金 ${numT(totals.cash)} 元、家底 ${numT(totals.net)} 元。` +
+        `赚得最多的是「${best.name}」（净利 ${numT(best.profit)} 元，占 ${best.profit_share}%）。`
   return c.json({ ok: true, month: mm, books, totals, used_count: used.length, empty_count: books.length - used.length, best: best ? { id: best.id, name: best.name, profit: best.profit } : null, text })
 })
 
@@ -12258,13 +12279,13 @@ const weeklyText = async (db) => {
   const w = await weeklyStat(db)
   const lines = []
   if (typeof titled === 'function') lines.push(...(await titled(db, `上周经营速览 ${w.from.slice(5)} ~ ${w.to.slice(5)}`)))
-  lines.push(`收到：¥${w.inc}（${w.inc_cnt} 笔）`)
-  lines.push(`付出：¥${w.out}（${w.out_cnt} 笔）`)
-  lines.push(`净流入：¥${round2(w.inc - w.out)}`)
-  lines.push(`新接单：¥${w.order_add}　新赊购：¥${w.payable_add}　现金成本：¥${w.exp_cash}`)
-  lines.push(`净利（权责口径，含摊销折旧）：¥${w.profit}`)
-  lines.push(`现在被欠：¥${w.ar_total}　我欠别人：¥${w.ap_total}　手头现金：¥${w.cash}`)
-  if (w.top_ar.length) lines.push('欠款最多：' + w.top_ar.map((x) => `${x.party} ¥${x.amount}`).join('、'))
+  lines.push(`收到：${moneyT(w.inc)}（${w.inc_cnt} 笔）`)
+  lines.push(`付出：${moneyT(w.out)}（${w.out_cnt} 笔）`)
+  lines.push(`净流入：${moneyT(round2(w.inc - w.out))}`)
+  lines.push(`新接单：${moneyT(w.order_add)}　新赊购：${moneyT(w.payable_add)}　现金成本：${moneyT(w.exp_cash)}`)
+  lines.push(`净利（权责口径，含摊销折旧）：${moneyT(w.profit)}`)
+  lines.push(`现在被欠：${moneyT(w.ar_total)}　我欠别人：${moneyT(w.ap_total)}　手头现金：${moneyT(w.cash)}`)
+  if (w.top_ar.length) lines.push('欠款最多：' + w.top_ar.map((x) => `${x.party} ${moneyT(x.amount)}`).join('、'))
   return { text: lines.join('\n'), stat: w }
 }
 app.get('/weekly-text', async (c) => c.json(await weeklyText(c.env.DB)))
@@ -12304,9 +12325,9 @@ async function pushWeekly(db) {
       }
     } catch (e) { /* 没设目标就不带 */ }
     await wxPush(db, {
-      title: `上周收 ¥${s.inc} 付 ¥${s.out}`,
+      title: `上周收 ${moneyT(s.inc)} 付 ${moneyT(s.out)}`,
       time: `${s.from.slice(5)} ~ ${s.to.slice(5)}`,
-      note: `毛利约 ¥${s.profit}；被欠 ¥${s.ar_total}，手头 ¥${s.cash}${goalTxt}`
+      note: `毛利约 ${moneyT(s.profit)}；被欠 ${moneyT(s.ar_total)}，手头 ${moneyT(s.cash)}${goalTxt}`
     })
   } catch (e) { console.error('weekly push failed', e) }
 }
@@ -13023,7 +13044,7 @@ async function monthAuditData(db, month, type) {
       if (cur <= 0) return
       items.push({
         tone: 'warn', kind: 'overdue', party: p, cur: round2(cur), prev: round2(num(r.owe)),
-        text: `${p} 还有 ${moneyText(num(r.owe))} 元欠着超过 ${AUDIT_OVERDUE_DAYS} 天（最早一张 ${String(r.first_at || '').slice(0, 10)}），${month} 又给他开了 ${moneyText(cur)} —— 先收一笔再发下一批，或者把信用额度调低。`
+        text: `${p} 还有 ${numT(num(r.owe))} 元欠着超过 ${AUDIT_OVERDUE_DAYS} 天（最早一张 ${String(r.first_at || '').slice(0, 10)}），${month} 又给他开了 ${moneyText(cur)} —— 先收一笔再发下一批，或者把信用额度调低。`
       })
     })
   }
@@ -13595,7 +13616,7 @@ app.get('/aging', async (c) => {
     // 第 10 轮 C10：文案以前只说「拖过 60 天」，实际 risky 含的是 61 天以上三档（多一档）。
     // 现在按真实口径写清楚：拖过 60 天（含 61-90 档）。
     advice: total === 0 ? '没有欠款，很干净。'
-      : risky > 0 ? '有 ' + round2(risky) + ' 元已经拖过 60 天（含 61-90 档，共 ' + (total ? Math.round((risky / total) * 100) : 0) + '%），建议单独去催，实在收不回的按坏账核销。'
+      : risky > 0 ? '有 ' + numT(risky) + ' 元已经拖过 60 天（含 61-90 档，共 ' + (total ? Math.round((risky / total) * 100) : 0) + '%），建议单独去催，实在收不回的按坏账核销。'
         : '目前都在 60 天内，正常范围，按月跟进即可。'
   })
 })
@@ -13736,7 +13757,7 @@ app.get('/ap-by-category', async (c) => {
   return c.json({
     ok: true, month, rows,
     total_add: totalAdd, total_open: totalOpen,
-    text: `${month} 应付共 ¥${totalAdd}，还欠 ¥${totalOpen}` + (rows.length ? `；花得最多的是「${rows[0].cat}」¥${rows[0].month_add}` : '')
+    text: `${month} 应付共 ${moneyT(totalAdd)}，还欠 ${moneyT(totalOpen)}` + (rows.length ? `；花得最多的是「${rows[0].cat}」${moneyT(rows[0].month_add)}` : '')
   })
 })
 
@@ -13779,7 +13800,7 @@ app.get('/ar-by-category', async (c) => {
   return c.json({
     ok: true, month, rows, cats: AR_CATS,
     total_add: totalAdd, total_open: totalOpen,
-    text: `${month} 开单 ¥${totalAdd}，还欠 ¥${totalOpen}` + (rows.length ? `；最多的是「${rows[0].cat}」¥${rows[0].month_add}` : '')
+    text: `${month} 开单 ${moneyT(totalAdd)}，还欠 ${moneyT(totalOpen)}` + (rows.length ? `；最多的是「${rows[0].cat}」${moneyT(rows[0].month_add)}` : '')
   })
 })
 
@@ -13860,19 +13881,19 @@ app.get('/tax-summary', async (c) => {
   // 第 38 轮：只上缴、没记过收税付税的时候，原来印的是「这个月没记过税；上缴 ¥50」——
   // 两句话打架。没记过收/付税就说没收付税，上缴照样报。
   const parts = [inN || outN
-    ? `${m}：另外收到的税 ¥${taxInAll}（${inN} 笔）、另外付出去的税 ¥${taxOutAll}（${outN} 笔）`
+    ? `${m}：另外收到的税 ${moneyT(taxInAll)}（${inN} 笔）、另外付出去的税 ${moneyT(taxOutAll)}（${outN} 笔）`
     : (remit > 0 ? `${m}：没记过另外收税/付税` : `${m}：这个月没记过税`)]
   if (zeroTip) parts.push(zeroTip)
-  if (remit > 0) parts.push(`上缴 ¥${remit}（${remitCnt} 笔）`)
-  if (hold > 0.005) parts.push(`手上还压着 ¥${hold} 的税钱没交`)
-  else if (hold < -0.005) parts.push(`交的比收的多 ¥${round2(-hold)}（自己垫的）`)
+  if (remit > 0) parts.push(`上缴 ${moneyT(remit)}（${remitCnt} 笔）`)
+  if (hold > 0.005) parts.push(`手上还压着 ${moneyT(hold)} 的税钱没交`)
+  else if (hold < -0.005) parts.push(`交的比收的多 ${moneyT(round2(-hold))}（自己垫的）`)
   else if (remit > 0) parts.push('正好交清，手上没压税钱')
-  if (taxNoBuy > 0 || taxNoSales > 0) parts.push(`其中没标票的部分：收 ¥${taxNoSales}、付 ¥${taxNoBuy}（只是备查，不影响上面的钱数）`)
-  if (taxEmbedded > 0) parts.push(`另有 ${taxEmbeddedCnt} 张含税单，税 ¥${taxEmbedded} 是含在货款里一起收的，没走「另外收」这条线`)
+  if (taxNoBuy > 0 || taxNoSales > 0) parts.push(`其中没标票的部分：收 ${moneyT(taxNoSales)}、付 ${moneyT(taxNoBuy)}（只是备查，不影响上面的钱数）`)
+  if (taxEmbedded > 0) parts.push(`另有 ${taxEmbeddedCnt} 张含税单，税 ${moneyT(taxEmbedded)} 是含在货款里一起收的，没走「另外收」这条线`)
   // 第 37 轮：这两句以前写着「不能抵税」—— 那是申报口径的话，老板说了不管申报。
   // 现在只当「账上少了个标记」的提醒：不影响钱，也不影响利润。
-  if (num(nout.n)) parts.push(`⚠️ 有 ${num(nout.n)} 笔支出共 ¥${noOutAmt} 没标「有票」（不影响收支和利润，只是少个标记）`)
-  if (num(nin.n)) parts.push(`有 ${num(nin.n)} 笔收入共 ¥${noInAmt} 没标「有票」`)
+  if (num(nout.n)) parts.push(`⚠️ 有 ${num(nout.n)} 笔支出共 ${moneyT(noOutAmt)} 没标「有票」（不影响收支和利润，只是少个标记）`)
+  if (num(nin.n)) parts.push(`有 ${num(nin.n)} 笔收入共 ${moneyT(noInAmt)} 没标「有票」`)
   return c.json({
     ok: true, month: m,
     sales_tax: salesTax, buy_tax: buyTax, net,
@@ -13931,7 +13952,7 @@ app.post('/tax-remit', async (c) => {
     ])
     lid = (doneR && doneR[0] && doneR[0].meta && doneR[0].meta.last_row_id) || 0
   } catch (e) { await opRelease(db, cid, 'tax_remit'); throw e }
-  await logAudit(db, '上缴税金', kindT, `${mm} 上缴${kindT} ¥${a}${note && note !== kindT + '上缴' ? '（' + note + '）' : ''}`, 'ledger:' + lid)
+  await logAudit(db, '上缴税金', kindT, `${mm} 上缴${kindT} ${moneyT(a)}${note && note !== kindT + '上缴' ? '（' + note + '）' : ''}`, 'ledger:' + lid)
   // 顺带把这个月的账面情况回给前端，省一次往返
   // 第 37 轮：老板说「不用管申报，全部按实际收付入账」。
   // 所以这里回的话也讲钱：这个月另外收了多少钱的税、另外付了多少、这笔交完一共交了多少、
@@ -13951,12 +13972,12 @@ app.post('/tax-remit', async (c) => {
   const holdNow = round2(tInNow - tOutNow - remitNow)
   return c.json({
     ok: true, id: lid, month: mm, amount: a, kind: kindT,
-    line: `记上了：${mm.slice(5)}月 ${kindT}上缴 ¥${a}。这个月另外收到税 ¥${tInNow}、另外付出 ¥${tOutNow}，` +
-      `一共上缴 ¥${remitNow}，` +
-      (holdNow > 0.005 ? `手上还压着 ¥${holdNow} 没交（票面参考：该交 ¥${netNow}）。`
-        : holdNow < -0.005 ? `交的比收的多 ¥${round2(-holdNow)}，是自己垫的。`
+    line: `记上了：${mm.slice(5)}月 ${kindT}上缴 ${moneyT(a)}。这个月另外收到税 ${moneyT(tInNow)}、另外付出 ${moneyT(tOutNow)}，` +
+      `一共上缴 ${moneyT(remitNow)}，` +
+      (holdNow > 0.005 ? `手上还压着 ${moneyT(holdNow)} 没交（票面参考：该交 ${moneyT(netNow)}）。`
+        : holdNow < -0.005 ? `交的比收的多 ${moneyT(round2(-holdNow))}，是自己垫的。`
           : '正好交清，手上没压税钱。') +
-      `这 ¥${a} 已经算进本月支出（利润会少这么多，钱是真出去了）。`
+      `这 ${moneyT(a)} 已经算进本月支出（利润会少这么多，钱是真出去了）。`
   })
 })
 
@@ -14249,7 +14270,7 @@ function gradeCalc(x) {
   if (broken) { score -= Math.min(50, broken * 25); why.push(`答应付款失约 ${broken} 次`) }
   if (rate != null && rate < 50 && done >= 2) { score -= 10; why.push(`答应的事只兑现 ${rate}%`) }
   if (num(x && x.oldest) > 60) { score -= 10; why.push(`最老一笔欠了 ${num(x.oldest)} 天`) }
-  if (num(x && x.over90) > 0.005) { score -= 10; why.push(`超 90 天未结 ¥${round2(num(x.over90))}`) }
+  if (num(x && x.over90) > 0.005) { score -= 10; why.push(`超 90 天未结 ${moneyT(round2(num(x.over90)))}`) }
   if (num(x && x.doubt) > 0) { score -= 10; why.push(`${num(x.doubt)} 份对账单对方说对不上`) }
   score = Math.max(0, Math.min(100, score))
   const grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 50 ? 'C' : 'D'
@@ -14348,7 +14369,7 @@ async function creditBook(db, type, only) {
   const text = !rows.length
     ? `还没有${isAr ? '客户' : '供应商'}记录，记几笔单之后这里会自动分档。`
     : bad.length
-      ? `${isAr ? '客户' : '供应商'}里 ${bad.length} 家要盯（${bad.map((r) => r.party + ' ' + r.grade).join('、')}）${isAr ? '，合计还欠 ¥' + round2(bad.reduce((a, r) => a + r.unpaid, 0)) : ''}。`
+      ? `${isAr ? '客户' : '供应商'}里 ${bad.length} 家要盯（${bad.map((r) => r.party + ' ' + r.grade).join('、')}）${isAr ? '，合计还欠 ' + moneyT(bad.reduce((a, r) => a + r.unpaid, 0)) : ''}。`
       : `${rows.length} 家${isAr ? '客户' : '供应商'}都没有失约记录，信用都不错。`
   return { ok: true, type: isAr ? 'ar' : 'ap', rows, count: rows.length, by, bad_count: bad.length, text }
 }
@@ -14397,10 +14418,10 @@ async function orderChecks(db, o) {
   const due = String(o.due || '').slice(0, 10)
   if (due && day && due < day) out.push({ k: 'due_early', text: `约定日期（${due}）比开单日（${day}）还早，是不是年份填错了？` })
   if (due && day && (Date.parse(due) - Date.parse(day)) > 400 * 86400000) out.push({ k: 'due_far', text: '约定日期在一年多以后，确认没有填错？' })
-  if (c > 0 && c >= amt) out.push({ k: 'cost_high', text: `成本 ¥${c} 不比金额 ¥${amt} 低，这单不赚钱甚至倒贴，确认一下。` })
+  if (c > 0 && c >= amt) out.push({ k: 'cost_high', text: `成本 ${moneyT(c)} 不比金额 ${moneyT(amt)} 低，这单不赚钱甚至倒贴，确认一下。` })
   if (o.party && day) {
     const dup = await db.prepare('SELECT id FROM ' + o.table + ' WHERE ' + o.who + '=? AND substr(created_at,1,10)=? AND ' + o.amtcol + '=? AND COALESCE(' + o.itemcol + ",'')=?").bind(o.party, day, amt, o.item || '').first()
-    if (dup) out.push({ k: 'dup', text: `${o.party} 今天已经有一张一样的「${o.item || '同项'} ¥${amt}」，是不是重复记了？` })
+    if (dup) out.push({ k: 'dup', text: `${o.party} 今天已经有一张一样的「${o.item || '同项'} ${moneyT(amt)}」，是不是重复记了？` })
     const names = await partyNamesOf(db, o.table, o.who)
     for (const n0 of names) {
       const n = String(n0 || '')
@@ -14418,18 +14439,18 @@ async function orderChecks(db, o) {
       const op = await db.prepare('SELECT COALESCE(SUM(price-COALESCE(paid,0)-COALESCE(written_off,0)),0) s, MIN(CASE WHEN price-COALESCE(paid,0)-COALESCE(written_off,0)>0.005 THEN substr(created_at,1,10) END) d FROM orders WHERE customer=?').bind(o.party).first().catch(() => null)
       const bn = num(br && br.n), left = round2(num(op && op.s))
       const od = op && op.d ? daysSince(op.d) : 0
-      if (bn >= 3 && left > 0.005) out.push({ k: 'credit_bad', text: `${o.party} 答应付款失约 ${bn} 次，现在还有 ¥${left} 没收回来。这单建议只做现款，或者先收一半定金。` })
-      else if (bn >= 1 && left > 0.005 && od >= 30) out.push({ k: 'credit_watch', text: `${o.party} 答应付款失约 ${bn} 次，还欠 ¥${left}（最老 ${od} 天）。这单建议先收一部分定金。` })
+      if (bn >= 3 && left > 0.005) out.push({ k: 'credit_bad', text: `${o.party} 答应付款失约 ${bn} 次，现在还有 ${moneyT(left)} 没收回来。这单建议只做现款，或者先收一半定金。` })
+      else if (bn >= 1 && left > 0.005 && od >= 30) out.push({ k: 'credit_watch', text: `${o.party} 答应付款失约 ${bn} 次，还欠 ${moneyT(left)}（最老 ${od} 天）。这单建议先收一部分定金。` })
     }
     const mx = await db.prepare('SELECT COALESCE(MAX(' + o.amtcol + '),0) AS mx FROM ' + o.table + ' WHERE substr(created_at,1,10)>=?').bind(dayAgo(90)).first()
     const m = num(mx && mx.mx)
-    if (m > 0 && amt > m * 5 && amt > 20000) out.push({ k: 'big', text: `这一笔 ¥${amt}，比近 90 天最大的一笔（¥${m}）大 5 倍以上，确认没多打一个 0？` })
-    else if (m === 0 && amt >= 50000) out.push({ k: 'big', text: `这一笔 ¥${amt}，是第一次记这么大的数，确认没多打一个 0？` })
+    if (m > 0 && amt > m * 5 && amt > 20000) out.push({ k: 'big', text: `这一笔 ${moneyT(amt)}，比近 90 天最大的一笔（${moneyT(m)}）大 5 倍以上，确认没多打一个 0？` })
+    else if (m === 0 && amt >= 50000) out.push({ k: 'big', text: `这一笔 ${moneyT(amt)}，是第一次记这么大的数，确认没多打一个 0？` })
   }
   if (o.table === 'orders' && o.party && amt > 0) {
     const fr = await frameOf(db, o.party, o.item || '', day || todayIso())
     if (fr && num(fr.price) > 0 && amt < num(fr.price) - 0.005) {
-      out.push({ k: 'below_frame', text: `和 ${o.party} 约定的框架价是 ¥${round2(num(fr.price))}${fr.item ? '（' + fr.item + '）' : ''}，这单 ¥${amt} 低了 ¥${round2(num(fr.price) - amt)}。是打折还是填错了？` })
+      out.push({ k: 'below_frame', text: `和 ${o.party} 约定的框架价是 ${moneyT(round2(num(fr.price)))}${fr.item ? '（' + fr.item + '）' : ''}，这单 ${moneyT(amt)} 低了 ${moneyT(round2(num(fr.price) - amt))}。是打折还是填错了？` })
     }
   }
   return out
@@ -14511,9 +14532,9 @@ app.get('/cost-hint', async (c) => {
       const n = num(rt && rt.n), sumRate = num(rt && rt.s)
       if (n > 0 && sumRate > 0 && qtyIn > 0) {
         labor = round2(sumRate * qtyIn)
-        laborSrc = `这个产品还没记过工，按单价表合计 ${round2(sumRate)} 元/件 × ${qtyIn} 件估`
+        laborSrc = `这个产品还没记过工，按单价表合计 ${numT(round2(sumRate))} 元/件 × ${qtyIn} 件估`
       } else if (n > 0 && sumRate > 0) {
-        laborSrc = `单价表里这个产品每件合计 ${round2(sumRate)} 元，填上件数就能估人工`
+        laborSrc = `单价表里这个产品每件合计 ${numT(round2(sumRate))} 元，填上件数就能估人工`
       }
     } catch (e) { noteFail(e, '成本预估单价') }
   }
@@ -14533,11 +14554,11 @@ app.get('/cost-hint', async (c) => {
   const m = out.margin
   if (!item) { out.text = '先填产品名，我能按这个产品过去的人工帮你估成本。' }
   else if (out.total <= 0) { out.text = '填上材料成本，我就能算出这单能赚几个点。' }
-  else if (priceIn <= 0) { out.text = `这单成本大约 ¥${out.total}（材料 ¥${out.cost} ＋ 人工 ¥${out.labor}），报价填上就能算毛利。` }
-  else if (out.profit < 0) { out.verdict = 'loss'; out.level = 'red'; out.text = `亏 ¥${Math.abs(out.profit)}：报价 ¥${out.price} 连成本 ¥${out.total} 都没盖住（材料 ¥${out.cost} ＋ 人工 ¥${out.labor}）。` }
-  else if (m < 10) { out.verdict = 'thin'; out.level = 'red'; out.text = `只赚 ${m}%（¥${out.profit}）——几乎白干，出点返工就贴钱。` }
-  else if (m < 20) { out.verdict = 'ok'; out.level = 'orange'; out.text = `赚 ${m}%（¥${out.profit}），偏薄，可以试着报 ${round2(out.total / 0.85)} 元（赚 15%）。` }
-  else { out.verdict = 'good'; out.level = 'green'; out.text = `赚 ${m}%（¥${out.profit}），成本 ¥${out.total}（材料 ¥${out.cost} ＋ 人工 ¥${out.labor}），这个价可以。` }
+  else if (priceIn <= 0) { out.text = `这单成本大约 ${moneyT(out.total)}（材料 ${moneyT(out.cost)} ＋ 人工 ${moneyT(out.labor)}），报价填上就能算毛利。` }
+  else if (out.profit < 0) { out.verdict = 'loss'; out.level = 'red'; out.text = `亏 ${moneyT(Math.abs(out.profit))}：报价 ${moneyT(out.price)} 连成本 ${moneyT(out.total)} 都没盖住（材料 ${moneyT(out.cost)} ＋ 人工 ${moneyT(out.labor)}）。` }
+  else if (m < 10) { out.verdict = 'thin'; out.level = 'red'; out.text = `只赚 ${m}%（${moneyT(out.profit)}）——几乎白干，出点返工就贴钱。` }
+  else if (m < 20) { out.verdict = 'ok'; out.level = 'orange'; out.text = `赚 ${m}%（${moneyT(out.profit)}），偏薄，可以试着报 ${numT(round2(out.total / 0.85))} 元（赚 15%）。` }
+  else { out.verdict = 'good'; out.level = 'green'; out.text = `赚 ${m}%（${moneyT(out.profit)}），成本 ${moneyT(out.total)}（材料 ${moneyT(out.cost)} ＋ 人工 ${moneyT(out.labor)}），这个价可以。` }
   if (laborSrc && item && priceIn > 0) out.text += `　（人工${laborSrc}）`
   return c.json(out)
 })
@@ -14565,9 +14586,9 @@ app.get('/quote-hint', async (c) => {
   }
   const tips = []
   if (hist.cnt && hist.avg) {
-    tips.push(`这家以前做过 ${hist.cnt} 次${item ? '「' + item + '」' : ''}，均价 ${hist.avg} 元，上次 ${hist.last_price} 元（${hist.last_date}）`)
+    tips.push(`这家以前做过 ${hist.cnt} 次${item ? '「' + item + '」' : ''}，均价 ${numT(hist.avg)} 元，上次 ${numT(hist.last_price)} 元（${hist.last_date}）`)
     const t = qPrice(cost, margin)
-    if (cost > 0 && t > hist.avg * 1.2) tips.push(`按成本算要报到 ${t} 元，比以前的均价高不少，对方可能会觉得涨了`)
+    if (cost > 0 && t > hist.avg * 1.2) tips.push(`按成本算要报到 ${numT(t)} 元，比以前的均价高不少，对方可能会觉得涨了`)
     if (cost > 0 && hist.avg > 0 && (hist.avg - cost) / hist.avg * 100 < 10) tips.push(`以前那个价几乎不赚钱（毛利 ${round2((hist.avg - cost) / hist.avg * 100)}%），这次该提一提`)
   } else if (cost > 0) {
     tips.push('这家第一次做这个活，没有历史价参考，按成本加毛利报就行')
@@ -14576,7 +14597,7 @@ app.get('/quote-hint', async (c) => {
     ok: true, party, item, cost: round2(cost), margin: round2(margin), tiers, hist,
     suggest: cost > 0 ? qPrice(cost, margin) : (hist.last_price || 0), tips,
     text: [party ? `给 ${party} 报价${item ? '「' + item + '」' : ''}：` : '报价参考：']
-      .concat(tiers.map((t) => `${t.label} ${t.price} 元`)).concat(tips).join('\n')
+      .concat(tiers.map((t) => `${t.label} ${numT(t.price)} 元`)).concat(tips).join('\n')
   })
 })
 
@@ -14601,7 +14622,7 @@ app.post('/quotes', async (c) => {
   const no = 'Q' + created.slice(2, 10).replace(/-/g, '') + '-' + String(seq).padStart(3, '0')
   await db.prepare('INSERT INTO quotes (id,no,party,item,qty,price,cost,margin,note,valid_days,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, no, party, String(b.item || '').slice(0, 60), num(b.qty) || 1, price, cost, qMargin(price, cost), String(b.note || '').slice(0, 200), Math.min(180, Math.max(1, num(b.valid_days) || 15)), 'draft', created).run()
-  await logAudit(db, '新增报价', party, `${party} ${b.item || ''} ¥${price}`, '', act(c))
+  await logAudit(db, '新增报价', party, `${party} ${b.item || ''} ${moneyT(price)}`, '', act(c))
   return c.json({ ok: true, id, no, price, margin: qMargin(price, cost) })
 })
 
@@ -14679,9 +14700,9 @@ app.post('/quotes/:id/send', async (c) => {
   await db.prepare("UPDATE quotes SET status='sent', token=?, sent_at=? WHERE id=?").bind(t, at, id).run()
   const base = c.req.url.split('/quotes/')[0]
   const q = qSlim(Object.assign({}, r, { status: 'sent', sent_at: at }))
-  const text = [`${q.party}，${q.item || '这个活'}的报价：${q.amount} 元（${q.qty > 1 ? q.qty + ' × ' + q.price + ' 元，' : ''}含税不含运费），报价 ${q.valid_days} 天内有效。`,
+  const text = [`${q.party}，${q.item || '这个活'}的报价：${numT(q.amount)} 元（${q.qty > 1 ? q.qty + ' × ' + q.price + ' 元，' : ''}含税不含运费），报价 ${q.valid_days} 天内有效。`,
     '您点开看一眼，行就说一声，我这边排产：' + (t ? `${base}/quote-print?id=${id}&t=${t}&x=${expQ}&book=${num(c.env.BOOK) || 1}` : '（链接生成失败，请在电脑上重试）')].join('\n')
-  await logAudit(db, '发报价', q.party, `${q.no || ''} ${q.party} ¥${q.amount}`, '', act(c))
+  await logAudit(db, '发报价', q.party, `${q.no || ''} ${q.party} ${moneyT(q.amount)}`, '', act(c))
   return c.json({ ok: true, url: t ? `${base}/quote-print?id=${id}&t=${t}&x=${expQ}&book=${num(c.env.BOOK) || 1}` : '', text, quote: q })
 })
 
@@ -14767,7 +14788,7 @@ app.post('/quote-ack', async (c) => {
   if (r.decided_at) return c.json({ ok: true, already: true, status: r.status })
   const ok = b.ok ? 1 : 0
   await db.prepare("UPDATE quotes SET status=?, decided_at=? WHERE id=?").bind(ok ? 'accepted' : 'rejected', now(), id).run()
-  await logAudit(db, ok ? '客户接受报价' : '客户没接受报价', r.party, `${r.no || ''} ${r.party} ¥${num(r.price)}`)
+  await logAudit(db, ok ? '客户接受报价' : '客户没接受报价', r.party, `${r.no || ''} ${r.party} ${moneyT(num(r.price))}`)
   return c.json({ ok: true })
 })
 
@@ -14789,7 +14810,7 @@ app.post('/quotes/:id/to-order', async (c) => {
     .bind(r.party, String(r.item || '').slice(0, 60), total, due || null, '报价转单', round2(num(r.cost) * qty), created).run()
   const oid = num(ins.meta && ins.meta.last_row_id)
   await db.prepare("UPDATE quotes SET status='ordered', order_id=? WHERE id=?").bind(oid, id).run()
-  await logAudit(db, '报价转单', r.party, `${r.no || ''} ${r.party} ${r.item || ''} ¥${total}`, '', act(c))
+  await logAudit(db, '报价转单', r.party, `${r.no || ''} ${r.party} ${r.item || ''} ${moneyT(total)}`, '', act(c))
   return c.json({ ok: true, order_id: oid, amount: total, due_date: due || null })
 })
 
@@ -14822,7 +14843,7 @@ app.post('/orders', async (c) => {
   ])
   if (seenR) return c.json({ ok: true, dup_ok: true })
   // 手抖/连点保护：同一客户、同一金额，2 分钟内又记一张，先问一句（不是不让记，是防重复点）
-  if (nearR) return c.json({ dup: true, code: 'dup_soon', id: nearR.id, error: '刚记过一张一样的：' + customer + ' ¥' + num(price) + '。是又记了一笔吗？' }, 409)
+  if (nearR) return c.json({ dup: true, code: 'dup_soon', id: nearR.id, error: '刚记过一张一样的：' + customer + ' ' + moneyT(price) + '。是又记了一笔吗？' }, 409)
   if (lockedR) return c.json({ error: '该月份已结账锁定，先解锁再记账' }, 403)
   const due = toIsoDate(due_date) || (await termDue(db, customer, created, 'ar'))
   const checks = await orderChecks(db, { table: 'orders', who: 'customer', amtcol: 'price', itemcol: 'item_name', party: customer, item: item_name || '', amount: priceR, cost, created: created, due })
@@ -14850,11 +14871,11 @@ app.post('/orders', async (c) => {
   if (!body.confirm_dup && changesOf(rOrd) <= 0) {
     await opRelease(db, cid, 'order')
     const near = await db.prepare('SELECT id FROM orders WHERE customer=? AND price=? AND created_at >= ? ORDER BY id DESC LIMIT 1').bind(customer, num(price), nearSince).first()
-    return c.json({ dup: true, code: 'dup_soon', id: near ? near.id : 0, error: '刚记过一张一样的：' + customer + ' ¥' + num(price) + '。是又记了一笔吗？' }, 409)
+    return c.json({ dup: true, code: 'dup_soon', id: near ? near.id : 0, error: '刚记过一张一样的：' + customer + ' ' + moneyT(price) + '。是又记了一笔吗？' }, 409)
   }
   await opMark(db, cid, 'order', 0)
   // 审计日志不用等它写完才回话：写失败也只影响「谁记的」这条记录，不该让用户多等一趟往返。
-  const auditP = logAudit(db, '新增应收', customer, `${customer} ${item_name || ''} ¥${num(price)}`, '', act(c))
+  const auditP = logAudit(db, '新增应收', customer, `${customer} ${item_name || ''} ${moneyT(num(price))}`, '', act(c))
   try { c.executionCtx.waitUntil(auditP) } catch (e) { await auditP }
   // 超信用额度提醒（不拦，只提醒）
   let warn = null
@@ -14863,7 +14884,7 @@ app.post('/orders', async (c) => {
   if (limR && num(limR.lim) > 0) {
     const unpaid = round2(num(limR.unpaid))
     const over = round2(unpaid - num(limR.lim))
-    if (over > 0) warn = { over_limit: true, party: customer, limit_amount: num(limR.lim), unpaid, over, error: `提醒：${customer} 已欠 ¥${unpaid}，超信用额度 ¥${num(limR.lim)}（多出 ¥${over}）` }
+    if (over > 0) warn = { over_limit: true, party: customer, limit_amount: num(limR.lim), unpaid, over, error: `提醒：${customer} 已欠 ${moneyT(unpaid)}，超信用额度 ${moneyT(num(limR.lim))}（多出 ${moneyT(over)}）` }
   }
   // 第 10 轮 E9：税率是 0 且标了税种时，把提示带回前端（不改单，只是明确提醒确认）
   return c.json(Object.assign({ ok: true }, warn ? { warn } : {}, checks.length ? { checks } : {}, taxHint ? { tax_hint: taxHint } : {}))
@@ -14940,7 +14961,7 @@ app.post('/orders/copy-month', async (c) => {
   const head = { ok: true, from, to, count: plan.length, amount: totalAmt, skipped: already.length, parties: Object.keys(groups).length }
   if (b.dry === true || b.preview === true) {
     return c.json(Object.assign({ dry: true, rows: plan.slice(0, 60), groups: Object.keys(groups).map((k) => ({ party: k, amount: groups[k] })).slice(0, 60), skipped_list: already.slice(0, 20) }, head,
-      { text: plan.length ? ('把 ' + from + ' 的 ' + plan.length + ' 张单复制到 ' + to + '（' + Object.keys(groups).length + ' 家，合计 ¥' + round2(totalAmt) + '）' + (already.length ? '，本月已有 ' + already.length + ' 张自动跳过' : '')) : ('上月没有可复制的单' + (already.length ? '（本月已经都录过了）' : '')) }))
+      { text: plan.length ? ('把 ' + from + ' 的 ' + plan.length + ' 张单复制到 ' + to + '（' + Object.keys(groups).length + ' 家，合计 ' + moneyT(totalAmt) + '）' + (already.length ? '，本月已有 ' + already.length + ' 张自动跳过' : '')) : ('上月没有可复制的单' + (already.length ? '（本月已经都录过了）' : '')) }))
   }
   if (!plan.length) return c.json(Object.assign({ created: 0 }, head, { text: '没有需要复制的单' + (already.length ? '（本月已经都录过了）' : '') }))
   const nowIso = now()
@@ -14965,10 +14986,10 @@ app.post('/orders/copy-month', async (c) => {
       }
     }
   }
-  await logAudit(db, '复制上月单子', '订单', from + '→' + to + ' 复制 ' + created + ' 张，合计 ¥' + round2(totalAmt) + (errs.length ? ('，失败 ' + errs.length + ' 张') : ''), '', '').catch(() => {})
+  await logAudit(db, '复制上月单子', '订单', from + '→' + to + ' 复制 ' + created + ' 张，合计 ' + moneyT(totalAmt) + (errs.length ? ('，失败 ' + errs.length + ' 张') : ''), '', '').catch(() => {})
   return c.json(Object.assign({ created, errors: errs.slice(0, 5), error_count: errs.length }, head,
     {
-      text: '复制好了 ' + created + ' 张单（' + from + '→' + to + '，合计 ¥' + round2(totalAmt) + '）。' +
+      text: '复制好了 ' + created + ' 张单（' + from + '→' + to + '，合计 ' + moneyT(totalAmt) + '）。' +
         (errs.length ? errs.length + ' 张没进去，看 errors。' : '') +
         '金额照上月填的，改哪家直接点开改；收款等真收到钱再记。'
     }))
@@ -15020,7 +15041,7 @@ app.post('/orders/:id/receive', async (c) => {
           .bind(opKey(cid, 'tax'), 'tax', id, now())
       ])
     } catch (e) { await opRelease(db, cid, 'receive'); throw e }
-    await logAudit(db, '收税金', o.customer, `${o.customer} 税金 ¥${round2(a)}${inv === 'yes' ? '（有票）' : inv === 'no' ? '（没票）' : ''}`, `order:${id}`)
+    await logAudit(db, '收税金', o.customer, `${o.customer} 税金 ${moneyT(round2(a))}${inv === 'yes' ? '（有票）' : inv === 'no' ? '（没票）' : ''}`, `order:${id}`)
     return c.json({ ok: true, tax_only: true, amount: round2(a) })
   }
   const leftOrder = round2(num(o.price) - num(o.paid) - num(o.written_off))
@@ -15078,14 +15099,14 @@ app.post('/orders/:id/receive', async (c) => {
     }
     // 尾差没核销上不影响「钱已经收下」，所以只提示、不回滚
     if (woAdd > 0 && !changesOf(doneR[atR.woUpd])) {
-      await logAudit(db, '收款', o.customer, `${o.customer} 收了 ¥${round2(a)}，但差额 ¥${woAdd} 没核销上（单据金额刚变过）`, `order:${id}`, act(c))
-      return c.json({ ok: true, over: overAmt > 0 ? overAmt : undefined, settled: 0, warn: `钱记上了，但差额 ¥${woAdd} 没核销上（这张单刚被改过），刷新后再核销一次` })
+      await logAudit(db, '收款', o.customer, `${o.customer} 收了 ${moneyT(round2(a))}，但差额 ${moneyT(woAdd)} 没核销上（单据金额刚变过）`, `order:${id}`, act(c))
+      return c.json({ ok: true, over: overAmt > 0 ? overAmt : undefined, settled: 0, warn: `钱记上了，但差额 ${moneyT(woAdd)} 没核销上（这张单刚被改过），刷新后再核销一次` })
     }
   }
   await opMark(db, cid, 'receive', id)
-  const bits = [`${o.customer} 收 ¥${round2(a)}`]
-  if (overAmt > 0) bits.push(`多收 ¥${overAmt} 记成预收`)
-  if (woAdd > 0) bits.push(`差额 ¥${woAdd} 记核销`)
+  const bits = [`${o.customer} 收 ${moneyT(round2(a))}`]
+  if (overAmt > 0) bits.push(`多收 ${moneyT(overAmt)} 记成预收`)
+  if (woAdd > 0) bits.push(`差额 ${moneyT(woAdd)} 记核销`)
   await logAudit(db, '收款', o.customer, bits.join('，'), '', act(c))
   const checks = []
   if (d0 && (o.created_at || '').slice(0, 10) && d0 < (o.created_at || '').slice(0, 10)) checks.push({ k: 'pay_early', text: `收款日期（${d0}）比开单日（${(o.created_at || '').slice(0, 10)}）还早，这单是先收钱后开单吗？不是的话改一下日期。` })
@@ -15210,13 +15231,13 @@ app.post('/receive-batch', async (c) => {
     try { await db.batch(st2) } catch (e) { overFail = true; noteFail(e, '整户收款·多收记预收') }
   }
   const overWarn = overFail && overAmt
-    ? { error: `多收的 ¥${overAmt} 没能记成预收（写入失败），请在「预收/预付」里手工补一笔`, code: 'partial' }
+    ? { error: `多收的 ${moneyT(overAmt)} 没能记成预收（写入失败），请在「预收/预付」里手工补一笔`, code: 'partial' }
     : null
   // 第 10 轮 B1：分批提交时有一批没成 → 如实告诉用户「哪几张没核上」，别让他以为整户都收完了
   const chunkWarn = chunkErr
     ? { error: `有 ${miss.length} 张单这一批没核上（写入失败），已收到的 ${hit.length} 张是真收到账上的；请核对后再收一次剩下的`, code: 'partial' }
     : null
-  await logAudit(db, '批量收款', name, `${name} 共收 ¥${realTotal}，核销 ${hit.length} 张单${overAmt ? `，多收 ¥${overAmt} 记预收` : ''}${miss.length ? `，${miss.length} 张已被别人收掉` : ''}`, '', act(c))
+  await logAudit(db, '批量收款', name, `${name} 共收 ${moneyT(realTotal)}，核销 ${hit.length} 张单${overAmt ? `，多收 ${moneyT(overAmt)} 记预收` : ''}${miss.length ? `，${miss.length} 张已被别人收掉` : ''}`, '', act(c))
   return c.json(Object.assign({ ok: true, total: realTotal, used: hit, rest: realLeft, over: overAmt || undefined, skipped: miss.length || undefined }, overWarn ? { warn: overWarn, code: 'partial' } : {}, chunkWarn ? { warn: chunkWarn, code: 'partial' } : {}))
 })
 
@@ -15309,12 +15330,12 @@ app.post('/pay-batch', async (c) => {
     try { await db.batch(st3) } catch (e) { overFail2 = true; noteFail(e, '整户付款·多付记预付') }
   }
   const overWarn2 = overFail2 && overAmt2
-    ? { error: `多付的 ¥${overAmt2} 没能记成预付（写入失败），请在「预收/预付」里手工补一笔`, code: 'partial' }
+    ? { error: `多付的 ${moneyT(overAmt2)} 没能记成预付（写入失败），请在「预收/预付」里手工补一笔`, code: 'partial' }
     : null
   const chunkWarn2 = chunkErr2
     ? { error: `有 ${miss2.length} 笔这一批没核上（写入失败），已付的 ${hit2.length} 笔是真付出去的；请核对后再付一次剩下的`, code: 'partial' }
     : null
-  await logAudit(db, '整户付款', name, `${name} 共付 ¥${realTotal2}，核销 ${hit2.length} 笔${overAmt2 ? `，多付 ¥${overAmt2} 记预付` : ''}${miss2.length ? `，${miss2.length} 笔已被别人付掉` : ''}`, '', act(c))
+  await logAudit(db, '整户付款', name, `${name} 共付 ${moneyT(realTotal2)}，核销 ${hit2.length} 笔${overAmt2 ? `，多付 ${moneyT(overAmt2)} 记预付` : ''}${miss2.length ? `，${miss2.length} 笔已被别人付掉` : ''}`, '', act(c))
   return c.json(Object.assign({ ok: true, total: realTotal2, used: hit2, rest: realLeft2, over: overAmt2 || undefined, skipped: miss2.length || undefined }, overWarn2 ? { warn: overWarn2, code: 'partial' } : {}, chunkWarn2 ? { warn: chunkWarn2, code: 'partial' } : {}))
 })
 
@@ -15337,13 +15358,13 @@ app.get('/dunning', async (c) => {
     for (const r of rows) {
       const od = daysSince(r.oldest)
       all += num(r.unpaid)
-      lines.push(`${r.nm}：欠 ¥${round2(num(r.unpaid))}（${r.cnt} 单，最早一笔 ${od} 天前）`)
+      lines.push(`${r.nm}：欠 ${moneyT(round2(num(r.unpaid)))}（${r.cnt} 单，最早一笔 ${od} 天前）`)
     }
     return c.text(
       `【应收催款清单 ${todayIso()}】\n` +
-        `合计待收：¥${round2(all)}\n\n${lines.join('\n')}\n\n` +
+        `合计待收：${moneyT(round2(all))}\n\n${lines.join('\n')}\n\n` +
         `—— 催款话术模板（复制后改名字发微信）——\n` +
-        `${rows[0].nm}您好，麻烦对一下账：这边还有 ¥${round2(num(rows[0].unpaid))} 加工费没结（${rows[0].cnt} 单），方便的话这两天安排一下，谢谢！`
+        `${rows[0].nm}您好，麻烦对一下账：这边还有 ${moneyT(round2(num(rows[0].unpaid)))} 加工费没结（${rows[0].cnt} 单），方便的话这两天安排一下，谢谢！`
     )
   }
   // 应付：我该付谁
@@ -15354,9 +15375,9 @@ app.get('/dunning', async (c) => {
   let all = 0
   for (const r of results) {
     all += num(r.unpaid)
-    lines.push(`${r.nm}：欠 ¥${round2(num(r.unpaid))}（${r.cnt} 笔）`)
+    lines.push(`${r.nm}：欠 ${moneyT(round2(num(r.unpaid)))}（${r.cnt} 笔）`)
   }
-  return c.text(`【应付清单 ${todayIso()}】\n合计待付：¥${round2(all)}\n\n${lines.join('\n')}`)
+  return c.text(`【应付清单 ${todayIso()}】\n合计待付：${moneyT(round2(all))}\n\n${lines.join('\n')}`)
 })
 
 // 订单状态
@@ -15425,7 +15446,7 @@ app.post('/payables', async (c) => {
     return c.json({ error: `${supplier} 7 天内已经有一笔 ${amtR} 的应付了，确认再记一笔吗？`, dup: true }, 409)
   }
   await opMark(db, cid, 'payable', 0)
-  await logAudit(db, '新增应付', supplier, `${supplier} ${remark || ''} ¥${amtR}`, '', act(c))
+  await logAudit(db, '新增应付', supplier, `${supplier} ${remark || ''} ${moneyT(amtR)}`, '', act(c))
   return c.json(Object.assign({ ok: true }, checks.length ? { checks } : {}, apTaxHint ? { tax_hint: apTaxHint } : {}))
 })
 
@@ -15472,7 +15493,7 @@ app.post('/payables/:id/pay', async (c) => {
           .bind(opKey(cid, 'tax'), 'tax', id, now())
       ])
     } catch (e) { await payRelease(); noteFail(e, '付税金'); throw e }
-    await logAudit(db, '付税金', p.supplier, `${p.supplier} 税金 ¥${round2(a)}`, `payable:${id}`)
+    await logAudit(db, '付税金', p.supplier, `${p.supplier} 税金 ${moneyT(round2(a))}`, `payable:${id}`)
     return c.json({ ok: true, tax_only: true, amount: round2(a) })
   }
   const leftPay = round2(num(p.amount) - num(p.paid) - num(p.written_off))
@@ -15519,14 +15540,14 @@ app.post('/payables/:id/pay', async (c) => {
     const doneP = await db.batch(stP)
     if (paidOut > 0 && !changesOf(doneP[atP.payUpd])) { await payRelease(); return c.json({ error: '这笔单的金额刚被改过（可能刚付过款），刷新再看一眼', code: 'stale' }, 409) }
     if (woAdd > 0 && !changesOf(doneP[atP.woUpd])) {
-      await logAudit(db, '付款', p.supplier, `${p.supplier} 付了 ¥${round2(a)}，但差额 ¥${woAdd} 没核销上（单据金额刚变过）`, `payable:${id}`)
-      return c.json({ ok: true, over: overAmt > 0 ? overAmt : undefined, settled: 0, warn: `钱记上了，但差额 ¥${woAdd} 没核销上（这笔单刚被改过），刷新后再核销一次` })
+      await logAudit(db, '付款', p.supplier, `${p.supplier} 付了 ${moneyT(round2(a))}，但差额 ${moneyT(woAdd)} 没核销上（单据金额刚变过）`, `payable:${id}`)
+      return c.json({ ok: true, over: overAmt > 0 ? overAmt : undefined, settled: 0, warn: `钱记上了，但差额 ${moneyT(woAdd)} 没核销上（这笔单刚被改过），刷新后再核销一次` })
     }
   }
   await opMark(db, cid, 'pay', id)
-  const bits = [`${p.supplier} 付 ¥${round2(a)}`]
-  if (overAmt > 0) bits.push(`多付 ¥${overAmt} 记成预付`)
-  if (woAdd > 0) bits.push(`差额 ¥${woAdd} 记核销`)
+  const bits = [`${p.supplier} 付 ${moneyT(round2(a))}`]
+  if (overAmt > 0) bits.push(`多付 ${moneyT(overAmt)} 记成预付`)
+  if (woAdd > 0) bits.push(`差额 ${moneyT(woAdd)} 记核销`)
   await logAudit(db, '付款', p.supplier, bits.join('，'), '', act(c))
   const out = { ok: true }
   if (taxExtraP > 0) out.tax_extra = round2(taxExtraP)
@@ -15584,7 +15605,7 @@ app.post('/expenses', async (c) => {
     return c.json({ error: `今天已经记过一笔「${category || '其他'} ${expR}」，确认再记一次吗？`, dup: true }, 409)
   }
   await opMark(db, cid, 'expense', 0)
-  await logAudit(db, '新增支出', category || '其他', `${category || '其他'} ¥${num(amount)}`, '', act(c))
+  await logAudit(db, '新增支出', category || '其他', `${category || '其他'} ${moneyT(num(amount))}`, '', act(c))
   return c.json({ ok: true })
 })
 
@@ -15609,7 +15630,7 @@ app.get('/incomes', async (c) => {
   const total = round2(rows.reduce((s, r) => s + num(r.amount), 0))
   return c.json({
     ok: true, month: m, rows, count: rows.length, total, cats: INCOME_CATS,
-    text: rows.length ? `${m} 其他收入 ${rows.length} 笔，合计 ¥${total}` : `${m} 还没记过其他收入`
+    text: rows.length ? `${m} 其他收入 ${rows.length} 笔，合计 ${moneyT(total)}` : `${m} 还没记过其他收入`
   })
 })
 
@@ -15664,7 +15685,7 @@ app.post('/incomes', async (c) => {
   }
   await opMark(db, cid, 'income', 0)
   const newId = rInc && rInc.meta ? num(rInc.meta.last_row_id) : 0
-  await logAudit(db, '新增其他收入', cat, `${cat} ¥${incAmt}${who ? '（' + who + '）' : ''}${isTax ? '，同时进税费台账的「另外收到的税」' : ''}`)
+  await logAudit(db, '新增其他收入', cat, `${cat} ${moneyT(incAmt)}${who ? '（' + who + '）' : ''}${isTax ? '，同时进税费台账的「另外收到的税」' : ''}`)
   return c.json({ ok: true, id: newId, is_tax: isTax })
 })
 
@@ -15676,7 +15697,7 @@ async function delIncomeById(db, id) {
   if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return { status: 403, body: { error: '这笔收入所在月份已结账锁定' } }
   await intoTrash(db, 'ledger', l.id, l, uid())
   await db.prepare('DELETE FROM ledger WHERE id=?').bind(id).run()
-  await logAudit(db, '删除其他收入', l.category || '其他', `${l.category || '其他'} ¥${num(l.amount)} 已撤回`)
+  await logAudit(db, '删除其他收入', l.category || '其他', `${l.category || '其他'} ${moneyT(num(l.amount))} 已撤回`)
   return { status: 200, body: { ok: true } }
 }
 
@@ -15706,7 +15727,7 @@ app.post('/fixed', async (c) => {
   if (await isMonthLocked(db, month())) return c.json({ error: `本月已结账锁定，先解锁再加固定支出`, code: 'month_locked' }, 403)
   await db.prepare('INSERT INTO fixed_expenses (amount, category, remark, day, created_at) VALUES (?,?,?,?,?)')
     .bind(round2(fxAmt), category || '', remark || '', d, now()).run()
-  await logAudit(db, '添加固定支出', category || '其他', `每月${d}号 ¥${round2(fxAmt)}`)
+  await logAudit(db, '添加固定支出', category || '其他', `每月${d}号 ${moneyT(round2(fxAmt))}`)
   return c.json({ ok: true })
 })
 
@@ -15717,7 +15738,7 @@ app.delete('/fixed/:id', async (c) => {
   // 第 10 轮 D1：本月已结账时删模板，同理会让「模板数」和「明细数」对不上。
   if (await isMonthLocked(db, month())) return c.json({ error: `本月已结账锁定，先解锁再删固定支出`, code: 'month_locked' }, 403)
   await db.prepare('DELETE FROM fixed_expenses WHERE id=?').bind(id).run()
-  if (f) await logAudit(db, '删除固定支出', f.category || '其他', `每月${f.day}号 ¥${f.amount}`)
+  if (f) await logAudit(db, '删除固定支出', f.category || '其他', `每月${f.day}号 ${moneyT(f.amount)}`)
   return c.json({ ok: true })
 })
 
@@ -15759,15 +15780,15 @@ app.get('/expense-compare', async (c) => {
     let flag = 'flat'
     let flag_text = ''
     if (x.cur > 0 && avg >= 1 && x.cur >= avg * 1.5 && x.cur - avg >= 200) {
-      flag = 'up'; flag_text = `比平时多花 ¥${round2(x.cur - avg)}（近 ${n - 1} 个月平均 ${avg}）`
+      flag = 'up'; flag_text = `比平时多花 ${moneyT(round2(x.cur - avg))}（近 ${n - 1} 个月平均 ${avg}）`
     } else if (x.cur > 0 && x.prev === 0 && avg < 1) {
       flag = 'new'; flag_text = '这个月新出现的一类开销'
     } else if (x.cur === 0 && x.prev > 0) {
-      flag = 'gone'; flag_text = `上个月花了 ¥${round2(x.prev)}，这个月没有`
+      flag = 'gone'; flag_text = `上个月花了 ${moneyT(round2(x.prev))}，这个月没有`
     } else if (x.prev > 0 && x.cur >= x.prev + 200 && x.cur >= x.prev * 1.5) {
-      flag = 'up'; flag_text = `比上个月多 ¥${round2(x.cur - x.prev)}`
+      flag = 'up'; flag_text = `比上个月多 ${moneyT(round2(x.cur - x.prev))}`
     } else if (x.prev >= 1 && x.cur <= x.prev * 0.6) {
-      flag = 'down'; flag_text = `比上个月少 ¥${round2(x.prev - x.cur)}`
+      flag = 'down'; flag_text = `比上个月少 ${moneyT(round2(x.prev - x.cur))}`
     }
     return {
       cat, cur: round2(x.cur), prev: round2(x.prev), cur_n: num(x.cur_n), avg6: avg,
@@ -15785,17 +15806,17 @@ app.get('/expense-compare', async (c) => {
   const advice = []
   if (!rows.length) advice.push('这个月还没记支出，记一笔就能对比了')
   else {
-    if (totalDelta > 0) advice.push(`总支出比上个月多 ¥${totalDelta}${prevTotal > 0 ? '（' + round2((totalDelta / prevTotal) * 100) + '%）' : ''}`)
-    else if (totalDelta < 0) advice.push(`总支出比上个月少 ¥${round2(-totalDelta)}`)
+    if (totalDelta > 0) advice.push(`总支出比上个月多 ${moneyT(totalDelta)}${prevTotal > 0 ? '（' + round2((totalDelta / prevTotal) * 100) + '%）' : ''}`)
+    else if (totalDelta < 0) advice.push(`总支出比上个月少 ${moneyT(round2(-totalDelta))}`)
     else advice.push('总支出和上个月一样')
     if (ups.length) advice.push(`${ups[0].cat} 花得最突：${ups[0].flag_text}`)
-    if (rows[0] && rows[0].pct_of_total >= 50 && curTotal >= 500) advice.push(`光「${rows[0].cat}」就占了 ${rows[0].pct_of_total}%（¥${rows[0].cur}）`)
+    if (rows[0] && rows[0].pct_of_total >= 50 && curTotal >= 500) advice.push(`光「${rows[0].cat}」就占了 ${rows[0].pct_of_total}%（${moneyT(rows[0].cur)}）`)
     const gone = rows.filter((r) => r.flag === 'gone')
     if (gone.length) advice.push(`${gone.map((g) => g.cat).slice(0, 3).join('、')} 这个月没花钱`)
   }
-  const L = [`【${cur} 支出对比】共支出 ¥${curTotal}（上个月 ¥${prevTotal}${totalDelta !== 0 ? '，' + (totalDelta > 0 ? '多' : '少') + ' ¥' + Math.abs(totalDelta) : ''}）`]
+  const L = [`【${cur} 支出对比】共支出 ${moneyT(curTotal)}（上个月 ${moneyT(prevTotal)}${totalDelta !== 0 ? '，' + (totalDelta > 0 ? '多' : '少') + ' ' + moneyT(Math.abs(totalDelta)) : ''}）`]
   rows.filter((r) => r.cur > 0).forEach((r) => {
-    L.push(`· ${r.cat} ¥${r.cur}（占 ${r.pct_of_total}%${r.prev > 0 ? '，上月 ¥' + r.prev : ''}）${r.flag_text ? '｜' + r.flag_text : ''}`)
+    L.push(`· ${r.cat} ${moneyT(r.cur)}（占 ${r.pct_of_total}%${r.prev > 0 ? '，上月 ' + moneyT(r.prev) : ''}）${r.flag_text ? '｜' + r.flag_text : ''}`)
   })
   if (advice.length) L.push('— ' + advice.join('；'))
   return c.json({ ok: true, month: cur, prev_month: prev, months: n, cur_total: curTotal, prev_total: prevTotal,
@@ -15971,20 +15992,20 @@ app.get('/month-brief', async (c) => {
   const sa = []
   if (cur.income === 0 && cur.cash_in === 0 && cur.cash_out === 0) sa.push({ tone: 'warn', text: '这个月还没记单子，先把接的单、收的钱记上，一页纸才有内容。' })
   else {
-    sa.push({ tone: cur.profit_cash >= 0 ? 'ok' : 'bad', text: `这个月到手 ¥${cur.profit_cash}（收 ¥${cur.cash_in_op} − 付 ¥${cur.cash_out_op}）${Math.abs(dProfit) >= 1 ? `，比上月${dProfit > 0 ? '多' : '少'} ¥${Math.abs(dProfit)}` : ''}。接单 ¥${cur.income}，料和费用按权责算净利 ¥${cur.profit}${cur.writeoff > 0 ? `（里面已经扣掉坏账核销 ¥${cur.writeoff}，核销不动现金）` : ''}。` })
+    sa.push({ tone: cur.profit_cash >= 0 ? 'ok' : 'bad', text: `这个月到手 ${moneyT(cur.profit_cash)}（收 ${moneyT(cur.cash_in_op)} − 付 ${moneyT(cur.cash_out_op)}）${Math.abs(dProfit) >= 1 ? `，比上月${dProfit > 0 ? '多' : '少'} ${moneyT(Math.abs(dProfit))}` : ''}。接单 ${moneyT(cur.income)}，料和费用按权责算净利 ${moneyT(cur.profit)}${cur.writeoff > 0 ? `（里面已经扣掉坏账核销 ${moneyT(cur.writeoff)}，核销不动现金）` : ''}。` })
     // 材料成本可能算两遍：单子上填了料，另又记了「材料」现金支出。说清让人自己判断，别默默改数。
     if (cur.cost_hint) sa.push({ tone: 'warn', text: cur.cost_hint })
-    if (cash.in === 0 && cash.out === 0) sa.push({ tone: 'warn', text: `这个月没有进出的现金记录，手头账户里一共 ¥${cash.balance}。` })
-    else sa.push({ tone: dCash >= 0 ? 'ok' : 'warn', text: `手头的钱${dCash >= 0 ? '多了' : '少了'} ¥${Math.abs(dCash)}（进 ¥${cash.in}、出 ¥${cash.out}${Math.abs(taxNet) >= 1 ? `；其中代收代付税金 ¥${taxNet} 不算生意，只算生意往来是 ¥${dCashOp}` : ''}），现在账户里一共 ¥${cash.balance}。` })
+    if (cash.in === 0 && cash.out === 0) sa.push({ tone: 'warn', text: `这个月没有进出的现金记录，手头账户里一共 ${moneyT(cash.balance)}。` })
+    else sa.push({ tone: dCash >= 0 ? 'ok' : 'warn', text: `手头的钱${dCash >= 0 ? '多了' : '少了'} ${moneyT(Math.abs(dCash))}（进 ${moneyT(cash.in)}、出 ${moneyT(cash.out)}${Math.abs(taxNet) >= 1 ? `；其中代收代付税金 ${moneyT(taxNet)} 不算生意，只算生意往来是 ${moneyT(dCashOp)}` : ''}），现在账户里一共 ${moneyT(cash.balance)}。` })
     const bills = []
-    if (overCust && num(overCust.left) > 0) bills.push(`${overCust.customer} 欠得最多（¥${num(overCust.left)}，最老一笔 ${daysSince(overCust.oldest)} 天）`)
-    if (dueAp && num(dueAp.left) > 0) bills.push(`${dueAp.supplier} 的钱该付了（¥${num(dueAp.left)}${dueAp.due ? '，约定 ' + String(dueAp.due).slice(5, 10) : ''}）`)
+    if (overCust && num(overCust.left) > 0) bills.push(`${overCust.customer} 欠得最多（${moneyT(num(overCust.left))}，最老一笔 ${daysSince(overCust.oldest)} 天）`)
+    if (dueAp && num(dueAp.left) > 0) bills.push(`${dueAp.supplier} 的钱该付了（${moneyT(num(dueAp.left))}${dueAp.due ? '，约定 ' + String(dueAp.due).slice(5, 10) : ''}）`)
     sa.push({ tone: bills.length ? 'warn' : 'ok', text: bills.length ? `最该管的一件事：${bills[0]}。` : '没有特别该催的，保持这个节奏。' })
   }
   const events = []
-  if (topIn) events.push({ k: 'in', text: `最大一笔进账 ¥${num(topIn.amount)}（${String(topIn.remark || '收款').slice(0, 20)}）`, date: String(topIn.created_at).slice(5, 10) })
-  if (topOut) events.push({ k: 'out', text: `最大一笔花销 ¥${num(topOut.amount)}（${topOut.category || topOut.remark || '支出'}）`, date: String(topOut.created_at).slice(5, 10) })
-  if (topOrder) events.push({ k: 'order', text: `最大一张单：${topOrder.customer} ${topOrder.item_name || ''} ¥${num(topOrder.price)}`, date: String(topOrder.created_at).slice(5, 10) })
+  if (topIn) events.push({ k: 'in', text: `最大一笔进账 ${moneyT(num(topIn.amount))}（${String(topIn.remark || '收款').slice(0, 20)}）`, date: String(topIn.created_at).slice(5, 10) })
+  if (topOut) events.push({ k: 'out', text: `最大一笔花销 ${moneyT(num(topOut.amount))}（${topOut.category || topOut.remark || '支出'}）`, date: String(topOut.created_at).slice(5, 10) })
+  if (topOrder) events.push({ k: 'order', text: `最大一张单：${topOrder.customer} ${topOrder.item_name || ''} ${moneyT(num(topOrder.price))}`, date: String(topOrder.created_at).slice(5, 10) })
   // 趋势柱：过去 5 个月用按月聚合算（公式与 monthPL 一致），当月直接复用 cur，保证柱子和文案严格一致
   const trend = []
   for (let i = 5; i >= 0; i--) {
@@ -16041,7 +16062,7 @@ app.get('/loss-book', async (c) => {
   for (const x of cheap) {
     const pr = num(x.price), c = num(x.cost)
     const gap = round2(pr * 0.15 - (pr - c))
-    items.push({ kind: 'low_margin', kind_label: '少赚·毛利过低', date: String(x.created_at).slice(0, 10), party: x.customer, what: `${x.item_name || '加工'} ¥${pr}（成本 ¥${c}，毛利率 ${round2((pr - c) / pr * 100)}%）`, amount: gap, note: '按 15% 毛利率算少赚的部分', ref: 'order:' + x.id })
+    items.push({ kind: 'low_margin', kind_label: '少赚·毛利过低', date: String(x.created_at).slice(0, 10), party: x.customer, what: `${x.item_name || '加工'} ${moneyT(pr)}（成本 ${moneyT(c)}，毛利率 ${round2((pr - c) / pr * 100)}%）`, amount: gap, note: '按 15% 毛利率算少赚的部分', ref: 'order:' + x.id })
   }
   // 被压价：低于同客户同产品历史均价 15% 以上
   const cut = []
@@ -16056,7 +16077,7 @@ app.get('/loss-book', async (c) => {
     }
   }
   for (const x of cut) {
-    items.push({ kind: 'price_cut', kind_label: '少赚·被压价', date: x.date, party: x.party, what: `${x.item} 做 ¥${x.price}（这家这个产品平时 ¥${x.avg}）`, amount: x.amount, note: '按平时价 85 折算少收的部分', ref: '' })
+    items.push({ kind: 'price_cut', kind_label: '少赚·被压价', date: x.date, party: x.party, what: `${x.item} 做 ${moneyT(x.price)}（这家这个产品平时 ${moneyT(x.avg)}）`, amount: x.amount, note: '按平时价 85 折算少收的部分', ref: '' })
   }
   // 返工 / 报废 / 客诉：这是真金白银的损失，也算进台账
   try {
@@ -16077,21 +16098,21 @@ app.get('/loss-book', async (c) => {
   const advice = []
   if (!items.length) advice.push({ tone: 'ok', text: `${mon || y + ' 年'}没有发现亏钱或明显少赚的单子 👍` })
   else {
-    advice.push({ tone: real > 0 ? 'bad' : 'warn', text: `${mon || y + ' 年'}：实亏 ¥${real}（收不回来的），少赚 ¥${missed}（本来能多挣的），合计影响 ¥${total}。` })
+    advice.push({ tone: real > 0 ? 'bad' : 'warn', text: `${mon || y + ' 年'}：实亏 ${moneyT(real)}（收不回来的），少赚 ${moneyT(missed)}（本来能多挣的），合计影响 ${moneyT(total)}。` })
     const top = Object.values(byKind).sort((a, b) => b.amount - a.amount)[0]
-    if (top) advice.push({ tone: 'warn', text: `最多的是「${top.label}」：${top.count} 笔，¥${top.amount}。` })
+    if (top) advice.push({ tone: 'warn', text: `最多的是「${top.label}」：${top.count} 笔，${moneyT(top.amount)}。` })
     const p = items.filter((x) => x.kind === 'price_cut')[0]
     if (p) advice.push({ tone: 'warn', text: `被压价最狠的是 ${p.party} 的${p.what}——同一个活别人给多少，可以拿来谈。` })
     const bd = items.filter((x) => x.kind === 'bad_debt')[0]
-    if (bd) advice.push({ tone: 'bad', text: `${bd.party} 有 ¥${bd.amount} 已经核销成坏账。以后这家先收定金再开工。` })
+    if (bd) advice.push({ tone: 'bad', text: `${bd.party} 有 ${moneyT(bd.amount)} 已经核销成坏账。以后这家先收定金再开工。` })
     const lm = items.filter((x) => x.kind === 'low_margin')
     if (lm.length >= 3) advice.push({ tone: 'warn', text: `毛利低于 15% 的单子有 ${lm.length} 张，接单前先算一下料和工，别为了忙而白干。` })
   }
   const text = [
     `【${(await getTitle(db)).title}】${mon || y + ' 年'} 损失台账`,
-    `实亏 ¥${real}　少赚 ¥${missed}　合计影响 ¥${total}`,
-    ...Object.values(byKind).map((k) => `· ${k.label}：${k.count} 笔 ¥${k.amount}`),
-    ...items.slice(0, 8).map((x) => `${x.date} ${x.party}　${x.what}　影响 ¥${x.amount}`),
+    `实亏 ${moneyT(real)}　少赚 ${moneyT(missed)}　合计影响 ${moneyT(total)}`,
+    ...Object.values(byKind).map((k) => `· ${k.label}：${k.count} 笔 ${moneyT(k.amount)}`),
+    ...items.slice(0, 8).map((x) => `${x.date} ${x.party}　${x.what}　影响 ${moneyT(x.amount)}`),
     ...advice.slice(1).map((x) => '· ' + x.text)
   ].join('\n')
   return c.json({
@@ -16175,19 +16196,19 @@ app.get('/year-customers', async (c) => {
   else {
     const r0 = rows[0]
     if (top3 >= 70 && rows.length >= 4) advice.push({ tone: 'warn', text: `${y} 年 ${top3}% 的钱来自前 3 家（${rows.slice(0, 3).map((x) => x.party).join('、')}），太集中了——万一最大那家不做了，收入会掉一大块。` })
-    else if (rows.length < 4) advice.push({ tone: 'ok', text: `一共 ${rows.length} 家客户，最赚的是 ${r0.party}（¥${r0.income}，毛利 ¥${r0.profit}）。客户多了（4 家以上）才会看集中度。` })
-    else advice.push({ tone: 'ok', text: `前 3 家占 ${top3}%，客户还算分散。最赚的是 ${r0.party}（¥${r0.income}，毛利 ¥${r0.profit}）。` })
+    else if (rows.length < 4) advice.push({ tone: 'ok', text: `一共 ${rows.length} 家客户，最赚的是 ${r0.party}（${moneyT(r0.income)}，毛利 ${moneyT(r0.profit)}）。客户多了（4 家以上）才会看集中度。` })
+    else advice.push({ tone: 'ok', text: `前 3 家占 ${top3}%，客户还算分散。最赚的是 ${r0.party}（${moneyT(r0.income)}，毛利 ${moneyT(r0.profit)}）。` })
     const bad = rows.filter((x) => x.income >= 1000 && x.margin_pct < 15).sort((a, b) => a.margin_pct - b.margin_pct)[0]
-    if (bad) advice.push({ tone: 'warn', text: `${bad.party} 做了 ¥${bad.income} 但毛利率只有 ${bad.margin_pct}%，几乎白干——下次报价往上提，或者少接。` })
+    if (bad) advice.push({ tone: 'warn', text: `${bad.party} 做了 ${moneyT(bad.income)} 但毛利率只有 ${bad.margin_pct}%，几乎白干——下次报价往上提，或者少接。` })
     const owed = rows.filter((x) => x.unpaid > 0).sort((a, b) => b.unpaid - a.unpaid)[0]
-    if (owed) advice.push({ tone: 'bad', text: `${owed.party} 还欠 ¥${owed.unpaid}（占今年这家的 ${round2(owed.unpaid / owed.income * 100)}%），最该催。` })
+    if (owed) advice.push({ tone: 'bad', text: `${owed.party} 还欠 ${moneyT(owed.unpaid)}（占今年这家的 ${round2(owed.unpaid / owed.income * 100)}%），最该催。` })
     const one = rows.find((x) => x.cnt === 1)
-    if (one) advice.push({ tone: 'warn', text: `${one.party} 今年只做过 1 单（¥${one.income}），可以问一句明年还有没有活。` })
+    if (one) advice.push({ tone: 'warn', text: `${one.party} 今年只做过 1 单（${moneyT(one.income)}），可以问一句明年还有没有活。` })
   }
   const text = [
     `【${(titleR || {}).title || '加工厂'}】${y} 年从谁那儿赚的`,
-    `全年接单 ¥${totalIncome}，毛利 ¥${totalProfit}，${rows.length} 家客户，还欠 ¥${totalUnpaid}`,
-    ...rows.slice(0, 10).map((x) => `${x.rank}. ${x.party}　¥${x.income}（占 ${x.share}%，毛利 ${x.margin_pct}%${x.unpaid > 0 ? `，欠 ¥${x.unpaid}` : ''}）`),
+    `全年接单 ${moneyT(totalIncome)}，毛利 ${moneyT(totalProfit)}，${rows.length} 家客户，还欠 ${moneyT(totalUnpaid)}`,
+    ...rows.slice(0, 10).map((x) => `${x.rank}. ${x.party}　${moneyT(x.income)}（占 ${x.share}%，毛利 ${x.margin_pct}%${x.unpaid > 0 ? `，欠 ${moneyT(x.unpaid)}` : ''}）`),
     top3 >= 70 ? `· 前 3 家占 ${top3}%，客户偏集中` : `· 前 3 家占 ${top3}%`,
     ...advice.slice(1).map((x) => '· ' + x.text)
   ].join('\n')
@@ -16276,31 +16297,31 @@ app.get('/cash-bridge', async (c) => {
   const rows = [
     { k: 'profit', label: '本月净利（权责口径）', amount: pl.profit, note: '收入减材料、现金费用、折旧摊销、坏账核销' },
     { k: 'adj', label: '加回 折旧 / 摊销 / 预提利息', amount: adj, note: '这些进了利润表，但没花现金' },
-    { k: 'noncash_exp', label: '加回 报销冲借支（记了成本，没动现金）', amount: noncashExp, note: noncashExp > 0 ? `本月拿借支报销 ¥${noncashExp}：钱在借出去那天就出去了，报销只是把借支转成成本，所以这里加回来` : '' },
-    { k: 'ar', label: '应收变动（本月新增 − 本月收回）', amount: round2(-dAR), note: `本月接单 ¥${pl.income}、收回 ¥${collected}、预收抵扣 ¥${orderOff}${orderRefund > 0 ? `、退给客户 ¥${orderRefund}` : ''}${woAr > 0 ? `、核销 ¥${woAr}` : ''}` },
-    { k: 'ap', label: '应付变动（本月新增 − 本月付出）', amount: dAP, note: `本月赊购 ¥${pl.payable_add}、付掉 ¥${paidPayable}、预付抵扣 ¥${payableOff}${supplierRefund > 0 ? `、供应商退回来 ¥${supplierRefund}` : ''}${woAp > 0 ? `、豁免 ¥${woAp}` : ''}` },
-    { k: 'mat_gap', label: '材料成本 与 本月赊购的差', amount: round2(pl.mat - pl.payable_add), note: `这月单子上用了料 ¥${pl.mat}，赊购了 ¥${pl.payable_add}（差额是现钱买的料，或料没用完）` },
-    { k: 'debt', label: '借款净增（还本付息记负）', amount: netDebt, note: `借入 ¥${debtIn}、还 ¥${debtRepay}` },
-    { k: 'adv', label: '本月收到预收款', amount: advIn, note: advIn > 0 ? `本月收预收 ¥${advIn}（还没干活的活钱）` : '' },
-    { k: 'adv_out', label: '本月付出的预付款（以后抵货款）', amount: round2(-advOut), note: advOut > 0 ? `先给供应商 ¥${advOut}，不算这个月花掉，抵到单子上才算` : '' },
+    { k: 'noncash_exp', label: '加回 报销冲借支（记了成本，没动现金）', amount: noncashExp, note: noncashExp > 0 ? `本月拿借支报销 ${moneyT(noncashExp)}：钱在借出去那天就出去了，报销只是把借支转成成本，所以这里加回来` : '' },
+    { k: 'ar', label: '应收变动（本月新增 − 本月收回）', amount: round2(-dAR), note: `本月接单 ${moneyT(pl.income)}、收回 ${moneyT(collected)}、预收抵扣 ${moneyT(orderOff)}${orderRefund > 0 ? `、退给客户 ${moneyT(orderRefund)}` : ''}${woAr > 0 ? `、核销 ${moneyT(woAr)}` : ''}` },
+    { k: 'ap', label: '应付变动（本月新增 − 本月付出）', amount: dAP, note: `本月赊购 ${moneyT(pl.payable_add)}、付掉 ${moneyT(paidPayable)}、预付抵扣 ${moneyT(payableOff)}${supplierRefund > 0 ? `、供应商退回来 ${moneyT(supplierRefund)}` : ''}${woAp > 0 ? `、豁免 ${moneyT(woAp)}` : ''}` },
+    { k: 'mat_gap', label: '材料成本 与 本月赊购的差', amount: round2(pl.mat - pl.payable_add), note: `这月单子上用了料 ${moneyT(pl.mat)}，赊购了 ${moneyT(pl.payable_add)}（差额是现钱买的料，或料没用完）` },
+    { k: 'debt', label: '借款净增（还本付息记负）', amount: netDebt, note: `借入 ${moneyT(debtIn)}、还 ${moneyT(debtRepay)}` },
+    { k: 'adv', label: '本月收到预收款', amount: advIn, note: advIn > 0 ? `本月收预收 ${moneyT(advIn)}（还没干活的活钱）` : '' },
+    { k: 'adv_out', label: '本月付出的预付款（以后抵货款）', amount: round2(-advOut), note: advOut > 0 ? `先给供应商 ${moneyT(advOut)}，不算这个月花掉，抵到单子上才算` : '' },
     // 预收抵扣：应收少了一笔但没收到钱，所以要从解释里扣回来（以前少这一行，残差永远对不上）
-    { k: 'adv_used', label: '预收抵扣（不动现金）', amount: round2(-orderOff), note: orderOff > 0 ? `本月用预收抵掉 ¥${orderOff}，账上欠款少了但钱没进来` : '' },
+    { k: 'adv_used', label: '预收抵扣（不动现金）', amount: round2(-orderOff), note: orderOff > 0 ? `本月用预收抵掉 ${moneyT(orderOff)}，账上欠款少了但钱没进来` : '' },
     // 预付抵扣：应付少了一笔但没付钱，跟上面那条正好反过来
-    { k: 'adv_used_pay', label: '预付抵扣（不动现金）', amount: payableOff, note: payableOff > 0 ? `本月用预付抵掉 ¥${payableOff}，账上欠款少了但钱没出去` : '' },
-    { k: 'prepaid', label: '本月付的房租 / 押金（以后按月摊）', amount: round2(-prepaidOut), note: prepaidOut > 0 ? `本月掏出去 ¥${prepaidOut}；摊销只动账不动钱，已经在「加回」那一行里了` : '' },
-    { k: 'dispose', label: '卖设备收到的钱', amount: disposeIn, note: disposeIn > 0 ? `处置设备收回 ¥${disposeIn}，不算做生意的收入` : '' },
-    { k: 'other_in', label: '其他现金收入（银行对账认领的）', amount: otherIn, note: otherIn > 0 ? `银行流水认领成收入 ¥${otherIn}（没挂在单子上，所以不在净利里）` : '' },
+    { k: 'adv_used_pay', label: '预付抵扣（不动现金）', amount: payableOff, note: payableOff > 0 ? `本月用预付抵掉 ${moneyT(payableOff)}，账上欠款少了但钱没出去` : '' },
+    { k: 'prepaid', label: '本月付的房租 / 押金（以后按月摊）', amount: round2(-prepaidOut), note: prepaidOut > 0 ? `本月掏出去 ${moneyT(prepaidOut)}；摊销只动账不动钱，已经在「加回」那一行里了` : '' },
+    { k: 'dispose', label: '卖设备收到的钱', amount: disposeIn, note: disposeIn > 0 ? `处置设备收回 ${moneyT(disposeIn)}，不算做生意的收入` : '' },
+    { k: 'other_in', label: '其他现金收入（银行对账认领的）', amount: otherIn, note: otherIn > 0 ? `银行流水认领成收入 ${moneyT(otherIn)}（没挂在单子上，所以不在净利里）` : '' },
     // 第 37 轮终版：税钱是真的收和付（上面「现金收/付」都含它）。这张表是从权责净利倒推现金，
     // 而权责净利本来就不认这三笔（税点不进收入、上缴不进费用），所以这里必须单列加回，
     // 加回来才等于「真钱收 − 真钱付」。口径上不矛盾：钱算进了收付，利润是按收支算的那一套。
-    { k: 'tax', label: '另外收 / 另外付的税点', amount: round2(taxIn - taxOut), note: taxIn || taxOut ? `另外收了 ¥${taxIn}、另外付了 ¥${taxOut}；这是替税局过的钱，单列一行才跟真钱对得上` : '' },
-    { k: 'tax_remit', label: '上缴税金', amount: round2(-taxRemit), note: taxRemit > 0 ? `本月交给税务 ¥${taxRemit}；钱是真出去了（算进了现金付），单列一行才跟真钱对得上` : '' },
-    { k: 'loan', label: '员工借支净变化（借出记负）', amount: round2(loanBack - loanOut), note: `借出 ¥${loanOut}、退回 ¥${loanBack}` },
-    { k: 'other', label: '账本里有、上面几行没归类', amount: otherCash, note: uncovRows.length ? uncovRows.map((x) => `${x.ref_type || '(空类别)'}${x.direction === 'in' ? '收' : '付'} ¥${round2(num(x.s))}×${num(x.n)}笔`).join('、') : '' },
+    { k: 'tax', label: '另外收 / 另外付的税点', amount: round2(taxIn - taxOut), note: taxIn || taxOut ? `另外收了 ${moneyT(taxIn)}、另外付了 ${moneyT(taxOut)}；这是替税局过的钱，单列一行才跟真钱对得上` : '' },
+    { k: 'tax_remit', label: '上缴税金', amount: round2(-taxRemit), note: taxRemit > 0 ? `本月交给税务 ${moneyT(taxRemit)}；钱是真出去了（算进了现金付），单列一行才跟真钱对得上` : '' },
+    { k: 'loan', label: '员工借支净变化（借出记负）', amount: round2(loanBack - loanOut), note: `借出 ${moneyT(loanOut)}、退回 ${moneyT(loanBack)}` },
+    { k: 'other', label: '账本里有、上面几行没归类', amount: otherCash, note: uncovRows.length ? uncovRows.map((x) => `${x.ref_type || '(空类别)'}${x.direction === 'in' ? '收' : '付'} ${moneyT(round2(num(x.s)))}×${num(x.n)}笔`).join('、') : '' },
     // 核销不再是这一行扣：坏账核销已经是「净利」里的一笔损失，应收变动那一行又会把它加回来 ——
     // 两下相抵正好是「核销不动现金」。以前 profit 不算核销、这里扣一行，看着也对；
     // 但家底和利润会越走越远，所以改成上面那样。
-    { k: 'wo', label: '核销（不走现金，已算进上面的净利）', amount: 0, note: `本月核销应收 ¥${woAr}、豁免应付 ¥${woAp}；它是损失/收益，不进现金流` }
+    { k: 'wo', label: '核销（不走现金，已算进上面的净利）', amount: 0, note: `本月核销应收 ${moneyT(woAr)}、豁免应付 ${moneyT(woAp)}；它是损失/收益，不进现金流` }
   ]
   const explained = round2(rows.reduce((a, x) => a + num(x.amount), 0))
   const residual = round2(actual - explained)
@@ -16336,19 +16357,19 @@ app.get('/cash-bridge', async (c) => {
   }
   if (Math.abs(residual) < 1) out.advice.push('对得上：净利加减这些项目，正好等于本月现金变化 ✓')
   else {
-    out.advice.push(`还有 ¥${residual} 没解释。多半是账本被手工动过：直接改过单子的「已收/已付」、或删过流水。`)
-    if (Math.abs(otherCash) >= 1) out.advice.push(`其中「没归类」那行有 ¥${otherCash}，是系统还不认识的流水类别，已经原样摆在这里。`)
+    out.advice.push(`还有 ${moneyT(residual)} 没解释。多半是账本被手工动过：直接改过单子的「已收/已付」、或删过流水。`)
+    if (Math.abs(otherCash) >= 1) out.advice.push(`其中「没归类」那行有 ${moneyT(otherCash)}，是系统还不认识的流水类别，已经原样摆在这里。`)
   }
   if (Math.abs(docGap.ar) >= 1 || Math.abs(docGap.ap) >= 1) {
-    out.advice.push(`另外核了一下单据和流水：应收差 ¥${docGap.ar}、应付差 ¥${docGap.ap}。不为 0 说明有人直接改过单子的「已收/已付」却没记流水（钱和单子对不上，去「账目体检」看明细）。`)
+    out.advice.push(`另外核了一下单据和流水：应收差 ${moneyT(docGap.ar)}、应付差 ${moneyT(docGap.ap)}。不为 0 说明有人直接改过单子的「已收/已付」却没记流水（钱和单子对不上，去「账目体检」看明细）。`)
   }
   if (Math.abs(pl.profit) > 0 && Math.abs(actual) < Math.abs(pl.profit) * 0.3 && pl.profit > 0)
     out.advice.push('利润有，现金没跟上——钱多半压在应收里，看一下「账龄」和「催款清单」。')
   out.text = [
     `【${(await getTitle(db)).title}】${m} 利润去哪了`,
-    `本月净利 ¥${pl.profit}，实际现金变化 ¥${actual}`,
-    ...rows.filter((x) => Math.abs(num(x.amount)) >= 1).map((x) => `${x.label} ¥${x.amount}`),
-    `合计解释 ¥${explained}${Math.abs(residual) < 1 ? '，与现金变化一致 ✓' : `，还差 ¥${residual} 没解释`}`,
+    `本月净利 ${moneyT(pl.profit)}，实际现金变化 ${moneyT(actual)}`,
+    ...rows.filter((x) => Math.abs(num(x.amount)) >= 1).map((x) => `${x.label} ${moneyT(x.amount)}`),
+    `合计解释 ${moneyT(explained)}${Math.abs(residual) < 1 ? '，与现金变化一致 ✓' : `，还差 ${moneyT(residual)} 没解释`}`,
     ...out.advice.map((x) => '· ' + x)
   ].join('\n')
   return c.json(out)
@@ -16416,20 +16437,20 @@ app.get('/cashbook', async (c) => {
   const negs = rows.filter((r) => r.neg)
   if (negs.length) issues.push({ tone: 'bad', text: `${negs.map((x) => x.name).join('、')} 期末是负数，可能是漏记了收入，或者从别的账户花了没记转账。` })
   const gap = round2(paidSum - ledSum)
-  if (Math.abs(gap) >= 1) issues.push({ tone: 'warn', text: `应收单据上「已收」合计 ¥${paidSum}，但流水里记的收款是 ¥${ledSum}，差 ¥${gap}（可能删过流水，或收预付款/抵扣没走现金）。` })
+  if (Math.abs(gap) >= 1) issues.push({ tone: 'warn', text: `应收单据上「已收」合计 ${moneyT(paidSum)}，但流水里记的收款是 ${moneyT(ledSum)}，差 ${moneyT(gap)}（可能删过流水，或收预付款/抵扣没走现金）。` })
   const totalIn = round2(rows.reduce((a, x) => a + x.income, 0))
   const totalOut = round2(rows.reduce((a, x) => a + x.outgo, 0))
   const totalOpen = round2(rows.reduce((a, x) => a + x.opening, 0))
   const totalEnd = round2(rows.reduce((a, x) => a + x.end, 0))
-  const lines = [`【${(await getTitle(db)).title}】${m} 现金流水账`, `月初手头 ¥${totalOpen}，本月进 ¥${totalIn}，出 ¥${totalOut}，月底手头 ¥${totalEnd}`]
+  const lines = [`【${(await getTitle(db)).title}】${m} 现金流水账`, `月初手头 ${moneyT(totalOpen)}，本月进 ${moneyT(totalIn)}，出 ${moneyT(totalOut)}，月底手头 ${moneyT(totalEnd)}`]
   if (Math.abs(trIn) || Math.abs(trOut) || Math.abs(taxIn) || Math.abs(taxOut)) {
-    lines.push(`其中：自己账户之间转账 进 ¥${trIn}/出 ¥${trOut}（不是生意），代收代付税金 ¥${taxIn}/¥${taxOut}；只算生意往来 进 ¥${opIn}、出 ¥${opOut}`)
+    lines.push(`其中：自己账户之间转账 进 ${moneyT(trIn)}/出 ${moneyT(trOut)}（不是生意），代收代付税金 ${moneyT(taxIn)}/${moneyT(taxOut)}；只算生意往来 进 ${moneyT(opIn)}、出 ${moneyT(opOut)}`)
   }
   for (const r of rows) lines.push(`${r.name}：月初 ${r.opening}，进 ${r.income}，出 ${r.outgo}，月底 ${r.end}`)
-  if (bigs.length) { lines.push(`大额支出（≥${big}）：`); for (const b of bigs.slice(0, 8)) lines.push(`  ${b.date} ${b.category || b.remark || '支出'} ¥${b.amount}`) }
+  if (bigs.length) { lines.push(`大额支出（≥${big}）：`); for (const b of bigs.slice(0, 8)) lines.push(`  ${b.date} ${b.category || b.remark || '支出'} ${moneyT(b.amount)}`) }
   for (const it of issues) lines.push('注意：' + it.text)
-  if (Math.abs(trIn) || Math.abs(trOut)) issues.push({ tone: 'info', text: `本月有账户之间转账 进 ¥${trIn}、出 ¥${trOut}：上面的「进/出」是含转账的（不然各账户余额对不上），只看生意往来是 进 ¥${opIn}、出 ¥${opOut}。` })
-  if (Math.abs(taxIn) || Math.abs(taxOut)) issues.push({ tone: 'info', text: `本月还有代收代付的税金 ¥${taxIn}/¥${taxOut}，那是客户的税，不算收入也不算成本。` })
+  if (Math.abs(trIn) || Math.abs(trOut)) issues.push({ tone: 'info', text: `本月有账户之间转账 进 ${moneyT(trIn)}、出 ${moneyT(trOut)}：上面的「进/出」是含转账的（不然各账户余额对不上），只看生意往来是 进 ${moneyT(opIn)}、出 ${moneyT(opOut)}。` })
+  if (Math.abs(taxIn) || Math.abs(taxOut)) issues.push({ tone: 'info', text: `本月还有代收代付的税金 ${moneyT(taxIn)}/${moneyT(taxOut)}，那是客户的税，不算收入也不算成本。` })
   return c.json({ ok: true, month: m, rows, total_open: totalOpen, total_in: totalIn, total_out: totalOut, total_end: totalEnd, op_in: opIn, op_out: opOut, transfer_in: trIn, transfer_out: trOut, tax_in: taxIn, tax_out: taxOut, big, bigs, cats: cats.map((x) => ({ k: x.k, s: round2(num(x.s)) })), issues, text: lines.join('\n') })
 })
 
@@ -16501,8 +16522,8 @@ app.get('/customer-card', async (c) => {
     else if (avgDays > 45) { tone = 'bad'; advice.push(`平均 ${avgDays} 天才付清（最慢 ${ds[ds.length - 1]} 天），钱压得久——下次可以要定金或缩短账期`) }
     else if (avgDays > 30) advice.push(`平均 ${avgDays} 天付清，比一般慢一点，跟紧点`)
     else advice.push(`平均 ${avgDays} 天就付清，付款爽快`)
-    if (unpaid > 0 && oldest > 60) { tone = 'bad'; advice.push(`还欠 ¥${unpaid}，最老一笔挂了 ${oldest} 天，先催这笔`) }
-    else if (unpaid > 0) advice.push(`还欠 ¥${unpaid}${overdueCnt ? `，其中 ${overdueCnt} 笔已过期` : ''}`)
+    if (unpaid > 0 && oldest > 60) { tone = 'bad'; advice.push(`还欠 ${moneyT(unpaid)}，最老一笔挂了 ${oldest} 天，先催这笔`) }
+    else if (unpaid > 0) advice.push(`还欠 ${moneyT(unpaid)}${overdueCnt ? `，其中 ${overdueCnt} 笔已过期` : ''}`)
     if (disputes > 0) advice.push(`有 ${disputes} 份对账单对方说对不上，还没了结——先把这个弄清`)
     if (dunTimes >= 3) advice.push(`催过 ${dunTimes} 次了，下次开单前先说清付款日`)
     if (daysSinceLast !== null && daysSinceLast > 90) advice.push(`${daysSinceLast} 天没下新单了，可以打个电话问问还有没有活`)
@@ -16510,10 +16531,10 @@ app.get('/customer-card', async (c) => {
   const verdict = tone === 'good' ? '这家客户值得继续做' : (tone === 'bad' ? '这家要盯紧，别越做越亏' : '能做，但有几处要留意')
   const L = []
   L.push(`【${party}】${verdict}`)
-  L.push(`做了 ${cnt} 单，共 ¥${income}${last && last.item_name ? `；最大一单「${last.item_name}」¥${round2(num(last.price))}` : ''}`)
-  L.push(`料钱 ¥${cost}，毛利 ¥${profit}（${margin}%）`)
+  L.push(`做了 ${cnt} 单，共 ${moneyT(income)}${last && last.item_name ? `；最大一单「${last.item_name}」${moneyT(round2(num(last.price)))}` : ''}`)
+  L.push(`料钱 ${moneyT(cost)}，毛利 ${moneyT(profit)}（${margin}%）`)
   L.push(avgDays === null ? '付款速度：还没有结清的单' : `付款速度：平均 ${avgDays} 天付清（最快 ${ds[0]} 天，最慢 ${ds[ds.length - 1]} 天，共 ${ds.length} 单）`)
-  L.push(`现在欠 ¥${unpaid}${oldest ? `，最老一笔 ${oldest} 天` : ''}${overdueCnt ? `，${overdueCnt} 笔已过期` : ''}`)
+  L.push(`现在欠 ${moneyT(unpaid)}${oldest ? `，最老一笔 ${oldest} 天` : ''}${overdueCnt ? `，${overdueCnt} 笔已过期` : ''}`)
   if (dunTimes || stN) L.push(`催过 ${dunTimes} 次，发过 ${stN} 份对账单${disputes ? `，${disputes} 份有争议` : ''}`)
   const pbAll = await promiseBook(db, 1095, type, [party]).catch(() => null)
   const pbk = pbAll ? (pbAll.parties || []).find((x) => norm(x.party) === norm(party)) : null
@@ -16578,10 +16599,10 @@ app.get('/party-balance', async (c) => {
   const L = []
   L.push(`${party}　截至 ${today}（${label}）`)
   if (prof && (prof.contact || prof.phone)) L.push(`联系人 ${prof.contact || '—'}　电话 ${prof.phone || '—'}`)
-  L.push(`共 ${num(head && head.cnt)} 单，合计 ¥${total}，已${type === 'ar' ? '收' : '付'} ¥${paid}${written > 0 ? `，核销 ¥${written}` : ''}，还欠 ¥${left}`)
+  L.push(`共 ${num(head && head.cnt)} 单，合计 ${moneyT(total)}，已${type === 'ar' ? '收' : '付'} ${moneyT(paid)}${written > 0 ? `，核销 ${moneyT(written)}` : ''}，还欠 ${moneyT(left)}`)
   if (open.length) {
-    L.push(`还欠的 ${open.length} 笔${over90 > 0 ? `，其中超 90 天 ¥${over90}` : ''}；最久一笔欠 ${oldest} 天`)
-    open.slice(0, 10).forEach((x) => L.push(`  ${x.date} ${x.item || '—'} ¥${x.amount}（已${type === 'ar' ? '收' : '付'} ${x.paid}，还欠 ${x.left}${x.over > 0 ? `，超期 ${x.over} 天` : ''}）`))
+    L.push(`还欠的 ${open.length} 笔${over90 > 0 ? `，其中超 90 天 ${moneyT(over90)}` : ''}；最久一笔欠 ${oldest} 天`)
+    open.slice(0, 10).forEach((x) => L.push(`  ${x.date} ${x.item || '—'} ${moneyT(x.amount)}（已${type === 'ar' ? '收' : '付'} ${x.paid}，还欠 ${x.left}${x.over > 0 ? `，超期 ${x.over} 天` : ''}）`))
     if (open.length > 10) L.push(`  …还有 ${open.length - 10} 笔`)
   } else L.push('已经全部结清 ✓')
   if (term && num(term.term_days) > 0) L.push(`账期：${num(term.term_days)} 天`)
@@ -16619,9 +16640,9 @@ app.get('/statement', async (c) => {
     const advRow = await db.prepare("SELECT COALESCE(SUM(MAX(amount - COALESCE(used,0),0)),0) t FROM advances WHERE type='in' AND party=?").bind(name).first().catch(() => null)
     const advLeft = round2(num(advRow && advRow.t))
     if (advLeft > 0.005) {
-      lines.push(`其中已预收定金 ${advLeft} 元（还没用掉），抵扣后实际欠：${round2(Math.max(total - advLeft, 0))} 元`)
+      lines.push(`其中已预收定金 ${numT(advLeft)} 元（还没用掉），抵扣后实际欠：${numT(round2(Math.max(total - advLeft, 0)))} 元`)
     }
-    lines.push(`合计欠款：${round2(total)} 元`)
+    lines.push(`合计欠款：${numT(round2(total))} 元`)
   } else {
     const { results } = await db.prepare('SELECT * FROM payables WHERE supplier=? AND COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 ORDER BY id').bind(name).all()
     lines.push(...(await titled(db, `对账单 · ${name}`)))
@@ -16635,9 +16656,9 @@ app.get('/statement', async (c) => {
     const advRow2 = await db.prepare("SELECT COALESCE(SUM(MAX(amount - COALESCE(used,0),0)),0) t FROM advances WHERE type='out' AND party=?").bind(name).first().catch(() => null)
     const advLeft2 = round2(num(advRow2 && advRow2.t))
     if (advLeft2 > 0.005) {
-      lines.push(`其中已预付 ${advLeft2} 元（还没用掉），抵扣后实际该付：${round2(Math.max(total - advLeft2, 0))} 元`)
+      lines.push(`其中已预付 ${numT(advLeft2)} 元（还没用掉），抵扣后实际该付：${numT(round2(Math.max(total - advLeft2, 0)))} 元`)
     }
-    lines.push(`合计欠款：${round2(total)} 元`)
+    lines.push(`合计欠款：${numT(round2(total))} 元`)
   }
   return c.json({ text: await stampWithProf(db, name, lines) })
 })
@@ -16664,11 +16685,11 @@ app.get('/receipt-text', async (c) => {
     const left = round2(num(o.price) - num(o.paid) - num(o.written_off))
     lines.push(...(await titled(db, `收款收据 · ${o.customer}`)))
     lines.push(`收据日期：${day}`)
-    lines.push(`本次收款：${amt || round2(num(o.paid))} 元${accName ? '（' + accName + '）' : ''}`)
-    lines.push(`对应单据：${o.item_name || '加工费'} 总 ${round2(num(o.price))} 元`)
-    lines.push(`已收合计：${round2(num(o.paid))} 元`)
-    if (num(o.written_off) > 0.005) lines.push(`已核销：${round2(num(o.written_off))} 元（不算收款，是这笔不用再收了）`)
-    lines.push(left > 0.005 ? `期末欠：${left} 元` : '已全部收清 ✓')
+    lines.push(`本次收款：${numT(amt || round2(num(o.paid)))} 元${accName ? '（' + accName + '）' : ''}`)
+    lines.push(`对应单据：${o.item_name || '加工费'} 总 ${numT(round2(num(o.price)))} 元`)
+    lines.push(`已收合计：${numT(round2(num(o.paid)))} 元`)
+    if (num(o.written_off) > 0.005) lines.push(`已核销：${numT(round2(num(o.written_off)))} 元（不算收款，是这笔不用再收了）`)
+    lines.push(left > 0.005 ? `期末欠：${numT(left)} 元` : '已全部收清 ✓')
     if (o.operator) lines.push(`经手人：${o.operator}`)
     return c.json({ text: lines.join('\n'), type: 'ar', id, amount: amt, left })
   }
@@ -16686,11 +16707,11 @@ app.get('/receipt-text', async (c) => {
   const desc2 = [p2.category, p2.remark].filter(Boolean).join(' ') || '货款'
   lines.push(...(await titled(db, `付款收据 · ${p2.supplier}`)))
   lines.push(`收据日期：${day2}`)
-  lines.push(`本次付款：${amt2 || round2(num(p2.paid))} 元${accName2 ? '（' + accName2 + '）' : ''}`)
-  lines.push(`对应单据：${desc2} 总 ${round2(num(p2.amount))} 元`)
-  lines.push(`已付合计：${round2(num(p2.paid))} 元`)
-  if (num(p2.written_off) > 0.005) lines.push(`已核销：${round2(num(p2.written_off))} 元（这笔不用再付了）`)
-  lines.push(left2 > 0.005 ? `期末欠：${left2} 元` : '已全部付清 ✓')
+  lines.push(`本次付款：${numT(amt2 || round2(num(p2.paid)))} 元${accName2 ? '（' + accName2 + '）' : ''}`)
+  lines.push(`对应单据：${desc2} 总 ${numT(round2(num(p2.amount)))} 元`)
+  lines.push(`已付合计：${numT(round2(num(p2.paid)))} 元`)
+  if (num(p2.written_off) > 0.005) lines.push(`已核销：${numT(round2(num(p2.written_off)))} 元（这笔不用再付了）`)
+  lines.push(left2 > 0.005 ? `期末欠：${numT(left2)} 元` : '已全部付清 ✓')
   if (p2.operator) lines.push(`经手人：${p2.operator}`)
   return c.json({ text: lines.join('\n'), type: 'ap', id, amount: amt2, left: left2 })
 })
@@ -16988,27 +17009,27 @@ app.post('/quick', async (c) => {
     // staff_self_only='1' 下这张单既不属于员工、也不在老板的 created_by 口径里 → 账上出现「无主单据」。
     await qRun(db.prepare('INSERT INTO orders (customer, item_name, price, status, paid, created_at, created_by) VALUES (?,?,?,0,0,?,?)')
       .bind(name, '一句话记账', amount, t, quickBy))
-    summary = `新开一张应收单：${name} ${amount} 元（欠款变成 ${round2(owed + amount)}）`
+    summary = `新开一张应收单：${name} ${numT(amount)} 元（欠款变成 ${round2(owed + amount)}）`
     if (owed > 0.005) {
-      warn = `${name} 原来还欠 ¥${round2(owed)}。这句记的是「又开了一张单」，欠款变成 ¥${round2(owed + amount)}；如果你是想记收到的钱，请点开那张单点「💰收钱」。`
+      warn = `${name} 原来还欠 ${moneyT(round2(owed))}。这句记的是「又开了一张单」，欠款变成 ${moneyT(round2(owed + amount))}；如果你是想记收到的钱，请点开那张单点「💰收钱」。`
     }
   } else if (/付|转给|打给|给了?/.test(s) && cats.some((k) => s.includes(k))) {
     const cat = cats.find((k) => s.includes(k))
     const name = rest.replace(/付给|付款|支付|付|转给|打给|给了?/g, '').replace(cat, '').replace(/[的了]/g, '').trim() || '其他'
     await qRun(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, operator, account_id, cash, created_at) VALUES ('out','expense',0,?,?,?,?,?,1,?)")
       .bind(amount, cat, name, quickBy, acc, t))
-    summary = `支出 ${cat} ${amount} 元`
+    summary = `支出 ${cat} ${numT(amount)} 元`
   } else if (/付|转给|打给|给了?/.test(s)) {
     const name = rest.replace(/付给|付款|支付|付|转给|打给|给了?/g, '').replace(/[货款的了]/g, '').trim() || '供应商'
     await qRun(db.prepare('INSERT INTO payables (supplier, amount, paid, category, remark, created_at, created_by) VALUES (?,?,0,?,?,?,?)')
       .bind(name, amount, '', '', t, quickBy))
-    summary = `应付 ${name} ${amount} 元`
+    summary = `应付 ${name} ${numT(amount)} 元`
   } else if (cats.some((k) => s.includes(k))) {
     const cat = cats.find((k) => s.includes(k))
     const name = rest.replace(cat, '').replace(/[的了]/g, '').trim() || ''
     await qRun(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, operator, account_id, cash, created_at) VALUES ('out','expense',0,?,?,?,?,?,1,?)")
       .bind(amount, cat, name, quickBy, acc, t))
-    summary = `支出 ${cat} ${amount} 元`
+    summary = `支出 ${cat} ${numT(amount)} 元`
   } else {
     await opRelease(db, cidQ, 'quick')
     return c.json({ error: '没识别出收/付/分类，请写如：张老板加工费5000、付货款3000、工资5000' }, 400)
@@ -17456,7 +17477,7 @@ async function importRows(db, type, rows, opts) {
         } catch (e) {
           // 借支余额对不上（并发或刚报过）就把这一行挑出来，不要让整个导入 500
           noteFail(e, '导入·报销冲借支')
-          staleRows.push(`${staff} ¥${num(amount)}`)
+          staleRows.push(`${staff} ${moneyT(num(amount))}`)
         }
       }
     }
@@ -17554,7 +17575,7 @@ app.get('/recon-calendar', async (c) => {
     const n = num(cntMap[r.kind + '|' + norm(r.party)])
     r.open_cnt = n
     r.send_text = r.left > 0
-      ? `${r.party}，对一下账：到 ${today}，还有 ${n} 笔${r.kind === 'ap' ? '货款' : '加工费'}没结，共 ${r.left} 元。明细我发你对账单，方便的话今天核一下，有出入随时说。`
+      ? `${r.party}，对一下账：到 ${today}，还有 ${n} 笔${r.kind === 'ap' ? '货款' : '加工费'}没结，共 ${numT(r.left)} 元。明细我发你对账单，方便的话今天核一下，有出入随时说。`
       : `${r.party}，${today} 对一下账：这边账上你这边的款都结清了，你看有没有对不上的地方。`
     const t = saved ? await sigBook(mainDb, c.env.BOOK, r.party, r.kind, expRec) : ''
     // book 必须带：签名里绑了账套号，链接丢了这个参数就打不开（多账套下默认会落到第 1 本）
@@ -17564,13 +17585,13 @@ app.get('/recon-calendar', async (c) => {
   const todayList = pick('today'), over = pick('overdue'), soon = pick('upcoming')
   const pend = over.concat(todayList)
   const advice = pend.length
-    ? '有 ' + pend.length + ' 家到点没发对账单（涉及欠款 ¥' + round2(pend.reduce((a, r) => a + r.left, 0)) + '），先发单再催，效果最好。'
+    ? '有 ' + pend.length + ' 家到点没发对账单（涉及欠款 ' + moneyT(pend.reduce((a, r) => a + r.left, 0)) + '），先发单再催，效果最好。'
     : (soon.length ? '今天没有到期的，最近 ' + soon.length + ' 家在这几天发单。' : '该发的对账单都发过了，节奏稳。')
   const sumLeft = round2(pend.reduce((a, r) => a + r.left, 0))
   const text = !rows.length
     ? '还没有单位约好「每月几号发对账单」。在下面「账期」里给常来往的几家填个日子（比如每月 5 号），到日子这里就会列出来。'
     : (pend.length
-      ? `今天该发对账单的有 ${todayList.length} 家、晚了的有 ${over.length} 家（涉及欠款 ¥${sumLeft}）。先发单再催，对方更容易认账。`
+      ? `今天该发对账单的有 ${todayList.length} 家、晚了的有 ${over.length} 家（涉及欠款 ${moneyT(sumLeft)}）。先发单再催，对方更容易认账。`
       : `今天没有到点的，最近 ${soon.length} 家在这几天发单。`)
   return c.json({
     ok: true, today, rows, today_count: todayList.length, overdue_count: over.length,
@@ -17674,7 +17695,7 @@ async function promiseBook(db, days, type, only) {
   const rate = doneN ? Math.round((keptN / doneN) * 100) : null
   const brokenAmt = round2(rows.filter((r) => r.outcome === 'broken').reduce((a, r) => a + r.left, 0))
   const advice = []
-  if (brokenN) advice.push({ tone: 'warn', text: `有 ${brokenN} 次答应付款没兑现（涉及 ${parties.filter((p) => p.broken).length} 家、还欠 ¥${brokenAmt}）：下次别只听日子，让他先付一部分。` })
+  if (brokenN) advice.push({ tone: 'warn', text: `有 ${brokenN} 次答应付款没兑现（涉及 ${parties.filter((p) => p.broken).length} 家、还欠 ${moneyT(brokenAmt)}）：下次别只听日子，让他先付一部分。` })
   if (rate !== null && rate >= 80 && doneN >= 2) advice.push({ tone: 'ok', text: `答应过的 ${doneN} 次里兑现 ${keptN} 次（${rate}%），这家说话算数，可以适当宽限。` })
   if (pendingN) advice.push({ tone: 'info', text: `还有 ${pendingN} 次承诺没到日子，到那天没付会提醒你。` })
   if (!rows.length) advice.push({ tone: 'info', text: '还没有记过「答应哪天付」。催款时填一下承诺日，到日子没付这里会红字提醒你。' })
@@ -17779,15 +17800,15 @@ app.get('/collect-list', async (c) => {
     const lead = promiseText ? promiseText + '。' : ''
     let text
     if (type === 'ap') {
-      text = `${x.party} 你好，我这边欠你 ${x.left} 元（${x.cnt} 笔，最早 ${x.oldest_days} 天前）${title}，这两天安排一下，方便的话把对账单发我对一下。`
+      text = `${x.party} 你好，我这边欠你 ${numT(x.left)} 元（${x.cnt} 笔，最早 ${x.oldest_days} 天前）${title}，这两天安排一下，方便的话把对账单发我对一下。`
     } else if (kind === 'ok' && ackDays !== null && ackDays <= 120) {
-      text = `${x.party} 你好，${lead}${title}账上你这边还有 ${x.left} 元没结（${x.cnt} 笔，最早 ${x.oldest_days} 天前）。${ackMonth ? ackMonth + ' ' : ''}我们对过账，您那边确认过对得上，这笔数没疑问，麻烦这两天安排一下，谢谢。`
+      text = `${x.party} 你好，${lead}${title}账上你这边还有 ${numT(x.left)} 元没结（${x.cnt} 笔，最早 ${x.oldest_days} 天前）。${ackMonth ? ackMonth + ' ' : ''}我们对过账，您那边确认过对得上，这笔数没疑问，麻烦这两天安排一下，谢谢。`
     } else if (kind === 'doubt') {
       text = `${x.party} 你好，上次对账您说有一笔对不上${ackNote ? '（' + ackNote + '）' : ''}，我这边先把数核清楚，核完把明细发您。数对上了咱再谈结款，不着急。`
     } else if (kind === 'fixed') {
-      text = `${x.party} 你好，上次对账您提的差异已经核清补记了。${title}账上现在还有 ${x.left} 元没结（${x.cnt} 笔，最早 ${x.oldest_days} 天前），方便的话这两天结一下。`
+      text = `${x.party} 你好，上次对账您提的差异已经核清补记了。${title}账上现在还有 ${numT(x.left)} 元没结（${x.cnt} 笔，最早 ${x.oldest_days} 天前），方便的话这两天结一下。`
     } else {
-      text = `${x.party} 你好，${lead}${title}账上你这边还有 ${x.left} 元没结（${x.cnt} 笔，最早 ${x.oldest_days} 天前）${x.due ? `，约定 ${String(x.due).slice(5, 10)} 到期` : ''}。方便的话这两天结一下，或者把对账单发我核一核。`
+      text = `${x.party} 你好，${lead}${title}账上你这边还有 ${numT(x.left)} 元没结（${x.cnt} 笔，最早 ${x.oldest_days} 天前）${x.due ? `，约定 ${String(x.due).slice(5, 10)} 到期` : ''}。方便的话这两天结一下，或者把对账单发我核一核。`
     }
     return { ack_kind: kind, ack_days: ackDays, ack_note: ackNote, ack_text: ackText, hold: kind === 'doubt', text,
       promise_text: promiseText, promise_broken: pk ? pk.broken : 0, promise_rate: pk ? pk.rate : null }
@@ -17797,7 +17818,7 @@ app.get('/collect-list', async (c) => {
   const holdN = out.filter((x) => x.hold).length
   const holdAmt = round2(out.filter((x) => x.hold).reduce((a, x) => a + x.left, 0))
   const advice = []
-  if (holdN) advice.push({ tone: 'warn', text: `有 ${holdN} 家（共 ¥${holdAmt}）上次对账说对不上：先把数核清再谈钱，话术已经改成核对口径，别硬催。` })
+  if (holdN) advice.push({ tone: 'warn', text: `有 ${holdN} 家（共 ${moneyT(holdAmt)}）上次对账说对不上：先把数核清再谈钱，话术已经改成核对口径，别硬催。` })
   if (okN) advice.push({ tone: 'ok', text: `${okN} 家确认过对得上：这几家话术里写明了「您确认过」，催起来更硬气。` })
   const brk = out.filter((x) => x.promise_broken > 0)
   if (brk.length) advice.push({ tone: 'warn', text: `${brk.length} 家答应过付款没兑现（${brk.map((x) => x.party + ' ' + x.promise_broken + ' 次').slice(0, 3).join('、')}）：别只听日子，让他先付一部分。` })
@@ -17869,7 +17890,7 @@ app.get('/dunning-report', async (c) => {
     else if (e.broken > 0) state = 'broken'
     const state_text = {
       paid: '催回了，钱已到账',
-      part: '催回一部分，还欠 ¥' + left,
+      part: '催回一部分，还欠 ' + moneyT(left),
       broken: '答应过付款又没付',
       useless: '催了 ' + e.times + ' 次，一分没回' + (e.broken ? '（答应过 ' + e.broken + ' 次也没付）' : ''),
       waiting: '刚催过，还没动静'
@@ -17901,13 +17922,13 @@ app.get('/dunning-report', async (c) => {
   const pTimes = num(prevDun && prevDun.n)
   const advice = []
   if (!times && !allPaid) advice.push({ tone: 'info', text: `${mm} 没催过款、也没有回款记录。` })
-  else if (!times) advice.push({ tone: 'warn', text: `${mm} 一次都没催过，但有 ¥${allPaid} 自己付进来了（${selfRows.length} 家）。老账还是要催一句。` })
+  else if (!times) advice.push({ tone: 'warn', text: `${mm} 一次都没催过，但有 ${moneyT(allPaid)} 自己付进来了（${selfRows.length} 家）。老账还是要催一句。` })
   else {
-    advice.push({ tone: 'ok', text: `${mm} 催了 ${rows.length} 家共 ${times} 次，催后收回 ¥${recovered}${allPaid > 0 ? `（本月总回款 ¥${allPaid}，占 ${Math.round((recovered / Math.max(allPaid, 1)) * 100)}%）` : ''}，平均每催一次 ¥${perTime}。` })
-    if (useless.length) advice.push({ tone: 'warn', text: `${useless.length} 家催了 3 次以上一分没回（${useless.map((x) => x.party + ' 欠 ¥' + x.left).slice(0, 3).join('、')}）：再催也是白费劲，改成打电话或上门，或者先停掉账期。` })
+    advice.push({ tone: 'ok', text: `${mm} 催了 ${rows.length} 家共 ${times} 次，催后收回 ${moneyT(recovered)}${allPaid > 0 ? `（本月总回款 ${moneyT(allPaid)}，占 ${Math.round((recovered / Math.max(allPaid, 1)) * 100)}%）` : ''}，平均每催一次 ${moneyT(perTime)}。` })
+    if (useless.length) advice.push({ tone: 'warn', text: `${useless.length} 家催了 3 次以上一分没回（${useless.map((x) => x.party + ' 欠 ' + moneyT(x.left)).slice(0, 3).join('、')}）：再催也是白费劲，改成打电话或上门，或者先停掉账期。` })
     if (brokenN) advice.push({ tone: 'warn', text: `${brokenN} 家答应过付款又没付：下次别只听日子，让他先付一部分。` })
-    if (selfRows.length) advice.push({ tone: 'ok', text: `另有 ${selfRows.length} 家没催自己付了 ¥${selfAmt}（${selfRows.slice(0, 3).map((x) => x.party).join('、')}）：这几家不用花力气。` })
-    if (pTimes && times) advice.push({ tone: times > pTimes ? 'ok' : 'info', text: `比上月（催 ${pTimes} 次、回款 ¥${prevPaid}）${times > pTimes ? '多催了 ' + (times - pTimes) + ' 次' : times < pTimes ? '少催了 ' + (pTimes - times) + ' 次' : '次数一样'}。` })
+    if (selfRows.length) advice.push({ tone: 'ok', text: `另有 ${selfRows.length} 家没催自己付了 ${moneyT(selfAmt)}（${selfRows.slice(0, 3).map((x) => x.party).join('、')}）：这几家不用花力气。` })
+    if (pTimes && times) advice.push({ tone: times > pTimes ? 'ok' : 'info', text: `比上月（催 ${pTimes} 次、回款 ${moneyT(prevPaid)}）${times > pTimes ? '多催了 ' + (times - pTimes) + ' 次' : times < pTimes ? '少催了 ' + (pTimes - times) + ' 次' : '次数一样'}。` })
   }
   const text = advice.length ? advice[0].text : ''
   return c.json({
@@ -18015,8 +18036,8 @@ app.get('/collect-plan', async (c) => {
   const first = items[0]
   const text = !items.length
     ? `没有还欠着钱的${isAr ? '客户' : '供应商'}，这周不用排催款。`
-    : `这 ${span} 天要催 ${planN} 家（共 ¥${planAmt}）：` + plan.map((d) => `${d.wd} ${d.rows.length} 家`).join('、') +
-      `。最急的是 ${first.party}（欠 ¥${first.left}，${first.why}）` + (() => {
+    : `这 ${span} 天要催 ${planN} 家（共 ${moneyT(planAmt)}）：` + plan.map((d) => `${d.wd} ${d.rows.length} 家`).join('、') +
+      `。最急的是 ${first.party}（欠 ${moneyT(first.left)}，${first.why}）` + (() => {
         const fd = plan.find((d) => d.rows.some((r) => r.party === first.party))
         return fd ? `，排在${fd.wd}。` : '。'
       })() + (rest ? ` 还有 ${rest} 家排不下，下周接着催。` : '')
@@ -18148,7 +18169,7 @@ app.get('/term-gap', async (c) => {
     .map((e) => ({ ...e, kind: e.kind.includes('ar') && e.kind.includes('ap') ? 'both' : e.kind[0] || 'ar', left: round2(e.left) }))
   const openSum = round2(rows.reduce((a, r) => a + r.left, 0))
   const text = rows.length
-    ? `还有 ${rows.length} 家没设账期，其中 ${rows.filter((r) => r.open_cnt > 0).length} 家还欠着钱（共 ¥${openSum}）。没账期到点就不会提醒你收/付钱，建议点下面「一键补账期」。`
+    ? `还有 ${rows.length} 家没设账期，其中 ${rows.filter((r) => r.open_cnt > 0).length} 家还欠着钱（共 ${moneyT(openSum)}）。没账期到点就不会提醒你收/付钱，建议点下面「一键补账期」。`
     : '该设账期的单位都设好了，到期提醒都能正常工作。'
   return c.json({ ok: true, count: rows.length, open_sum: openSum, default_term: def, rows, text })
 })
@@ -18228,7 +18249,7 @@ const termAdvise = async (db, type) => {
   const text = !rows.length
     ? `还没有${isAr ? '客户' : '供应商'}记录，等记过几单再看账期建议。`
     : tgt.length
-      ? `${tgt.length} 家${isAr ? '客户' : '供应商'}的账期该收紧了（${tgt.slice(0, 3).map((r) => `${r.party} ${r.now_days}→${r.suggest_days} 天`).join('、')}${tgt.length > 3 ? ' 等' : ''}），其中还欠着 ¥${round2(tgt.reduce((a, r) => a + r.unpaid, 0))}。`
+      ? `${tgt.length} 家${isAr ? '客户' : '供应商'}的账期该收紧了（${tgt.slice(0, 3).map((r) => `${r.party} ${r.now_days}→${r.suggest_days} 天`).join('、')}${tgt.length > 3 ? ' 等' : ''}），其中还欠着 ${moneyT(round2(tgt.reduce((a, r) => a + r.unpaid, 0)))}。`
       : cnt.set
         ? `还有 ${cnt.set} 家没设账期；其余的账期都跟信用匹配。`
         : '账期都跟信用匹配，没有要调的。'
@@ -18428,8 +18449,8 @@ app.get('/dunning-year', async (c) => {
   const advice = []
   if (!total.times) advice.push({ tone: 'ok', text: year0(y) + ' 年还没记过催款，催完点「记一笔催款」，这里才看得出全年催回多少。' })
   else {
-    advice.push({ tone: 'ok', text: y + ' 年催款 ' + total.times + ' 次，催后收回 ¥' + total.recovered + '，平均一次 ¥' + total.avg + '；发对账单 ' + total.statements + ' 份，其中对方有异议 ' + total.disputes + ' 份。' })
-    if (best && best.recovered > 0) advice.push({ tone: 'ok', text: '催得最顺的是 ' + best.label + '（收回 ¥' + best.recovered + '、' + best.times + ' 次）。' })
+    advice.push({ tone: 'ok', text: y + ' 年催款 ' + total.times + ' 次，催后收回 ' + moneyT(total.recovered) + '，平均一次 ' + moneyT(total.avg) + '；发对账单 ' + total.statements + ' 份，其中对方有异议 ' + total.disputes + ' 份。' })
+    if (best && best.recovered > 0) advice.push({ tone: 'ok', text: '催得最顺的是 ' + best.label + '（收回 ' + moneyT(best.recovered) + '、' + best.times + ' 次）。' })
     if (worst && worst.broken >= 2) advice.push({ tone: 'warn', text: worst.label + ' 失约 ' + worst.broken + ' 次最多，那个月是不是放松了催款节奏。' })
     if (total.disputes) advice.push({ tone: 'warn', text: '全年有 ' + total.disputes + ' 份对账单对方说对不上，对账习惯还要再紧一点（最好每月固定一天发单）。' })
   }
@@ -18503,19 +18524,19 @@ app.get('/dispute-book', async (c) => {
     }
     const timeline = [{ d: doubtDate, t: `对方说对不上${r.note ? '：' + r.note : ''}` }]
     if (rec) {
-      timeline.push({ d: String(rec.created_at || '').slice(0, 10), t: rec.note ? String(rec.note) : (num(rec.diff) === 0 ? '核对下来两家金额一致' : '核对过，差 ' + round2(num(rec.diff)) + ' 元') })
+      timeline.push({ d: String(rec.created_at || '').slice(0, 10), t: rec.note ? String(rec.note) : (num(rec.diff) === 0 ? '核对下来两家金额一致' : '核对过，差 ' + numT(num(rec.diff)) + ' 元') })
     }
     const duns = dunRows.filter((x) => norm(x.party) === k)
     if (duns.length) timeline.push({ d: String(duns[0].created_at || '').slice(0, 10), t: `催过 ${duns.length} 次` + (duns[0].promise_date ? `，对方答应 ${String(duns[0].promise_date).slice(0, 10)} 付` : '') })
     if (resolved) timeline.push({ d: String(r.resolved_at).slice(0, 10), t: '标记处理完' + (r.note ? '：' + String(r.note).slice(0, 40) : '') })
     timeline.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0))
     const left = round2(leftMap[k] || 0)
-    const diffs = fixedAmount > 0 ? `您上月提的 ¥${fixedAmount} 差异我们已核实并补记入账` : '您上月提的差异我们已核对'
+    const diffs = fixedAmount > 0 ? `您上月提的 ${moneyT(fixedAmount)} 差异我们已核实并补记入账` : '您上月提的差异我们已核对'
     const resend = resolved
-      ? `${party} 您好，${r.month || ''} 那期对账单${diffs}。这是新一期的对账单，麻烦再核对一下${left > 0 ? `，现在账上还剩 ¥${left} 未结` : '，账目已经两清'}。`
+      ? `${party} 您好，${r.month || ''} 那期对账单${diffs}。这是新一期的对账单，麻烦再核对一下${left > 0 ? `，现在账上还剩 ${moneyT(left)} 未结` : '，账目已经两清'}。`
       : (fixedAmount > 0
-        ? `${party} 您好，您提的 ¥${fixedAmount} 差异我们已核实并补记入账，麻烦再看一眼这期对账单${left > 0 ? `，现在账上还剩 ¥${left} 未结` : ''}。`
-        : `${party} 您好，您提的对账单差异我们正在逐笔核对，这两天给您答复。${left > 0 ? `目前账上还剩 ¥${left} 未结` : ''}`)
+        ? `${party} 您好，您提的 ${moneyT(fixedAmount)} 差异我们已核实并补记入账，麻烦再看一眼这期对账单${left > 0 ? `，现在账上还剩 ${moneyT(left)} 未结` : ''}。`
+        : `${party} 您好，您提的对账单差异我们正在逐笔核对，这两天给您答复。${left > 0 ? `目前账上还剩 ${moneyT(left)} 未结` : ''}`)
     rows.push({
       id: r.id, party, type: r.type === 'ap' ? 'ap' : 'ar', month: r.month || '',
       doubt_date: doubtDate, days_open: resolved ? 0 : daysSince(r.created_at),
@@ -18532,7 +18553,7 @@ app.get('/dispute-book', async (c) => {
     rows,
     advice: open0.length
       ? `还有 ${open0.length} 家没核完${open0.length >= 3 ? '，争议攒多了先集中核一天' : ''}；核完一条就点「标记处理完」，下次发对账单可以照着上面那句说。`
-      : (rows.length ? `争议都处理完了，累计核实补记 ¥${fixedTotal}。` : '还没出现过争议。')
+      : (rows.length ? `争议都处理完了，累计核实补记 ${moneyT(fixedTotal)}。` : '还没出现过争议。')
   })
 })
 
@@ -18714,7 +18735,7 @@ app.post('/statement-ack', async (c) => {
   if (ack === 'note' && !note) return c.json({ error: '写一句要说的话（比如「下周五付」）', code: 'no_note' }, 400)
   const memo = ack === 'ok' ? '对方确认：对得上'
     : ack === 'note' ? ('对方有话说：' + note)
-    : ('对方说对不上' + (amt ? '，差 ¥' + amt : '') + (note ? '（' + note + '）' : ''))
+    : ('对方说对不上' + (amt ? '，差 ' + moneyT(amt) : '') + (note ? '（' + note + '）' : ''))
   try {
     await db.prepare('INSERT INTO statement_log (party,type,month,channel,note,ack,ack_at,created_at) VALUES (?,?,?,?,?,?,?,?)')
       .bind(party, type, month, '自助确认', memo.slice(0, 200), ack, now(), now()).run()
@@ -18730,7 +18751,7 @@ app.post('/statement-ack', async (c) => {
       ? '收到，谢谢！老板那边已经看到「对得上」，后面按这个数结。'
       : ack === 'note'
         ? '收到，您这句话已经带给老板了。账还是按上面这个数，不用您再点别的。'
-        : '收到，已经把「对不上' + (amt ? '（差 ¥' + amt + '）' : '') + '」告诉老板了，会尽快跟您核。'
+        : '收到，已经把「对不上' + (amt ? '（差 ' + moneyT(amt) + '）' : '') + '」告诉老板了，会尽快跟您核。'
   })
 })
 
@@ -18872,8 +18893,8 @@ app.get('/dunning-effect', async (c) => {
   const advice = []
   if (!rows.length) advice.push({ tone: 'ok', text: '这 ' + months + ' 个月还没记过催款，催完记得点「记一笔催款」，这里才看得出谁催得动。' })
   else {
-    if (hit.length) advice.push({ tone: 'ok', text: '催过的 ' + rows.length + ' 家里，' + hit.length + ' 家有回款，一共收回 ¥' + recovered + '（' + totalDun + ' 次催款，平均一次催回 ¥' + round2(recovered / Math.max(1, totalDun)) + '）。' })
-    if (quiet.length) advice.push({ tone: 'bad', text: quiet.slice(0, 3).map((r) => r.party).join('、') + ' 催了没动静（共 ' + quiet.length + ' 家、欠 ¥' + round2(quiet.reduce((a, r) => a + r.left, 0)) + '），这些要换方式：上门、停货、或者让他先付一部分。' })
+    if (hit.length) advice.push({ tone: 'ok', text: '催过的 ' + rows.length + ' 家里，' + hit.length + ' 家有回款，一共收回 ' + moneyT(recovered) + '（' + totalDun + ' 次催款，平均一次催回 ' + moneyT(recovered / Math.max(1, totalDun)) + '）。' })
+    if (quiet.length) advice.push({ tone: 'bad', text: quiet.slice(0, 3).map((r) => r.party).join('、') + ' 催了没动静（共 ' + quiet.length + ' 家、欠 ' + moneyT(quiet.reduce((a, r) => a + r.left, 0)) + '），这些要换方式：上门、停货、或者让他先付一部分。' })
     const heavy = rows.filter((r) => r.times >= 3 && r.left > 0)
     if (heavy.length) advice.push({ tone: 'warn', text: heavy.slice(0, 2).map((r) => r.party + '（催了 ' + r.times + ' 次仍欠 ' + r.left + '）').join('、') + ' 属于「催不动」，下次开单前先要预付款。' })
     if (!quiet.length && !heavy.length) advice.push({ tone: 'ok', text: '目前没有「催了不动」的家，保持记账习惯就行。' })
@@ -19151,7 +19172,7 @@ app.get('/risk-list', async (c) => {
   const parties = Object.keys(pmap).map((k) => pmap[k]).sort((a, b2) => b2.worst - a.worst)
   const bad = parties.filter((p) => p.worst > 90)
   const badTotal = centsSum(bad, (x) => x.left)
-  const level = type === 'ap' ? (badTotal > 0 ? '我欠别人超 90 天的有 ' + round2(badTotal) + ' 元，先安排这笔' : '没有拖过 90 天的应付') : (badTotal > 0 ? '超过 90 天没收回的有 ' + round2(badTotal) + ' 元（' + bad.length + ' 家），建议走坏账核销或专人跟' : '没有超过 90 天的欠款，账很干净')
+  const level = type === 'ap' ? (badTotal > 0 ? '我欠别人超 90 天的有 ' + moneyT(badTotal) + '，先安排这笔' : '没有拖过 90 天的应付') : (badTotal > 0 ? '超过 90 天没收回的有 ' + moneyT(badTotal) + '（' + bad.length + ' 家），建议走坏账核销或专人跟' : '没有超过 90 天的欠款，账很干净')
   return c.json({ ok: true, type, buckets: b, parties, bad, bad_total: badTotal, bad_count: bad.length, level })
 })
 
@@ -19221,7 +19242,7 @@ app.get('/forecast', async (c) => {
   const totalAr = round2(months.reduce((a, x) => a + x.ar, 0))
   const totalAp = round2(months.reduce((a, x) => a + x.ap, 0))
   return c.json({
-    ok: true, rate: hr.rate, rate_basis: '近 6 个月：开单 ' + hr.order_add + ' 元、实收 ' + hr.got + ' 元', months,
+    ok: true, rate: hr.rate, rate_basis: '近 6 个月：开单 ' + numT(hr.order_add) + ' 元、实收 ' + numT(hr.got) + ' 元', months,
     overdue, total_ar: totalAr, total_ap: totalAp, net: round2(totalAr - totalAp),
     note: '回款按历史回款率 ' + Math.round(hr.rate * 100) + '% 打折估算（不是承诺，逾期越多实际会越低）；应付按到期全额算。'
   })
@@ -19419,8 +19440,8 @@ app.get('/trend', async (c) => {
   let trend = '平'
   if (prev && Math.abs(last.profit - prev.profit) > Math.max(200, Math.abs(prev.profit) * 0.15)) trend = last.profit > prev.profit ? '升' : '降'
   const advice = []
-  if (last.neg) advice.push({ tone: 'bad', text: '这个月是亏的（' + last.profit + ' 元），先看支出是不是哪项冒尖了。' })
-  else if (last.profit > 0) advice.push({ tone: 'ok', text: '这个月净利 ' + last.profit + ' 元，' + (trend === '升' ? '比上月好' : trend === '降' ? '比上月差' : '和上月差不多') + '。' })
+  if (last.neg) advice.push({ tone: 'bad', text: '这个月是亏的（' + numT(last.profit) + ' 元），先看支出是不是哪项冒尖了。' })
+  else if (last.profit > 0) advice.push({ tone: 'ok', text: '这个月净利 ' + numT(last.profit) + ' 元，' + (trend === '升' ? '比上月好' : trend === '降' ? '比上月差' : '和上月差不多') + '。' })
   if (active.length >= 3) {
     const down = rows.filter((r, i) => i > 0 && r.profit < rows[i - 1].profit - 200)
     if (down.length >= 2) advice.push({ tone: 'warn', text: '最近 ' + active.length + ' 个月里有 ' + down.length + ' 次下滑，留意是不是接单少了还是支出涨了。' })
@@ -19460,7 +19481,7 @@ app.get('/pay-speed', async (c) => {
   const never = all.filter((x) => x.avg_days === null).sort((a, b) => b.unpaid_amt - a.unpaid_amt)
   const avgAll = fast.length || slow.length ? Math.round(all.filter((x) => x.avg_days !== null).reduce((a, x) => a + x.avg_days, 0) / all.filter((x) => x.avg_days !== null).length) : 0
   const advice = []
-  if (never.length) advice.push({ tone: 'bad', text: '有 ' + never.length + ' 家一笔都没结清过（合计欠 ' + round2(never.reduce((a, x) => a + x.unpaid_amt, 0)) + ' 元），先盯这些。' })
+  if (never.length) advice.push({ tone: 'bad', text: '有 ' + never.length + ' 家一笔都没结清过（合计欠 ' + numT(never.reduce((a, x) => a + x.unpaid_amt, 0)) + ' 元），先盯这些。' })
   if (slow.length && slow[0].avg_days >= 30) advice.push({ tone: 'warn', text: slow[0].party + ' 平均要 ' + slow[0].avg_days + ' 天才付钱，最好改成先款后货或设账期上限。' })
   if (avgAll && avgAll <= 15) advice.push({ tone: 'ok', text: '平均 ' + avgAll + ' 天回款，现金周转算健康。' })
   return c.json({ ok: true, fast, slow, never, avg_days: avgAll, count: all.length, advice })
@@ -19506,7 +19527,7 @@ app.get('/target', async (c) => {
     receive, order_add: orderAdd, receive_pct: pct(receive, tr), order_pct: pct(orderAdd, ta),
     gap, days_left: daysLeft, per_day: gap && daysLeft > 0 ? round2(gap / daysLeft) : null,
     advice: tr > 0
-      ? (gap <= 0 ? '目标已经达成了（超 ' + round2(-gap) + ' 元）' : '还差 ' + gap + ' 元，' + daysLeft + ' 天里每天要收 ' + round2(gap / Math.max(1, daysLeft)) + ' 元')
+      ? (gap <= 0 ? '目标已经达成了（超 ' + numT(-gap) + ' 元）' : '还差 ' + gap + ' 元，' + daysLeft + ' 天里每天要收 ' + numT(gap / Math.max(1, daysLeft)) + ' 元')
       : '还没设这个月的目标（想设就点一下）'
   })
 })
@@ -20023,7 +20044,7 @@ app.get('/report-view', async (c) => {
     if (s.gross > 0 && s.expCash > s.gross) tips.push({ tone: 'bad', text: '现金支出（' + s.expCash + '）超过毛利（' + s.gross + '），钱是从老底子里出的。' })
     if (s.arLeft > 0 && s.inc === 0) tips.push({ tone: 'bad', text: '这个月一笔没收回来，但账上还挂着 ' + s.arLeft + ' 元应收 —— 去催款清单看看。' })
     if (s.arLeft > 0 && s.cash < s.apLeft) tips.push({ tone: 'bad', text: '手头现金比欠别人的少，注意周转。' })
-    if (cats.length && cats[0].amt > s.orderAdd * 0.3) tips.push({ tone: 'warn', text: '「' + cats[0].category + '」花了 ' + round2(cats[0].amt) + ' 元，是这个月最大头。' })
+    if (cats.length && cats[0].amt > s.orderAdd * 0.3) tips.push({ tone: 'warn', text: '「' + cats[0].category + '」花了 ' + numT(cats[0].amt) + ' 元，是这个月最大头。' })
     if (!tips.length) tips.push({ tone: 'ok', text: '这个月账看着挺稳：有单、有收、费用没冒尖。' })
   }
   return c.json({ ok: true, month: m, empty, pl, bs, cash: { inc: s.inc, out: s.out, net: s.cash_net }, cats: cats.map((x) => ({ name: x.category || '其他', amount: round2(num(x.amt)) })), tips })
@@ -20090,7 +20111,7 @@ app.get('/bad-dates', async (c) => {
   return c.json({
     ok: true, count: rows.length, total, rows,
     text: rows.length
-      ? `有 ${rows.length} 张单的日期在 ${futYr} 年或更晚，合计 ${round2(total)} 元 —— 多半是把年份打错了（比如 2026 打成 2091）。这些单哪一年的报表、哪一年的结转都看不到，可客户卡上照样算他欠这笔钱。把日期改成真实的那天就行，金额、客户都不用动。`
+      ? `有 ${rows.length} 张单的日期在 ${futYr} 年或更晚，合计 ${numT(round2(total))} 元 —— 多半是把年份打错了（比如 2026 打成 2091）。这些单哪一年的报表、哪一年的结转都看不到，可客户卡上照样算他欠这笔钱。把日期改成真实的那天就行，金额、客户都不用动。`
       : '没有日期填到未来的单据，这块是干净的。'
   })
 })
@@ -20110,7 +20131,7 @@ app.get('/anomaly', async (c) => {
     const prev = months.slice(1, 7).map((m) => map[k][m] || 0).filter((x) => x > 0)
     if (!prev.length || curAmt <= 0) return
     const avg = prev.reduce((a, x) => a + x, 0) / prev.length
-    if (curAmt > avg * ANOM_CAT_RATIO && curAmt - avg >= ANOM_CAT_MIN) list.push({ tone: 'bad', kind: 'cat', party: '', text: '「' + k + '」这个月花了 ' + round2(curAmt) + ' 元，平时平均 ' + round2(avg) + ' 元，多出 ' + round2(curAmt - avg) + ' 元。', cur: round2(curAmt), avg: round2(avg) })
+    if (curAmt > avg * ANOM_CAT_RATIO && curAmt - avg >= ANOM_CAT_MIN) list.push({ tone: 'bad', kind: 'cat', party: '', text: '「' + k + '」这个月花了 ' + numT(curAmt) + ' 元，平时平均 ' + numT(avg) + ' 元，多出 ' + numT(curAmt - avg) + ' 元。', cur: round2(curAmt), avg: round2(avg) })
   })
   const arRows = (await db.prepare(`SELECT month AS m, customer, ${SUM_MONEY('price')} AS amt FROM orders WHERE month>=? GROUP BY m, customer`).bind(months[6]).all()).results || []
   const amap = {}
@@ -20120,10 +20141,10 @@ app.get('/anomaly', async (c) => {
     const prev = months.slice(1, 7).map((m) => amap[k][m] || 0).filter((x) => x > 0)
     if (!prev.length || curAmt <= 0) return
     const avg = prev.reduce((a, x) => a + x, 0) / prev.length
-    if (curAmt > avg * ANOM_PARTY_RATIO && curAmt - avg >= ANOM_PARTY_MIN) list.push({ tone: 'warn', kind: 'party', party: k, text: k + ' 这个月接单 ' + round2(curAmt) + ' 元，平时平均 ' + round2(avg) + ' 元，翻了一倍多 —— 别忘了留够产能、也留意他的信用额度。', cur: round2(curAmt), avg: round2(avg) })
+    if (curAmt > avg * ANOM_PARTY_RATIO && curAmt - avg >= ANOM_PARTY_MIN) list.push({ tone: 'warn', kind: 'party', party: k, text: k + ' 这个月接单 ' + numT(curAmt) + ' 元，平时平均 ' + numT(avg) + ' 元，翻了一倍多 —— 别忘了留够产能、也留意他的信用额度。', cur: round2(curAmt), avg: round2(avg) })
   })
   const uncovered = (await db.prepare(`SELECT ${SUM_MONEY('price-COALESCE(paid,0)-COALESCE(written_off,0)')} AS t, COUNT(*) AS c FROM orders WHERE price-COALESCE(paid,0)-COALESCE(written_off,0) > 0 AND COALESCE(cost,0)=0`).first()) || {}
-  if (num(uncovered.c) > 0 && num(uncovered.t) >= ANOM_NOCOST_MIN) list.push({ tone: 'warn', kind: 'nocost', party: '', text: '有 ' + num(uncovered.c) + ' 张单（合计 ' + round2(num(uncovered.t)) + ' 元）没填成本，毛利算不准 —— 补上成本才知道到底赚没赚。', cur: round2(num(uncovered.t)), avg: 0 })
+  if (num(uncovered.c) > 0 && num(uncovered.t) >= ANOM_NOCOST_MIN) list.push({ tone: 'warn', kind: 'nocost', party: '', text: '有 ' + num(uncovered.c) + ' 张单（合计 ' + numT(num(uncovered.t)) + ' 元）没填成本，毛利算不准 —— 补上成本才知道到底赚没赚。', cur: round2(num(uncovered.t)), avg: 0 })
   // 第 48 轮：日期填到未来的单（手抖打成 2091、Excel 里年份列错位）永远不会被月份报表、
   // 月度结账、年度结转看到 —— 它不属于任何一年。可客户卡（/party-capital）不管年份，
   // 这笔欠款一直挂在客户名下。用户的实际感受是「客户卡说他欠 12,800，我翻遍 2026 年
@@ -20143,7 +20164,7 @@ app.get('/anomaly', async (c) => {
   })()
   for (const f of (futRows || [])) {
     list.push({ tone: 'bad', kind: 'future', party: '',
-      text: '有 ' + f.cnt + ' 张' + (f.tbl === 'orders' ? '应收' : '应付') + '单的日期在 ' + f.a + ' 至 ' + f.b + '（' + futYr + ' 年或更晚），合计 ' + round2(f.amt) + ' 元 —— 多半是把年份打错了。这些单哪一年的报表、哪一年的结转都看不到，可客户卡上照样算他欠这笔钱，赶紧把日期改回来。',
+      text: '有 ' + f.cnt + ' 张' + (f.tbl === 'orders' ? '应收' : '应付') + '单的日期在 ' + f.a + ' 至 ' + f.b + '（' + futYr + ' 年或更晚），合计 ' + numT(f.amt) + ' 元 —— 多半是把年份打错了。这些单哪一年的报表、哪一年的结转都看不到，可客户卡上照样算他欠这笔钱，赶紧把日期改回来。',
       cur: round2(f.amt), avg: 0 })
   }
   list.sort((a, b) => (a.tone === 'bad' ? -1 : 1) - (b.tone === 'bad' ? -1 : 1))
@@ -20263,20 +20284,20 @@ async function yearBook(db, y) {
   else {
     if (prevProfit !== 0) {
       const d = round2(profit - prevProfit)
-      tips.push({ tone: d >= 0 ? 'ok' : 'warn', text: `比 ${prevY} 年${d >= 0 ? '多赚' : '少赚'} ${Math.abs(d)} 元（${prevY} 年 ${prevProfit} 元）` })
+      tips.push({ tone: d >= 0 ? 'ok' : 'warn', text: `比 ${prevY} 年${d >= 0 ? '多赚' : '少赚'} ${numT(Math.abs(d))} 元（${prevY} 年 ${numT(prevProfit)} 元）` })
     }
-    if (active.length >= 2) tips.push({ tone: 'info', text: `最好的一个月是 ${best.label}（${best.profit} 元），最差是 ${worst.label}（${worst.profit} 元）` })
-    if (arEnd > 0) tips.push({ tone: 'warn', text: `年底还有 ${arEnd} 元没收回来，这笔钱没进兜里` })
-    if (apEnd > 0) tips.push({ tone: 'info', text: `年底还欠供应商 ${apEnd} 元` })
-    if (debtEnd > 0) tips.push({ tone: 'warn', text: `年底还欠借款 ${debtEnd} 元` })
+    if (active.length >= 2) tips.push({ tone: 'info', text: `最好的一个月是 ${best.label}（${numT(best.profit)} 元），最差是 ${worst.label}（${numT(worst.profit)} 元）` })
+    if (arEnd > 0) tips.push({ tone: 'warn', text: `年底还有 ${numT(arEnd)} 元没收回来，这笔钱没进兜里` })
+    if (apEnd > 0) tips.push({ tone: 'info', text: `年底还欠供应商 ${numT(apEnd)} 元` })
+    if (debtEnd > 0) tips.push({ tone: 'warn', text: `年底还欠借款 ${numT(debtEnd)} 元` })
     if (margin < 15 && income > 0) tips.push({ tone: 'bad', text: `全年净利率只有 ${margin}%，几乎白干，看看哪几单不赚钱` })
   }
   const text = [
     `【${y} 年总账】`,
-    `接单 ${income} 元（${months.reduce((a, x) => a + x.cnt, 0)} 单），材料·外协成本 ${mat} 元，现金费用 ${exp} 元，摊销折旧预提 ${adj} 元`,
-    `净利 ${profit} 元，净利率 ${margin}%`,
+    `接单 ${numT(income)} 元（${months.reduce((a, x) => a + x.cnt, 0)} 单），材料·外协成本 ${numT(mat)} 元，现金费用 ${numT(exp)} 元，摊销折旧预提 ${numT(adj)} 元`,
+    `净利 ${numT(profit)} 元，净利率 ${margin}%`,
     `现金：年初 ${cashStart} → 年底 ${cashEnd}（${cashEnd - cashStart >= 0 ? '多了' : '少了'} ${Math.abs(round2(cashEnd - cashStart))}）`,
-    `年底还没收回来 ${arEnd} 元，欠供应商 ${apEnd} 元，欠借款 ${debtEnd} 元，家底 ${netEnd} 元`
+    `年底还没收回来 ${numT(arEnd)} 元，欠供应商 ${numT(apEnd)} 元，欠借款 ${numT(debtEnd)} 元，家底 ${numT(netEnd)} 元`
   ].join('\n')
   return {
     // 注意：ok 只在下面那一处（yqFail.length === 0）赋值，别在这里再写一次（重复键会让上面那行失效）
@@ -20350,19 +20371,19 @@ async function yearReview(db, y) {
   if (!income && !yb.totals.exp) {
     S.push({ tone: 'gray', text: `${y} 年还没记过账，先把单子和钱记上，年底就能回顾了。` })
   } else {
-    S.push({ tone: 'info', text: `${y} 年一共做了 ${custFail ? '' : custs.length + ' 家客户的 '}${cnt} 单活，接单 ${income} 元，净利 ${profit} 元（净利率 ${margin}%）。` })
-    if (big) S.push({ tone: 'info', text: `最大的一单是 ${big.party} 的「${big.item || '加工'}」，${big.price} 元，${big.date} 开的。` })
-    if (active.length >= 2 && best.profit > 0) S.push({ tone: 'ok', text: `最好的一个月是 ${best.label}（${best.profit} 元），最差是 ${worst.label}（${worst.profit} 元）。` })
+    S.push({ tone: 'info', text: `${y} 年一共做了 ${custFail ? '' : custs.length + ' 家客户的 '}${cnt} 单活，接单 ${numT(income)} 元，净利 ${numT(profit)} 元（净利率 ${margin}%）。` })
+    if (big) S.push({ tone: 'info', text: `最大的一单是 ${big.party} 的「${big.item || '加工'}」，${numT(big.price)} 元，${big.date} 开的。` })
+    if (active.length >= 2 && best.profit > 0) S.push({ tone: 'ok', text: `最好的一个月是 ${best.label}（${numT(best.profit)} 元），最差是 ${worst.label}（${numT(worst.profit)} 元）。` })
     if (!dunFail && duns.length) {
       const times = duns.reduce((a, x) => a + num(x.n), 0)
       // 第 23 轮 A7：「一分没回」只有在回款流水真的取到了、且真是 0 的时候才说
       const tail = inFail ? '（回款流水这次没取到，收回多少没法算）' : (recovered > 0 ? `（${recoveredParties} 家给了钱）` : '（一分没回）')
-      S.push({ tone: inFail ? 'warn' : (recovered > 0 ? 'ok' : 'warn'), text: `催款催了 ${duns.length} 家共 ${times} 次，催完收回 ${inFail ? '—' : round2(recovered) + ' 元'}${tail}。` })
+      S.push({ tone: inFail ? 'warn' : (recovered > 0 ? 'ok' : 'warn'), text: `催款催了 ${duns.length} 家共 ${times} 次，催完收回 ${inFail ? '—' : numT(recovered) + ' 元'}${tail}。` })
     }
-    if (!woFail && realLoss > 0) S.push({ tone: 'warn', text: `有 ${realLoss} 元是真收不回来的（${realCnt} 单核销掉了）。` })
-    if (!lowFail && missed > 0) S.push({ tone: 'warn', text: `还有约 ${missed} 元是「本来能赚没赚到」的（${missedCnt} 单报价偏低，毛利不到 15%）。` })
-    if (yb.ar_end > 0) S.push({ tone: 'warn', text: `到年底还有 ${yb.ar_end} 元在外面没收回，这笔钱不在兜里。` })
-    S.push({ tone: 'info', text: `年底现金 ${yb.cash.end} 元，算上别人欠的和欠别人的，家底 ${yb.net_worth} 元。` })
+    if (!woFail && realLoss > 0) S.push({ tone: 'warn', text: `有 ${numT(realLoss)} 元是真收不回来的（${realCnt} 单核销掉了）。` })
+    if (!lowFail && missed > 0) S.push({ tone: 'warn', text: `还有约 ${numT(missed)} 元是「本来能赚没赚到」的（${missedCnt} 单报价偏低，毛利不到 15%）。` })
+    if (yb.ar_end > 0) S.push({ tone: 'warn', text: `到年底还有 ${numT(yb.ar_end)} 元在外面没收回，这笔钱不在兜里。` })
+    S.push({ tone: 'info', text: `年底现金 ${numT(yb.cash.end)} 元，算上别人欠的和欠别人的，家底 ${numT(yb.net_worth)} 元。` })
     if (!custFail && topShare >= 50 && custs.length >= 3) S.push({ tone: 'warn', text: `${custs[0].party} 一家就占了 ${topShare}% 的活，太靠一家了，明年可以多找一家。` })
     if (margin < 15 && income > 0) S.push({ tone: 'bad', text: `全年净利率只有 ${margin}%，几乎白干，得看看哪几单不赚钱。` })
   }
@@ -20371,7 +20392,7 @@ async function yearReview(db, y) {
   const text = [`【${y} 年回顾】`].concat(S.map((x) => x.text)).join('\n')
   return {
     ok: true, year: y, gaps: failKeys,
-    headline: income ? `${y} 年：${cnt} 单活，净赚 ${profit} 元` : `${y} 年还没记过账`,
+    headline: income ? `${y} 年：${cnt} 单活，净赚 ${numT(profit)} 元` : `${y} 年还没记过账`,
     stats: { customers: custs.length, orders: cnt, income, profit, margin, cash_end: yb.cash.end, ar_end: yb.ar_end, ap_end: yb.ap_end, net_worth: yb.net_worth, active_months: active.length },
     biggest: big, best: { label: best.label, profit: best.profit }, worst: { label: worst.label, profit: worst.profit },
     collect: { parties: duns.length, times: duns.reduce((a, x) => a + num(x.n), 0), recovered: round2(recovered), recovered_parties: recoveredParties },
@@ -20524,7 +20545,7 @@ async function migPreview(db, body) {
       if (!row.dup) {
         if (existSet.has(row.party + '|' + round2(row.amount) + '|' + row.date)) {
           row.dup = true
-          row.dup_text = '账上已经有一笔一样的（' + row.date + ' ¥' + row.amount + '）'
+          row.dup_text = '账上已经有一笔一样的（' + row.date + ' ' + moneyT(row.amount) + '）'
         }
       }
       row.known = knownSet.has(row.party)
@@ -20542,7 +20563,7 @@ async function migPreview(db, body) {
   const text = !out.length
     ? '还没输入内容。一行写一笔，比如：兴旺五金,5000'
     : (good.length
-      ? `认出 ${good.length} 笔${label}，共 ¥${total}（${parties.length} 家）${dupN ? `，其中 ${dupN} 笔账上已经有了` : ''}${badN ? `，${badN} 行有问题要改` : ''}。`
+      ? `认出 ${good.length} 笔${label}，共 ${moneyT(total)}（${parties.length} 家）${dupN ? `，其中 ${dupN} 笔账上已经有了` : ''}${badN ? `，${badN} 行有问题要改` : ''}。`
       : `这 ${badN} 行都有问题，改好再来。`)
   return { ok: true, type, rows: out, count: out.length, ok_count: good.length, dup_count: dupN, bad_count: badN,
     ar_total: arTotal, ap_total: apTotal, total, parties: parties.length, party_list: parties.slice(0, 30),
@@ -20585,10 +20606,10 @@ app.post('/migrate-apply', async (c) => {
     }
     added++
   }
-  await logAudit(db, '老账搬入', pv.type === 'ar' ? '应收' : '应付', `搬入 ${added} 笔${skipped ? `（跳过重复 ${skipped} 笔）` : ''}，合计 ¥${pv.total}`, '', act(c))
+  await logAudit(db, '老账搬入', pv.type === 'ar' ? '应收' : '应付', `搬入 ${added} 笔${skipped ? `（跳过重复 ${skipped} 笔）` : ''}，合计 ${moneyT(pv.total)}`, '', act(c))
   const addedTotal = round2(addedRows.reduce((s, x) => s + x.amount, 0))
   const text = added
-    ? `搬进来 ${added} 笔${pv.type === 'ar' ? '客户欠款' : '供应商欠款'}，共 ¥${addedTotal}${skipped ? `；${skipped} 笔账上已经有了，没重复搬` : ''}。到期日按账期算好了（没设账期的按 30 天），这些单子已经能催款、能对账、能算账龄了。`
+    ? `搬进来 ${added} 笔${pv.type === 'ar' ? '客户欠款' : '供应商欠款'}，共 ${moneyT(addedTotal)}${skipped ? `；${skipped} 笔账上已经有了，没重复搬` : ''}。到期日按账期算好了（没设账期的按 30 天），这些单子已经能催款、能对账、能算账龄了。`
     : `这 ${skipped} 笔账上都已经有了，没有重复搬（确实要再记一遍的话，在「应收/应付」里手工录）。`
   return c.json({ ok: true, added, skipped, rows: addedRows, total: round2(addedRows.reduce((s, x) => s + x.amount, 0)), text,
     tip: pv.type === 'ar' && pv.rows.some((x) => x.ok && x.cost === null) ? '有些行没填成本：这些单子的毛利会偏高，方便时补一下成本（点开单子改成本）。' : '' })
@@ -20692,7 +20713,7 @@ app.post('/year-close', async (c) => {
   return c.json({
     ok: true, year: y, closed: done, blocked, skipped: s.empties.map((x) => x.label),
     total_profit: total,
-    text: `结完 ${done.length} 个月（${done.map((x) => x.label).join('、') || '无'}），这几个月合计净利 ¥${total}。${s.empties.length ? `另有 ${s.empties.length} 个月没记账，跳过。` : ''}`,
+    text: `结完 ${done.length} 个月（${done.map((x) => x.label).join('、') || '无'}），这几个月合计净利 ${moneyT(total)}。${s.empties.length ? `另有 ${s.empties.length} 个月没记账，跳过。` : ''}`,
     lock_note: '结过的月份已经锁住：不能再新增、修改、删除单据，也不能再收付款、批量导入。',
     unlock_how: '要改某个月：报表 → 月结归档 → 点这个月旁边的「解锁」，改完再结一次。'
   })
@@ -20831,10 +20852,10 @@ async function yearOpenData(db, y) {
     tip: dec_closed ? '12 月已经结账锁定' : '12 月还没结账（建议先结，结转数才定得下来）',
     after: dec_closed ? '' : '没结也能结转，只是以后补记了 12 月的单，结转数会和现在不一样', go: 'report' })
   items.push({ k: 'open_ar', label: '上年没收回来的钱', count: ar_cnt, tone: ar_cnt ? 'info' : 'ok',
-    tip: ar_cnt ? `截至 ${py}-12-31 还有 ${ar_cnt} 张单共 ${round2(yb.ar_end)} 元没收回，会带到新年度继续追` : '上年 12 月 31 日欠款都收清了',
+    tip: ar_cnt ? `截至 ${py}-12-31 还有 ${ar_cnt} 张单共 ${numT(round2(yb.ar_end))} 元没收回，会带到新年度继续追` : '上年 12 月 31 日欠款都收清了',
     after: '这些欠款不用重记，单据本来就在，新年度照常催、照常收', go: 'ar' })
   items.push({ k: 'open_ap', label: '上年没付完的钱', count: ap_cnt, tone: ap_cnt ? 'info' : 'ok',
-    tip: ap_cnt ? `截至 ${py}-12-31 还有 ${ap_cnt} 张单共 ${round2(yb.ap_end)} 元没付完，会带到新年度继续付` : '上年 12 月 31 日欠款都付清了',
+    tip: ap_cnt ? `截至 ${py}-12-31 还有 ${ap_cnt} 张单共 ${numT(round2(yb.ap_end))} 元没付完，会带到新年度继续付` : '上年 12 月 31 日欠款都付清了',
     after: '', go: 'ap' })
   items.push({ k: 'new_bills', label: `新年度已经记了 ${new_bills} 笔`, count: new_bills, tone: new_bills ? 'info' : 'ok',
     tip: new_bills ? `已经在 ${y} 年记了 ${new_bills} 笔了` : `${y} 年还没开始记账`,
@@ -20852,7 +20873,7 @@ async function yearOpenData(db, y) {
     drift, opened: !!rec, record: rec, items, can_open: has_prev,
     text: !has_prev
       ? `${py} 年没有账，没什么可结转的。直接在 ${y} 年记账就行。`
-      : `${y} 年年初接着 ${py} 年：手头现金 ${round2(opening.cash)} 元、客户还欠 ${round2(opening.ar)} 元（${ar_cnt} 单）、欠供应商 ${round2(opening.ap)} 元（${ap_cnt} 单）、欠借款 ${round2(opening.debt)} 元，家底 ${round2(opening.net)} 元。以上都是 ${py}-12-31 那天的数。` +
+      : `${y} 年年初接着 ${py} 年：手头现金 ${numT(round2(opening.cash))} 元、客户还欠 ${numT(round2(opening.ar))} 元（${ar_cnt} 单）、欠供应商 ${numT(round2(opening.ap))} 元（${ap_cnt} 单）、欠借款 ${numT(round2(opening.debt))} 元，家底 ${numT(round2(opening.net))} 元。以上都是 ${py}-12-31 那天的数。` +
         (rec ? '（已经开过账了）' : `点「确认开账」把这几个数定下来，留一张凭据。`) +
         (bad ? `\n注意：${items.filter((x) => x.tone === 'warn').map((x) => x.tip).join('；')}` : '')
   }
@@ -20894,7 +20915,7 @@ app.post('/year-open', async (c) => {
   }
   await opMark(db, cid, 'year-open:' + y, rec.year)
   return c.json({ ok: true, record: rec,
-    text: `${y} 年开账了：年初现金 ${rec.cash} 元、应收 ${rec.ar} 元（${rec.ar_cnt} 单）、应付 ${rec.ap} 元（${rec.ap_cnt} 单）、借款 ${rec.debt} 元、家底 ${rec.net} 元。` +
+    text: `${y} 年开账了：年初现金 ${numT(rec.cash)} 元、应收 ${numT(rec.ar)} 元（${rec.ar_cnt} 单）、应付 ${numT(rec.ap)} 元（${rec.ap_cnt} 单）、借款 ${numT(rec.debt)} 元、家底 ${numT(rec.net)} 元。` +
       `\n（这些数都是 ${rec.from}-12-31 那天的口径，不是今天的）` +
       `\n这些欠款和借款不用重记——单据本来就在，新年度照常催、照常收。` +
       `\n想留一张纸：点「打印结转凭据」。` })
@@ -22465,7 +22486,7 @@ app.post('/edit-requests/:id/approve', async (c) => {
     if (ch[amtF] !== undefined) {
       const floor = round2(num(row.paid) + num(row.written_off))
       if (round2(num(ch[amtF])) < floor) {
-        return c.json({ ok: false, error: `这张单已经收了 ${round2(num(row.paid))} 元、核销 ${round2(num(row.written_off))} 元，金额不能改成比 ${floor} 少` }, 400)
+        return c.json({ ok: false, error: `这张单已经收了 ${numT(round2(num(row.paid)))} 元、核销 ${numT(round2(num(row.written_off)))} 元，金额不能改成比 ${floor} 少` }, 400)
       }
     }
   }
@@ -22545,7 +22566,7 @@ app.patch('/orders/:id', async (c) => {
   const p = round2(num(price, o.price))
   const floor = round2(num(o.paid) + num(o.written_off))
   if (p < floor) {
-    return c.json({ error: `这张单已经收了 ${round2(num(o.paid))} 元${num(o.written_off) ? `、核销 ${round2(num(o.written_off))} 元` : ''}，金额不能改成比 ${floor} 少` }, 400)
+    return c.json({ error: `这张单已经收了 ${numT(round2(num(o.paid)))} 元${num(o.written_off) ? `、核销 ${numT(round2(num(o.written_off)))} 元` : ''}，金额不能改成比 ${floor} 少` }, 400)
   }
   const nd = due_date !== undefined ? (toIsoDate(due_date) || null) : (o.due_date || null)
   const op = operator !== undefined ? (String(operator).trim() || null) : (o.operator || null)
@@ -22648,14 +22669,14 @@ app.get('/wip', async (c) => {
   const advice = []
   if (!count) advice.push('车间里没有压着的单子，都交完了。')
   else {
-    advice.push(`还有 ${count} 张没交付，占着材料 ¥${cost}${wageTotal > 0 ? `＋已记工钱 ¥${wageTotal}（合计 ¥${totalCost}）` : ''}、能收 ¥${price}，还没收到的 ¥${left}。`)
+    advice.push(`还有 ${count} 张没交付，占着材料 ${moneyT(cost)}${wageTotal > 0 ? `＋已记工钱 ${moneyT(wageTotal)}（合计 ${moneyT(totalCost)}）` : ''}、能收 ${moneyT(price)}，还没收到的 ${moneyT(left)}。`)
     if (stuck.length) advice.push(`其中 ${stuck.length} 张超过 14 天没动（最久 ${oldest[0].idle} 天），先去车间问一句卡在哪。`)
     if (overdue.length) advice.push(`${overdue.length} 张已经过了约定交货日，最久的拖了 ${Math.abs(Math.min(...overdue.map((x) => x.late_deliver)))} 天，客户那边最好主动说一声。`)
     const big = byProgress[0]
-    if (big && big.cost > 0 && count >= 3) advice.push(`压在「${big.k}」上的最值钱（${big.cnt} 张、材料 ¥${big.cost}），先把这个工序理顺。`)
+    if (big && big.cost > 0 && count >= 3) advice.push(`压在「${big.k}」上的最值钱（${big.cnt} 张、材料 ${moneyT(big.cost)}），先把这个工序理顺。`)
   }
   const text = count
-    ? `车间还有 ${count} 张没交完，占着材料 ¥${cost}${wageTotal > 0 ? `＋工钱 ¥${wageTotal}` : ''}（能收 ¥${price}，还没收到的 ¥${left}）；平均压了 ${avgIdle} 天。`
+    ? `车间还有 ${count} 张没交完，占着材料 ${moneyT(cost)}${wageTotal > 0 ? `＋工钱 ${moneyT(wageTotal)}` : ''}（能收 ${moneyT(price)}，还没收到的 ${moneyT(left)}）；平均压了 ${avgIdle} 天。`
     : '车间里没有压着的单子。'
   return c.json({ ok: true, count, cost, wage_total: wageTotal, total_cost: totalCost, price, left, avg_idle: avgIdle, by_status: byStatus, by_progress: byProgress,
     stuck_cnt: stuck.length, stuck_cost: round2(stuck.reduce((a, x) => a + x.cost, 0)),
@@ -22752,7 +22773,7 @@ app.patch('/payables/:id', async (c) => {
   const a = round2(aRaw)
   const floor = round2(num(p.paid) + num(p.written_off))
   if (a < floor) {
-    return c.json({ error: `这笔已经付了 ${round2(num(p.paid))} 元${num(p.written_off) ? `、豁免 ${round2(num(p.written_off))} 元` : ''}，金额不能改成比 ${floor} 少` }, 400)
+    return c.json({ error: `这笔已经付了 ${numT(round2(num(p.paid)))} 元${num(p.written_off) ? `、豁免 ${numT(round2(num(p.written_off)))} 元` : ''}，金额不能改成比 ${floor} 少` }, 400)
   }
   const nd = due_date !== undefined ? (toIsoDate(due_date) || null) : (p.due_date || null)
   // 同应收单：开单日期放开改（2091 这类脏日期以前完全没处修），month 要一起写。
@@ -22822,7 +22843,7 @@ app.patch('/ledger/:id', async (c) => {
   if (loan && Math.abs(delta) >= 0.005) {
     const maxUse = round2(num(loan.amount) - num(loan.returned))
     if (round2(num(loan.used) + delta) > maxUse + 0.005) {
-      return c.json({ error: `这笔报销改不到 ¥${a}：那笔借支还剩 ¥${round2(maxUse - num(loan.used))} 没报销（多出来的是现付部分，请删了重记）`, code: 'over_loan' }, 400)
+      return c.json({ error: `这笔报销改不到 ${moneyT(a)}：那笔借支还剩 ${moneyT(round2(maxUse - num(loan.used)))} 没报销（多出来的是现付部分，请删了重记）`, code: 'over_loan' }, 400)
     }
     stmts.push(db.prepare('UPDATE loans SET used = COALESCE(used,0) + ? WHERE id=? AND COALESCE(used,0) + ? <= amount + 0.005 - COALESCE(returned,0)')
       .bind(delta, num(loan.id), delta))
@@ -22833,7 +22854,7 @@ app.patch('/ledger/:id', async (c) => {
     try { await db.prepare('UPDATE ledger SET amount=?, category=?, remark=? WHERE id=?').bind(num(l.amount), l.category, l.remark, id).run() } catch (e) { noteFail(e, '编辑支出·回滚') }
     return c.json({ error: '这笔借支刚被改过（可能刚报过销/刚还过钱），刷新再看一眼', code: 'stale' }, 409)
   }
-  await logAudit(db, '编辑支出', cat2, `${cat2} ¥${a}${loan ? '（同时把借支「已报销」调了 ' + delta + '）' : ''}`)
+  await logAudit(db, '编辑支出', cat2, `${cat2} ${moneyT(a)}${loan ? '（同时把借支「已报销」调了 ' + delta + '）' : ''}`)
   return c.json({ ok: true, changed: diffText([['金额', round2(num(l.amount)), round2(a)], ['分类', l.category || '', cat2], ['备注', l.remark || '', rem2 || '']]), loan_synced: !!loan })
 })
 
@@ -22921,9 +22942,9 @@ async function delExpenseLedger(db, id) {
   if (loan) stDel.push(db.prepare('UPDATE loans SET used = MAX(0, COALESCE(used,0) - ?) WHERE id=?').bind(num(l.amount), num(l.ref_id)))
   await db.batch(stDel)
   if (l.ref_type === 'tax_remit') {
-    await logAudit(db, '删除上缴', l.category || '税金', `上缴税金 ¥${l.amount}（${l.remark || ''}）已撤回，这个月又变回「还该交」`)
+    await logAudit(db, '删除上缴', l.category || '税金', `上缴税金 ${moneyT(l.amount)}（${l.remark || ''}）已撤回，这个月又变回「还该交」`)
   } else {
-    await logAudit(db, '删除支出', l.category || '其他', `${l.category || '其他'} ¥${l.amount}${loan ? '（同时把这笔报销冲掉的借支退回去了）' : ''}`)
+    await logAudit(db, '删除支出', l.category || '其他', `${l.category || '其他'} ${moneyT(l.amount)}${loan ? '（同时把这笔报销冲掉的借支退回去了）' : ''}`)
   }
   return { status: 200, body: { ok: true } }
 }
@@ -22973,9 +22994,9 @@ app.get('/trash', async (c) => {
     let d = {}
     try { d = JSON.parse(r.data || '{}') } catch (e) { d = {} }
     let label = ''
-    if (r.type === 'order') label = `应收 ${d.customer || ''} ¥${d.price || 0}`
-    else if (r.type === 'payable') label = `应付 ${d.supplier || ''} ¥${d.amount || 0}`
-    else if (r.type === 'ledger') label = `流水 ¥${d.amount || 0}（${d.remark || d.category || ''}）`
+    if (r.type === 'order') label = `应收 ${d.customer || ''} ${moneyT(d.price || 0)}`
+    else if (r.type === 'payable') label = `应付 ${d.supplier || ''} ${moneyT(d.amount || 0)}`
+    else if (r.type === 'ledger') label = `流水 ${moneyT(d.amount || 0)}（${d.remark || d.category || ''}）`
     else label = `工序记录（订单#${d.order_id || ''}）`
     if (!groups[r.batch]) { groups[r.batch] = { batch: r.batch, deleted_at: r.deleted_at, ids: [], items: [] }; order.push(r.batch) }
     groups[r.batch].ids.push(r.id)
@@ -23151,8 +23172,8 @@ app.get('/settled', async (c) => {
   const scope = month ? month.slice(0, 4) + ' 年 ' + month.slice(5) + ' 月' : '全部'
   const text = cnt
     ? (slow === 0
-      ? `${scope}结清 ${cnt} 单，共 ¥${total}；都是当天结清的。`
-      : `${scope}结清 ${cnt} 单，共 ¥${total}；平均 ${avg} 天${isAr ? '收回' : '付出'}（最快 ${fast} 天、最慢 ${slow} 天）。`)
+      ? `${scope}结清 ${cnt} 单，共 ${moneyT(total)}；都是当天结清的。`
+      : `${scope}结清 ${cnt} 单，共 ${moneyT(total)}；平均 ${avg} 天${isAr ? '收回' : '付出'}（最快 ${fast} 天、最慢 ${slow} 天）。`)
     : (month ? `${scope}还没有结清的单。` : `还没有结清的单。`)
   return c.json({ ok: true, type, month, kw, count: cnt, total, avg_days: avg, fast, slow, no_flow_cnt: noFlow,
     page_size: size, offset: off, shown: page.length, has_more: off + page.length < cnt, next_offset: off + page.length,
@@ -23199,10 +23220,10 @@ app.get('/recon-orders', async (c) => {
     const fsum = round2(fs.reduce((x, f) => x + num(f.amount), 0))
     flowTotal = round2(flowTotal + fsum)
     const w = []
-    if (paid > 0.005 && !fs.length) w.push({ k: 'no_flow', text: `这单记了已${isAr ? '收' : '付'} ¥${paid}，却找不到对应的流水（可能是直接改的金额，或者流水被删了）` })
-    if (fsum > paid + 0.005) w.push({ k: 'flow_over', text: `流水比单上记的已${isAr ? '收' : '付'}多 ¥${round2(fsum - paid)}，两边对不上` })
+    if (paid > 0.005 && !fs.length) w.push({ k: 'no_flow', text: `这单记了已${isAr ? '收' : '付'} ${moneyT(paid)}，却找不到对应的流水（可能是直接改的金额，或者流水被删了）` })
+    if (fsum > paid + 0.005) w.push({ k: 'flow_over', text: `流水比单上记的已${isAr ? '收' : '付'}多 ${moneyT(round2(fsum - paid))}，两边对不上` })
     if (fs.some((f) => num(f.no_acc) === 1)) w.push({ k: 'no_acc', text: '有一笔流水没记账户（会默认算进第一个账户）' })
-    if (left > 0.005 && d.due_date && String(d.due_date).slice(0, 10) < todayIso()) w.push({ k: 'overdue', text: `还欠 ¥${left}，到期日 ${String(d.due_date).slice(0, 10)} 已经过了 ${daysSince(d.due_date)} 天` })
+    if (left > 0.005 && d.due_date && String(d.due_date).slice(0, 10) < todayIso()) w.push({ k: 'overdue', text: `还欠 ${moneyT(left)}，到期日 ${String(d.due_date).slice(0, 10)} 已经过了 ${daysSince(d.due_date)} 天` })
     rows.push({
       id: d.id, party: d.party, item: d.item || '', date: (d.created_at || '').slice(0, 10),
       amount: amt, paid, written_off: wo, left, due: (d.due_date || '').slice(0, 10),
@@ -23221,11 +23242,11 @@ app.get('/recon-orders', async (c) => {
   L.push(`【${m} 逐笔对账 · ${isAr ? '应收（收款）' : '应付（付款）'}】`)
   if (!docs.length && !flows.length) L.push('这个月没有单据也没有流水，不用对。')
   else {
-    L.push(`单据 ${docs.length} 张，合计 ¥${docTotal}；其中已${isAr ? '收' : '付'} ¥${paidTotal}`)
-    L.push(`这个月的${isAr ? '收款' : '付款'}流水合计 ¥${flowTotal}（挂在这月的单上）`)
+    L.push(`单据 ${docs.length} 张，合计 ${moneyT(docTotal)}；其中已${isAr ? '收' : '付'} ${moneyT(paidTotal)}`)
+    L.push(`这个月的${isAr ? '收款' : '付款'}流水合计 ${moneyT(flowTotal)}（挂在这月的单上）`)
     if (Math.abs(diff) < 0.005) L.push('两边一致 ✓')
-    else L.push(`两边差 ¥${Math.abs(diff)}：单据上记的已${isAr ? '收' : '付'}比流水${diff > 0 ? '多' : '少'} ¥${Math.abs(diff)}`)
-    if (orphan.length) L.push(`另有 ${orphan.length} 笔${isAr ? '收款' : '付款'}（合计 ¥${orphanTotal}）没挂到任何单据上——可能是手动记的钱、预收款，或者记错了`)
+    else L.push(`两边差 ${moneyT(Math.abs(diff))}：单据上记的已${isAr ? '收' : '付'}比流水${diff > 0 ? '多' : '少'} ${moneyT(Math.abs(diff))}`)
+    if (orphan.length) L.push(`另有 ${orphan.length} 笔${isAr ? '收款' : '付款'}（合计 ${moneyT(orphanTotal)}）没挂到任何单据上——可能是手动记的钱、预收款，或者记错了`)
     if (warns.length) {
       L.push(`有 ${warns.length} 处对不上：`)
       warns.slice(0, 8).forEach((x) => L.push(`· ${x.party} 第 ${x.doc} 号单：${x.text}`))
@@ -23349,7 +23370,7 @@ app.get('/flows', async (c) => {
       : '',
     // 不动现金的分录：摊销、折旧、预收款抵扣、报销冲借支 —— 它们只在账本上记账，钱没进出
     no_cash_text: (ncIn || ncOut)
-      ? `另有不动现金的分录 ${round2(ncIn + ncOut)} 元（摊销、折旧、预收款抵扣、报销冲借支这类，只在账本上记一笔，钱没进出），没算进上面的收付合计`
+      ? `另有不动现金的分录 ${numT(round2(ncIn + ncOut))} 元（摊销、折旧、预收款抵扣、报销冲借支这类，只在账本上记一笔，钱没进出），没算进上面的收付合计`
       : ''
   })
 })
@@ -23595,8 +23616,8 @@ async function buildMarkdown(db) {
   L.push('## 总览')
   L.push(`- 客户还欠我：**${round2(num(ar.t))}** 元`)
   L.push(`- 我还欠供应商：**${round2(num(ap.t))}** 元`)
-  L.push(`- 累计已收款：${round2(num(inAll.t))} 元`)
-  L.push(`- 累计已付款：${round2(num(outAll.t))} 元`)
+  L.push(`- 累计已收款：${numT(round2(num(inAll.t)))} 元`)
+  L.push(`- 累计已付款：${numT(round2(num(outAll.t)))} 元`)
   L.push('')
   L.push('## 应收明细')
   L.push('')
@@ -24676,29 +24697,29 @@ app.get('/month-report', async (c) => {
   lines.push(`【${(head && head.title) || '加工费记账'}】${m} 月度归档`)
   if (_hn && _hn.value) lines.push(`（${_hn.value}）`)
   lines.push(`—— 收支 ——`)
-  lines.push(`本月收款：¥${round2(num(inc.t))}`)
-  lines.push(`本月付款：¥${round2(num(out.t))}`)
-  lines.push(`本月结余：¥${round2(num(inc.t) - num(out.t))}`)
+  lines.push(`本月收款：${moneyT(round2(num(inc.t)))}`)
+  lines.push(`本月付款：${moneyT(round2(num(out.t)))}`)
+  lines.push(`本月结余：${moneyT(round2(num(inc.t) - num(out.t)))}`)
   lines.push(`—— 业务 ——`)
-  lines.push(`新接单：¥${round2(num(oAdd.t))}`)
-  lines.push(`新赊购：¥${round2(num(pAdd.t))}`)
-  lines.push(`材料·外协成本：¥${pl.mat}`)
-  lines.push(`净利（权责）：¥${pl.profit}`)
+  lines.push(`新接单：${moneyT(round2(num(oAdd.t)))}`)
+  lines.push(`新赊购：${moneyT(round2(num(pAdd.t)))}`)
+  lines.push(`材料·外协成本：${moneyT(pl.mat)}`)
+  lines.push(`净利（权责）：${moneyT(pl.profit)}`)
   lines.push(`—— 对账 ——`)
   lines.push(rr.total ? `应核对 ${rr.total} 家，核对清楚 ${rr.done} 家（${rr.rate}%）` : '本月没有需要对账的单位')
   if (rr.disputed) lines.push(`对方说对不上：${rr.disputed} 家`)
   if (rr.none) lines.push(`还没发过对账单：${rr.none} 家`)
   lines.push(`—— 钱花在哪 ——`)
-  if (cats.length) cats.forEach((r) => lines.push(`${r.c}：¥${round2(num(r.t))}`))
+  if (cats.length) cats.forEach((r) => lines.push(`${r.c}：${moneyT(round2(num(r.t)))}`))
   else lines.push('本月无支出')
   lines.push(`—— 月底家底 ——`)
-  lines.push(`现金余额：¥${cash}`)
-  lines.push(`别人欠我：¥${ar}`)
-  lines.push(`我欠别人：¥${ap}`)
-  if (debt > 0) lines.push(`还欠借款：¥${debt}`)
-  if (advIn > 0) lines.push(`客户先付的（预收，还欠他货）：¥${advIn}`)
-  if (advOut > 0) lines.push(`先付给供应商的（预付）：¥${advOut}`)
-  lines.push(`净资产：¥${round2(cash + ar - ap - debt - advIn + advOut)}`)
+  lines.push(`现金余额：${moneyT(cash)}`)
+  lines.push(`别人欠我：${moneyT(ar)}`)
+  lines.push(`我欠别人：${moneyT(ap)}`)
+  if (debt > 0) lines.push(`还欠借款：${moneyT(debt)}`)
+  if (advIn > 0) lines.push(`客户先付的（预收，还欠他货）：${moneyT(advIn)}`)
+  if (advOut > 0) lines.push(`先付给供应商的（预付）：${moneyT(advOut)}`)
+  lines.push(`净资产：${moneyT(round2(cash + ar - ap - debt - advIn + advOut))}`)
   return c.json({
     month: m, cash_in: round2(num(inc.t)), cash_out: round2(num(out.t)), net: round2(num(inc.t) - num(out.t)),
     order_add: round2(num(oAdd.t)), payable_add: round2(num(pAdd.t)), mat_cost: pl.mat, profit: pl.profit,
@@ -24935,7 +24956,7 @@ app.get('/break-even', async (c) => {
     break_even: breakEven, month_order_add: curAdd, month_out: curOut, gap: round2(breakEven - curAdd),
     items: items.sort((a, b) => b.amount - a.amount),
     note: breakEven > 0
-      ? (curAdd >= breakEven ? '这个月接单 ' + curAdd + ' 元，已经过了保本线（' + breakEven + ' 元），超 ' + round2(curAdd - breakEven) + ' 元。' : '这个月接单 ' + curAdd + ' 元，离保本线还差 ' + round2(breakEven - curAdd) + ' 元才不亏。')
+      ? (curAdd >= breakEven ? '这个月接单 ' + numT(curAdd) + ' 元，已经过了保本线（' + numT(breakEven) + ' 元），超 ' + numT(curAdd - breakEven) + ' 元。' : '这个月接单 ' + numT(curAdd) + ' 元，离保本线还差 ' + numT(breakEven - curAdd) + ' 元才不亏。')
       : '还没有支出数据，先记几笔房租、工资，系统就能算出这个月最少要收多少才不亏。'
   })
 })
@@ -25003,8 +25024,8 @@ app.get('/invoice-check', async (c) => {
   const gap = round2(paidSum - invSum)
   const lines = [
     `【${title.title}】${month} 发票与收款对照`,
-    `本月接单 ${orderSum} 元，收到 ${paidSum} 元，开票 ${invSum} 元${taxSum > 0 ? `（其中税额 ${taxSum} 元）` : ''}，开票 ${invs.length} 张`,
-    `差额：${gap === 0 ? '收的钱和开的票对得上 ✓' : gap > 0 ? `还有 ${gap} 元收了没开票` : `多开了 ${Math.abs(gap)} 元票（钱还没到账）`}`,
+    `本月接单 ${numT(orderSum)} 元，收到 ${numT(paidSum)} 元，开票 ${numT(invSum)} 元${taxSum > 0 ? `（其中税额 ${numT(taxSum)} 元）` : ''}，开票 ${invs.length} 张`,
+    `差额：${gap === 0 ? '收的钱和开的票对得上 ✓' : gap > 0 ? `还有 ${numT(gap)} 元收了没开票` : `多开了 ${numT(Math.abs(gap))} 元票（钱还没到账）`}`,
     noInv.length ? `· 收了钱没开票 ${noInv.length} 笔：${noInv.slice(0, 5).map((x) => `${x.party} ${x.paid}`).join('、')}${noInv.length > 5 ? ' 等' : ''}` : '· 没有「收了钱没开票」的单',
     partInv.length ? `· 开了部分票 ${partInv.length} 笔：${partInv.slice(0, 3).map((x) => `${x.party} 已开 ${x.inv_amount}/共 ${x.price}`).join('、')}` : '',
     invNoMoney.length ? `· 开了票钱没到 ${invNoMoney.length} 笔：${invNoMoney.slice(0, 3).map((x) => `${x.party} 票 ${x.inv_amount}/已收 ${x.paid}`).join('、')}` : ''
@@ -25019,7 +25040,7 @@ app.get('/invoice-check', async (c) => {
     text: lines.join('\n'),
     advice: gap === 0 && !noInv.length && !invNoMoney.length
       ? '这个月收款和开票对得上，没有遗留。'
-      : (noInv.length ? `有 ${noInv.length} 笔收了钱没开票（共 ${round2(noInv.reduce((a, x) => a + x.paid, 0))} 元），对方要票就得补开。` : `有 ${invNoMoney.length} 笔开了票但钱没到账，记得催。`)
+      : (noInv.length ? `有 ${noInv.length} 笔收了钱没开票（共 ${numT(round2(noInv.reduce((a, x) => a + x.paid, 0)))} 元），对方要票就得补开。` : `有 ${invNoMoney.length} 笔开了票但钱没到账，记得催。`)
   })
 })
 
@@ -25048,7 +25069,7 @@ app.get('/invoice-todo', async (c) => {
       order_id: num(o.id), party: o.party, item: o.item, date: String(o.created_at || '').slice(0, 10),
       price, paid, invoiced: round2(num(o.invoiced)), todo, rate, tax, net: round2(todo - tax),
       days: daysSince(String(o.created_at || '').slice(0, 10)),
-      text: `${o.party}：${o.item} 已收 ${paid} 元，还没开票，开票金额 ${todo} 元（税率 ${Math.round(rate * 100)}%，税额 ${tax} 元）。`
+      text: `${o.party}：${o.item} 已收 ${numT(paid)} 元，还没开票，开票金额 ${numT(todo)} 元（税率 ${Math.round(rate * 100)}%，税额 ${numT(tax)} 元）。`
     })
   }
   const total = round2(rows.reduce((a, x) => a + x.todo, 0))
@@ -25064,7 +25085,7 @@ app.get('/invoice-todo', async (c) => {
   const parties = Object.values(byParty).sort((a, b) => b.todo - a.todo)
   const skipped = await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(COALESCE(paid,0)),0) t FROM orders WHERE COALESCE(no_invoice,0)=1").first().catch(() => null)
   const text = rows.length
-    ? `还有 ${rows.length} 笔收了钱没开票，共 ${total} 元（税约 ${taxTotal} 元，涉及 ${parties.length} 家）。`
+    ? `还有 ${rows.length} 笔收了钱没开票，共 ${numT(total)} 元（税约 ${numT(taxTotal)} 元，涉及 ${parties.length} 家）。`
     : '收了钱的单子都开过票了，没有要补的。'
   return c.json({
     ok: true, rate, count: rows.length, total, tax_total: taxTotal, net_total: round2(total - taxTotal),
@@ -25088,14 +25109,14 @@ app.post('/invoice-from-order', async (c) => {
   const maxTodo = round2(Math.min(num(o.paid), num(o.price)) - invoiced)
   const amount = body.amount === undefined ? maxTodo : round2(num(body.amount))
   if (amount <= 0) return c.json({ error: '金额得大于 0' }, 400)
-  if (amount > maxTodo + 0.005) return c.json({ error: `这张单最多还能开 ${maxTodo} 元（已收 ${round2(num(o.paid))}、已开 ${invoiced}）` }, 400)
+  if (amount > maxTodo + 0.005) return c.json({ error: `这张单最多还能开 ${numT(maxTodo)} 元（已收 ${round2(num(o.paid))}、已开 ${invoiced}）` }, 400)
   const tax = body.tax === undefined ? round2(amount * rate / (1 + rate)) : round2(num(body.tax))
   const d = toIsoDate(body.date) || now().slice(0, 10)
   const no = String(body.no || '').trim()
   await db.prepare('INSERT INTO invoices (type, no, party, amount, tax, date, remark, order_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
     .bind('out', no, o.customer, amount, tax, d, `按单据开票（${o.item_name || '加工费'} ${String(o.created_at || '').slice(0, 10)}）`, oid, now()).run()
-  await logAudit(db, '开发票', o.customer, `${o.customer} ¥${amount}（税率 ${Math.round(rate * 100)}%，税额 ${tax}）`)
-  return c.json({ ok: true, amount, tax, net: round2(amount - tax), left: round2(maxTodo - amount), text: `已记：${o.customer} 开票 ${amount} 元，税额 ${tax} 元。` })
+  await logAudit(db, '开发票', o.customer, `${o.customer} ${moneyT(amount)}（税率 ${Math.round(rate * 100)}%，税额 ${tax}）`)
+  return c.json({ ok: true, amount, tax, net: round2(amount - tax), left: round2(maxTodo - amount), text: `已记：${o.customer} 开票 ${numT(amount)} 元，税额 ${numT(tax)} 元。` })
 })
 
 // 客户说不要票：标一下，别一直挂在待开清单里
@@ -25125,7 +25146,7 @@ app.post('/invoices', async (c) => {
   const d = toIsoDate(date) || now().slice(0, 10)
   await db.prepare('INSERT INTO invoices (type, no, party, amount, tax, date, remark, order_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
     .bind(t, String(no || '').trim(), pt, num(amount), num(tax), d, String(remark || ''), num(order_id) || 0, now()).run()
-  await logAudit(db, t === 'out' ? '开发票' : '收发票', pt, `${pt} ¥${num(amount)}`)
+  await logAudit(db, t === 'out' ? '开发票' : '收发票', pt, `${pt} ${moneyT(num(amount))}`)
   return c.json({ ok: true })
 })
 
@@ -25151,7 +25172,7 @@ app.delete('/invoices/:id', async (c) => {
   const iv = await db.prepare('SELECT * FROM invoices WHERE id=?').bind(id).first()
   if (!iv) return c.json({ error: '发票不存在' }, 404)
   await db.prepare('DELETE FROM invoices WHERE id=?').bind(id).run()
-  await logAudit(db, '删发票', iv.party, `${iv.party} ¥${iv.amount}`)
+  await logAudit(db, '删发票', iv.party, `${iv.party} ${moneyT(iv.amount)}`)
   return c.json({ ok: true })
 })
 
@@ -25250,7 +25271,7 @@ app.post('/assets', async (c) => {
   await db.prepare('INSERT INTO assets (name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, created_at) VALUES (?,?,?,?,?,?,?,?)')
     .bind(nm, round2(num(cost)), buyD, lifeY, resR,
       Math.max(0, Math.round(num(maint_months))), toIsoDate(maint_last) || null, now()).run()
-  await logAudit(db, '新增固定资产', nm, `${nm} 原值 ¥${num(cost)}`)
+  await logAudit(db, '新增固定资产', nm, `${nm} 原值 ${moneyT(num(cost))}`)
   return c.json({ ok: true, warn: backWarn || undefined })
 })
 
@@ -25275,7 +25296,7 @@ app.delete('/assets/:id', async (c) => {
     db.prepare("DELETE FROM ledger WHERE ref_type='dep' AND ref_id=?").bind(a.id),
     db.prepare('DELETE FROM assets WHERE id=?').bind(a.id)
   ])
-  await logAudit(db, '删除固定资产', a.name || '', `${a.name || ''} 原值 ¥${round2(num(a.cost))}，一并删了 ${deps.length} 条折旧（合计 ¥${depSum}）`)
+  await logAudit(db, '删除固定资产', a.name || '', `${a.name || ''} 原值 ${moneyT(round2(num(a.cost)))}，一并删了 ${deps.length} 条折旧（合计 ${moneyT(depSum)}）`)
   return c.json({ ok: true, dep_deleted: deps.length, dep_amount: depSum })
 })
 
@@ -25368,15 +25389,15 @@ app.post('/assets/:id/dispose', async (c) => {
   }
   st.push(db.prepare('UPDATE assets SET disposed_at=?, dispose_amount=? WHERE id=?').bind(date, amount, a.id))
   await db.batch(st)
-  await logAudit(db, '设备处置', a.name, `${a.name} 卖 ¥${amount}，账面 ¥${book}，${gain >= 0 ? '赚' : '亏'} ¥${Math.abs(gain)}`, `asset:${a.id}`)
+  await logAudit(db, '设备处置', a.name, `${a.name} 卖 ${moneyT(amount)}，账面 ${moneyT(book)}，${gain >= 0 ? '赚' : '亏'} ${moneyT(Math.abs(gain))}`, `asset:${a.id}`)
   await opMark(db, cidAD, 'asset-dispose', num(id))
-  return c.json({ ok: true, id: num(id), date, amount, book, gain, account_id: acc, note: `账面 ${book}，卖 ${amount}，${gain >= 0 ? '赚' : '亏'} ${Math.abs(gain)} 元` })
+  return c.json({ ok: true, id: num(id), date, amount, book, gain, account_id: acc, note: `账面 ${book}，卖 ${amount}，${gain >= 0 ? '赚' : '亏'} ${numT(Math.abs(gain))} 元` })
 })
 
 app.post('/assets/run-depreciation', async (c) => {
   const db = c.env.DB
   const r = await runDepreciation(db)
-  if (r.added) await logAudit(db, '计提折旧', '固定资产', `${r.added} 项 共 ¥${r.amount}`)
+  if (r.added) await logAudit(db, '计提折旧', '固定资产', `${r.added} 项 共 ${moneyT(r.amount)}`)
   const note = r.added ? '已计提本月折旧' : '本月折旧都提过了'
   return c.json({ ok: true, added: r.added, amount: r.amount, locked: r.locked || 0, locked_months: r.locked_months || [],
     note: r.locked ? `${note}；有 ${r.locked} 个月因为已结账没提（${r.locked_months.join('、')}），解锁后再点一次「计提折旧」就会补上` : note })
@@ -25667,7 +25688,7 @@ async function bankMatch(db, bf, target_type, target_id, category, account_id) {
     noteFail(e, '银行流水认领')
     return { error: '这笔没记上（' + String((e && e.message) || e).slice(0, 60) + '），流水已放回未认领' }
   }
-  await logAudit(db, '银行流水认领', bf.memo || '', `¥${amt} → ${target_type}`)
+  await logAudit(db, '银行流水认领', bf.memo || '', `${moneyT(amt)} → ${target_type}`)
   return { ok: true }
 }
 
@@ -25711,10 +25732,10 @@ app.post('/bank-auto-match', async (c) => {
       const left = round2(num(d.amount) - num(d.paid) - num(d.wo))
       let sc = 0
       const why = []
-      if (Math.abs(left - amt) < 0.011) { sc += 60; why.push('金额正好等于还欠的 ¥' + left) }
-      else if (Math.abs(num(d.amount) - amt) < 0.011) { sc += 25; why.push('金额等于单据总额 ¥' + num(d.amount)) }
+      if (Math.abs(left - amt) < 0.011) { sc += 60; why.push('金额正好等于还欠的 ' + moneyT(left)) }
+      else if (Math.abs(num(d.amount) - amt) < 0.011) { sc += 25; why.push('金额等于单据总额 ' + moneyT(d.amount)) }
       if (memoN && norm(d.party) && memoN.indexOf(norm(d.party)) >= 0) { sc += 50; why.push('摘要里有「' + d.party + '」') }
-      if (amt > left + 0.011) { sc -= 45; why.push('这笔比还欠的多 ¥' + round2(amt - left)) }
+      if (amt > left + 0.011) { sc -= 45; why.push('这笔比还欠的多 ' + moneyT(amt - left)) }
       if (sc > 0) scored.push({ d, sc, why })
     }
     scored.sort((a, b2) => b2.sc - a.sc)
@@ -25739,8 +25760,8 @@ app.post('/bank-auto-match', async (c) => {
   const none = rows.filter((x) => x.conf === 'none').length
   const hiAmt = round2(rows.filter((x) => x.conf === 'high').reduce((a, x) => a + x.amount, 0))
   let text
-  if (apply) text = applied ? `自动认领了 ${applied} 笔（共 ¥${hiAmt}），剩下 ${mid + none} 笔要你自己看一眼。` : '这次没有能自动认领的，都列在下面了。'
-  else if (high) text = `${high} 笔能自动认领（共 ¥${hiAmt}），另外 ${mid} 笔有点像、${none} 笔没找到对应的单。`
+  if (apply) text = applied ? `自动认领了 ${applied} 笔（共 ${moneyT(hiAmt)}），剩下 ${mid + none} 笔要你自己看一眼。` : '这次没有能自动认领的，都列在下面了。'
+  else if (high) text = `${high} 笔能自动认领（共 ${moneyT(hiAmt)}），另外 ${mid} 笔有点像、${none} 笔没找到对应的单。`
   else if (mid) text = `没有能百分百确定的，${mid} 笔有相近的单，你挑一下。`
   else text = `${rows.length} 笔流水都没找到对应的单，可能要手工记成支出或收入。`
   return c.json({ ok: true, total: rows.length, high, mid, none, applied, rows, text })
@@ -25793,7 +25814,7 @@ app.post('/bank-flows/:id/unmatch', async (c) => {
   }
   const doneUn = await db.batch(stmts)
   if (!changesOf(doneUn[0])) return c.json({ error: '这笔流水刚被别人撤销过（或已经没认领了），刷新再看一眼', code: 'stale' }, 409)
-  await logAudit(db, '撤销认领', refType + '#' + refId, `把 ¥${paid} 这笔流水放回未认领（方向 ${dir > 0 ? '收' : '付'}）`)
+  await logAudit(db, '撤销认领', refType + '#' + refId, `把 ${moneyT(paid)} 这笔流水放回未认领（方向 ${dir > 0 ? '收' : '付'}）`)
   return c.json({ ok: true, amount: paid })
 })
 
@@ -25816,15 +25837,15 @@ app.get('/my-day', async (c) => {
   const R = (x) => ({ n: num(x && x.n), s: round2(num(x && x.s)) })
   const a = R(ar), b = R(ap), e = R(ex), i = R(inc), mu = R(mUnpaid)
   const parts = []
-  if (a.n) parts.push(`记应收 ${a.n} 张 ¥${a.s}`)
-  if (b.n) parts.push(`记应付 ${b.n} 笔 ¥${b.s}`)
-  if (e.n) parts.push(`记支出 ${e.n} 笔 ¥${e.s}`)
-  if (i.n) parts.push(`收钱 ${i.n} 笔 ¥${i.s}`)
+  if (a.n) parts.push(`记应收 ${a.n} 张 ${moneyT(a.s)}`)
+  if (b.n) parts.push(`记应付 ${b.n} 笔 ${moneyT(b.s)}`)
+  if (e.n) parts.push(`记支出 ${e.n} 笔 ${moneyT(e.s)}`)
+  if (i.n) parts.push(`收钱 ${i.n} 笔 ${moneyT(i.s)}`)
   const text = parts.length
     ? `今天（${day.slice(5)}）你${parts.join('、')}。`
     : `今天（${day.slice(5)}）还没记东西。有活就记一笔，一句话也行：「收张老板3000」。`
   const tips = []
-  if (mu.n && mu.s > 0) tips.push(`本月的单还有 ${mu.n} 张没结清，共 ¥${mu.s}——到日子记得去收。`)
+  if (mu.n && mu.s > 0) tips.push(`本月的单还有 ${mu.n} 张没结清，共 ${moneyT(mu.s)}——到日子记得去收。`)
   if (nodue.n) tips.push(`今天有 ${nodue.n} 张单没写约定收款日，到点不会提醒你去收；能定个日子就填上。`)
   if (!e.n && i.n) tips.push('收了钱记得顺手记一下花出去的（工资、水电、运费），月底利润才准。')
   return c.json({ ok: true, day, role, ar: a, ap: b, exp: e, income: i, month_unpaid: mu, nodue: { n: nodue.n ? num(nodue.n) : 0 }, text, tips })
@@ -25848,12 +25869,12 @@ app.get('/day-close', async (c) => {
   const L = []
   L.push(`【收工小结 · ${day.slice(5).replace('-', '/')}】`)
   const bits = []
-  if (a.n) bits.push(`接了 ${a.n} 单活（共 ¥${a.s}）`)
-  if (r.n) bits.push(`收到 ${r.n} 笔钱（¥${r.s}）`)
+  if (a.n) bits.push(`接了 ${a.n} 单活（共 ${moneyT(a.s)}）`)
+  if (r.n) bits.push(`收到 ${r.n} 笔钱（${moneyT(r.s)}）`)
   else bits.push('今天没收到钱')
-  if (p.n) bits.push(`付出去 ${p.n} 笔（¥${p.s}）`)
+  if (p.n) bits.push(`付出去 ${p.n} 笔（${moneyT(p.s)}）`)
   L.push(bits.join('，') + '。')
-  if (mu.n && mu.s > 0) L.push(`这个月还有 ${mu.n} 张单没收回来，共 ¥${mu.s}。`)
+  if (mu.n && mu.s > 0) L.push(`这个月还有 ${mu.n} 张单没收回来，共 ${moneyT(mu.s)}。`)
   if (!a.n && !r.n && !p.n) { L.length = 0; L.push(`【收工小结 · ${day.slice(5).replace('-', '/')}】`, '今天还没记单子，收工前顺手记一笔。') }
   const text = L.join('\n')
   return c.json({ ok: true, day, text, ar: a, received: r, paid: p, exp: e, month_unpaid: mu, month_ar: ma })
@@ -25953,7 +25974,7 @@ app.get('/reminders', async (c) => {
   const odR = rows0(od)
   if (odR.length) {
     const t = odR.reduce((a, r) => a + num(r.unpaid), 0)
-    push('red', `${odR.length} 张应收逾期超 30 天，共 ¥${round2(t)}`, 'ar',
+    push('red', `${odR.length} 张应收逾期超 30 天，共 ${moneyT(round2(t))}`, 'ar',
       odR.slice(0, 3).map((r) => ({ party: r.customer || '', amount: round2(num(r.unpaid)), note: `已 ${daysSince(r.created_at)} 天` })))
   }
   const dsR = rows0(ds)
@@ -25967,9 +25988,9 @@ app.get('/reminders', async (c) => {
       psR.slice(0, 3).map((r) => ({ party: r.supplier || '', amount: round2(num(r.unpaid)), note: (r.due_date || '').slice(5, 10) + ' 要付' })))
   }
   if (num(bo && bo.n) > 0) push('yellow', `${num(bo.n)} 个分类已经花超预算`, 'home')
-  if (num(iv && iv.n) > 0) push('yellow', `${num(iv.n)} 笔收了钱还没开票，共 ¥${round2(num(iv.t))}`, 'asset')
+  if (num(iv && iv.n) > 0) push('yellow', `${num(iv.n)} 笔收了钱还没开票，共 ${moneyT(round2(num(iv.t)))}`, 'asset')
   if (num(un && un.n) > 0) push('yellow', `${num(un.n)} 笔银行流水还没认领`, 'nw')
-  if (num(lo && lo.n) > 0 && num(lo && lo.t) > 0) push('yellow', `员工借支还有 ¥${round2(num(lo.t))} 没清`, 'expense')
+  if (num(lo && lo.n) > 0 && num(lo && lo.t) > 0) push('yellow', `员工借支还有 ${moneyT(round2(num(lo.t)))} 没清`, 'expense')
   if (num(iv && iv.n) > 0) push('gray', `${num(iv.n)} 张已收款的单还没开发票`, 'nw')
   // 新用户最容易漏：没设账期 → 未结单没有到期日 → 到期提醒、逾期榜都是空的
   if (num(noDue && noDue.n) > 0 && num(dterm && dterm.value) === 0) push('yellow', `${num(noDue.n)} 张单还没到期日（设个默认账期就会自动算）`, 'me')
@@ -25990,11 +26011,11 @@ app.get('/reminders', async (c) => {
     }
     const ai = grp('in'), ao = grp('out')
     if (ai.n > 0 && ai.oldest >= 30) {
-      push('yellow', `${ai.n} 家客户先给了钱还没抵（共 ¥${ai.sum}），最早 ${ai.oldest} 天前`, 'me',
+      push('yellow', `${ai.n} 家客户先给了钱还没抵（共 ${moneyT(ai.sum)}），最早 ${ai.oldest} 天前`, 'me',
         ai.rs.slice(0, 3).map((r) => ({ party: r.party, amount: r.amount, note: r.days ? `${r.days} 天前收的` : '今天收的' })))
     }
     if (ao.n > 0 && ao.oldest >= 15) {
-      push('yellow', `${ao.n} 家预付款付了料还没到（共 ¥${ao.sum}），最早 ${ao.oldest} 天前`, 'me',
+      push('yellow', `${ao.n} 家预付款付了料还没到（共 ${moneyT(ao.sum)}），最早 ${ao.oldest} 天前`, 'me',
         ao.rs.slice(0, 3).map((r) => ({ party: r.party, amount: r.amount, note: r.days ? `${r.days} 天前付的` : '今天付的' })))
     }
   } catch (e) {}
@@ -26036,12 +26057,12 @@ app.get('/reminders', async (c) => {
     const brokenRows = rows0(br).filter((x) => num(lmap[norm(x.party)]) > 0.005)
     if (brokenRows.length) {
       const sum = round2(brokenRows.reduce((a, x) => a + num(lmap[norm(x.party)]), 0))
-      push('red', `${brokenRows.length} 家答应付的日子过了还没付（共 ¥${sum}）`, 'ar', brokenRows.slice(0, 3).map((x) => ({ party: x.party || '', amount: round2(num(lmap[norm(x.party)])), note: '答应 ' + String(x.promise_date).slice(5, 10) + ' 付' })))
+      push('red', `${brokenRows.length} 家答应付的日子过了还没付（共 ${moneyT(sum)}）`, 'ar', brokenRows.slice(0, 3).map((x) => ({ party: x.party || '', amount: round2(num(lmap[norm(x.party)])), note: '答应 ' + String(x.promise_date).slice(5, 10) + ' 付' })))
     }
     const soonRows = rows0(so).filter((x) => num(lmap[norm(x.party)]) > 0.005)
     if (soonRows.length) {
       const sum2 = round2(soonRows.reduce((a, x) => a + num(lmap[norm(x.party)]), 0))
-      push('yellow', `${soonRows.length} 家答应明天付（共 ¥${sum2}），今天提一句`, 'ar', soonRows.slice(0, 3).map((x) => ({ party: x.party || '', amount: round2(num(lmap[norm(x.party)])), note: '答应 ' + String(x.promise_date).slice(5, 10) + ' 付' })))
+      push('yellow', `${soonRows.length} 家答应明天付（共 ${moneyT(sum2)}），今天提一句`, 'ar', soonRows.slice(0, 3).map((x) => ({ party: x.party || '', amount: round2(num(lmap[norm(x.party)])), note: '答应 ' + String(x.promise_date).slice(5, 10) + ' 付' })))
     }
   } catch (e) {}
   // 今天/这几天该发对账单的（按每家约定的对账日）
@@ -26072,7 +26093,7 @@ app.get('/reminders', async (c) => {
     const nr2 = rows0(ns)
     if (nr2.length) {
       const tt = round2(nr2.reduce((a, x) => a + num(x.t), 0))
-      push('yellow', `${nr2.length} 家这个月还没发过对账单（欠 ¥${tt}）`, 'ar', nr2.slice(0, 3).map((x) => ({ party: x.party || '', amount: round2(num(x.t)), note: '欠了 30 天以上' })))
+      push('yellow', `${nr2.length} 家这个月还没发过对账单（欠 ${moneyT(tt)}）`, 'ar', nr2.slice(0, 3).map((x) => ({ party: x.party || '', amount: round2(num(x.t)), note: '欠了 30 天以上' })))
     }
   } catch (e) {}
   // 欠了很久又一直没催过的家
@@ -26080,7 +26101,7 @@ app.get('/reminders', async (c) => {
     const ncR = rows0(nc)
     if (ncR.length > 0) {
       const tsum = round2(ncR.reduce((a, r) => a + num(r.t), 0))
-      push('yellow', `${ncR.length} 家欠超 ${minD} 天、这周还没催过（共 ¥${tsum}）`, 'ar', ncR.slice(0, 3).map((r) => ({ party: r.party || '', amount: round2(num(r.t)), note: num(r.n) + ' 笔' })))
+      push('yellow', `${ncR.length} 家欠超 ${minD} 天、这周还没催过（共 ${moneyT(tsum)}）`, 'ar', ncR.slice(0, 3).map((r) => ({ party: r.party || '', amount: round2(num(r.t)), note: num(r.n) + ' 笔' })))
     }
   } catch (e) {}
   // 约定了对账周期的单位：到日子还没对过账，单独提醒
@@ -26124,7 +26145,7 @@ app.post('/orders/:id/writeoff', async (c) => {
       .bind(a, id, a)
   ])
   if (!changesOf(doneWo[1])) return c.json({ error: '这张单的金额刚被改过（可能刚收过款或核销过），刷新再看一眼', code: 'stale' }, 409)
-  await logAudit(db, '核销应收', o.customer, `${o.customer} ${o.item_name || ''} 核销 ¥${a}`)
+  await logAudit(db, '核销应收', o.customer, `${o.customer} ${o.item_name || ''} 核销 ${moneyT(a)}`)
   return c.json({ ok: true, amount: a, unpaid_left: round2(unpaid - a) })
 })
 
@@ -26149,7 +26170,7 @@ app.post('/payables/:id/writeoff', async (c) => {
       .bind(a, id, a)
   ])
   if (!changesOf(doneWo2[1])) return c.json({ error: '这笔单的金额刚被改过（可能刚付过款或核销过），刷新再看一眼', code: 'stale' }, 409)
-  await logAudit(db, '核销应付', p.supplier, `${p.supplier} 核销 ¥${a}`)
+  await logAudit(db, '核销应付', p.supplier, `${p.supplier} 核销 ${moneyT(a)}`)
   return c.json({ ok: true, amount: a, unpaid_left: round2(unpaid - a) })
 })
 
@@ -26188,7 +26209,7 @@ app.delete('/writeoffs/:id', async (c) => {
     db.prepare('DELETE FROM writeoffs WHERE id=?').bind(id)
   ])
   if (!changesOf(doneUndo[1])) return c.json({ error: '这条核销已经撤销过了，刷新再看', code: 'gone' }, 409)
-  await logAudit(db, '撤销核销', w.party, `${w.party} 撤销核销 ¥${w.amount}`)
+  await logAudit(db, '撤销核销', w.party, `${w.party} 撤销核销 ${moneyT(w.amount)}`)
   return c.json({ ok: true })
 })
 
@@ -26233,7 +26254,7 @@ app.post('/transfer', async (c) => {
     throw e
   }
   await opMark(db, cidT, 'transfer', tid)
-  await logAudit(db, '内部转账', `${af.name}→${at.name}`, `${af.name} 转 ${at.name} ¥${a}`)
+  await logAudit(db, '内部转账', `${af.name}→${at.name}`, `${af.name} 转 ${at.name} ${moneyT(a)}`)
   return c.json({ ok: true, id: tid })
 })
 
@@ -26271,7 +26292,7 @@ app.post('/transfers', async (c) => {
     throw e
   }
   await opMark(db, cidT2, 'transfers', tid)
-  await logAudit(db, '内部转账', `${af.name}→${at.name}`, `${af.name} 转 ${at.name} ¥${a}`)
+  await logAudit(db, '内部转账', `${af.name}→${at.name}`, `${af.name} 转 ${at.name} ${moneyT(a)}`)
   return c.json({ ok: true, id: tid })
 })
 
@@ -26299,7 +26320,7 @@ async function delTransferById(db, id) {
     db.prepare("DELETE FROM ledger WHERE ref_type='transfer' AND ref_id=?").bind(num(id)),
     db.prepare('DELETE FROM transfers WHERE id=?').bind(num(id))
   ])
-  await logAudit(db, '删除内部转账', '', `#${id} ¥${round2(num(tr.amount))}`)
+  await logAudit(db, '删除内部转账', '', `#${id} ${moneyT(round2(num(tr.amount)))}`)
   return { status: 200, body: { ok: true } }
 }
 
@@ -26614,8 +26635,8 @@ app.get('/target-weeks', async (c) => {
   return c.json({
     ok: true, month: m, receive_target: tR, total_actual: round2(rows.reduce((a, x) => a + x.actual, 0)), rows,
     advice: tR <= 0 ? '这个月还没设目标，设了才能拆到每周。' : (cur
-      ? (cur.gap <= 0 ? '这周已经收够了（多 ' + round2(-cur.gap) + ' 元）' : '这周该收 ' + cur.target + ' 元，还差 ' + cur.gap + ' 元，剩 ' + cur.left_days + ' 天每天要收 ' + cur.need_per_day + ' 元')
-      : (done.length === rows.length ? '这个月过完了，共收 ' + round2(rows.reduce((a, x) => a + x.actual, 0)) + ' 元' : '这个月还没开始'))
+      ? (cur.gap <= 0 ? '这周已经收够了（多 ' + numT(-cur.gap) + ' 元）' : '这周该收 ' + cur.target + ' 元，还差 ' + cur.gap + ' 元，剩 ' + cur.left_days + ' 天每天要收 ' + cur.need_per_day + ' 元')
+      : (done.length === rows.length ? '这个月过完了，共收 ' + numT(rows.reduce((a, x) => a + x.actual, 0)) + ' 元' : '这个月还没开始'))
   })
 })
 
@@ -26651,7 +26672,7 @@ app.get('/target-forecast', async (c) => {
     note: tR <= 0 ? '这个月还没设目标。'
       : (willHit
         ? '按现在进度，月底大概能收 ' + expectTotal + ' 元，能完成目标（目标 ' + tR + '）。'
-        : '按现在进度，月底大概只能收 ' + expectTotal + ' 元，离目标还差 ' + round2(tR - expectTotal) + ' 元 —— 得加把劲催款或者多接单。')
+        : '按现在进度，月底大概只能收 ' + expectTotal + ' 元，离目标还差 ' + numT(tR - expectTotal) + ' 元 —— 得加把劲催款或者多接单。')
   })
 })
 
@@ -26705,7 +26726,7 @@ async function targetHistory(db, months) {
     month: (() => { const d = new Date(Date.now() + TZ_MS); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 7) })(),
     receive: lastR > 0 ? rnd(lastR * 1.1, 500) : 0,
     order_add: lastO > 0 ? rnd(lastO * 1.1, 1000) : 0,
-    basis: lastDone ? (lastDone.label + '实际收 ' + lastR + ' 元、接单 ' + lastO + ' 元，按 +10% 给的') : ''
+    basis: lastDone ? (lastDone.label + '实际收 ' + numT(lastR) + ' 元、接单 ' + numT(lastO) + ' 元，按 +10% 给的') : ''
   }
   return {
     rows: out, months: n, target_months: withT.length, hit_months: hitN, suggest,
@@ -26769,13 +26790,13 @@ async function dunningMonthText(db, m) {
   const d = await dunningStat(db, m)
   const L = []
   L.push('【催款小结 ' + d.month + '】')
-  L.push('催款 ' + d.times + ' 次 / ' + d.count + ' 家；催后收回 ¥' + d.recovered + '（平均一次 ¥' + d.avg_per_dun + '）')
+  L.push('催款 ' + d.times + ' 次 / ' + d.count + ' 家；催后收回 ' + moneyT(d.recovered) + '（平均一次 ' + moneyT(d.avg_per_dun) + '）')
   if (d.statements) L.push('发对账单 ' + d.statements + ' 份（' + d.statement_parties.slice(0, 5).join('、') + (d.statement_parties.length > 5 ? ' 等' : '') + '）')
   if (d.still.length) {
     L.push('还欠着的：')
     d.still.slice(0, 8).forEach((r, i) => L.push('  ' + (i + 1) + '. ' + r.party + ' 欠 ' + r.left + '，催了 ' + r.times + ' 次'))
     if (d.still.length > 8) L.push('  …还有 ' + (d.still.length - 8) + ' 家')
-    L.push('共欠 ¥' + d.left_total)
+    L.push('共欠 ' + moneyT(d.left_total))
   } else if (d.count) L.push('催过的家都结清了')
   if (d.broken) L.push('失约 ' + d.broken + ' 次（答应的日子过了没付）')
   if (!d.count) L.push('这个月还没记过催款（催完记得点「记一笔催款」）')
@@ -26789,7 +26810,7 @@ async function pushDunningSummary(db, mm) {
     const m = mm || now().slice(0, 7)
     const r = await dunningMonthText(db, m)
     if (!r.stat.count && !r.stat.statements) return
-    await wxPush(db, { title: '这个月催款小结：收回 ¥' + r.stat.recovered, time: m, note: '催 ' + r.stat.times + ' 次、' + r.stat.count + ' 家；还欠 ¥' + r.stat.left_total + (r.stat.broken ? '；失约 ' + r.stat.broken + ' 次' : '') })
+    await wxPush(db, { title: '这个月催款小结：收回 ' + moneyT(r.stat.recovered), time: m, note: '催 ' + r.stat.times + ' 次、' + r.stat.count + ' 家；还欠 ' + moneyT(r.stat.left_total) + (r.stat.broken ? '；失约 ' + r.stat.broken + ' 次' : '') })
   } catch (e) { /* 没配微信就跳过 */ }
 }
 async function pushTargetSummary(db, mm) {
@@ -26801,7 +26822,7 @@ async function pushTargetSummary(db, mm) {
     const inc = await db.prepare(`SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE direction='in' AND cash=1 AND ${CASH_EXCLUDE} AND month=?`).bind(m).first()
     const got = round2(num(inc && inc.t))
     const pct = Math.round(got / tR * 1000) / 10
-    const title = got >= tR ? '这个月目标达成啦（' + pct + '%）' : '这个月还差 ' + round2(tR - got) + ' 元'
+    const title = got >= tR ? '这个月目标达成啦（' + pct + '%）' : '这个月还差 ' + numT(tR - got) + ' 元'
     const note = '已收 ' + got + ' / 目标 ' + tR + '（' + pct + '%）'
     await wxPush(db, { title: title, time: m, note: note })
   } catch (e) { /* 没配微信提醒就不推 */ }

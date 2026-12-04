@@ -194,9 +194,9 @@ const main = async () => {
   yes('月度归档写明预收多少', String(mr.d.text || '').indexOf('预收') >= 0, String(mr.d.text || '').slice(-200))
 
   const st = await get('/statement?type=ar&name=' + encodeURIComponent(CUST))
-  yes('客户对账单写明「已预收定金 2000」', st.s === 200 && String(st.d.text || '').indexOf('预收定金 2000') >= 0, String(st.d.text || '').slice(0, 300))
+  yes('客户对账单写明「已预收定金 2000」', st.s === 200 && /预收定金 2,?000/.test(String(st.d.text || '')), String(st.d.text || '').slice(0, 300))
   const stp = await get('/statement?type=ap&name=' + encodeURIComponent(SUP))
-  yes('供应商对账单写明「已预付 1000」', stp.s === 200 && String(stp.d.text || '').indexOf('已预付 1000') >= 0, String(stp.d.text || '').slice(0, 300))
+  yes('供应商对账单写明「已预付 1000」', stp.s === 200 && /已预付 1,?000/.test(String(stp.d.text || '')), String(stp.d.text || '').slice(0, 300))
 
   yes('后端家底公式里带上了预收预付', beSrc.indexOf('adv_in: advInL') >= 0 || beSrc.indexOf('adv_in: advInL,') >= 0)
   yes('术语表不再说「预付款不计入」', beSrc.indexOf('预付款不计入') < 0)

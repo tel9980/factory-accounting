@@ -1085,6 +1085,50 @@ console.log('\nG. 网页端页面')
   isTrue('不带口令拿不到打印链接（401）', noKey.status === 401)
 }
 
+// ── 文案里的金额必须带千分位（第 66 轮）──
+// 起因：同一笔钱在页面上是 ¥1,234,759.91，在接口拼的文案里是 ¥1234759.91。
+// 老板会把这些文案整段复制到微信发给客户，客户对着对账单逐位数 —— 少一个逗号就差一位。
+// 这类错只在「字符串拼接」里出现，页面走 money() 是对的，所以只能在接口侧守。
+{
+  const badMoney = (s) => (String(s).match(/¥\s?-?\d{4,}(?:\.\d+)?/g) || []).filter((x) => !/,/.test(x))
+  const pull = (o, out) => {
+    if (typeof o === 'string') { const m = badMoney(o); if (m.length) out.push(m.slice(0, 3).join(' ')); return }
+    if (o && typeof o === 'object') for (const k of Object.keys(o)) pull(o[k], out)
+  }
+  const mm = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 7)
+  // 文案接口：这些 text / advice / sentences 是老板直接复制出去的
+  for (const [nm, p] of [['一句话汇报', '/month-brief?month=' + mm], ['支出对比', '/expense-compare?month=' + mm], ['钱够不够', '/cash-forecast?days=45'], ['该盯的事', '/reminders'], ['今天该干什么', '/my-day']]) {
+    const r = await call('GET', p)
+    eq(nm + '接口能出数', r.status, 200)
+    const hits = []
+    pull(r.d, hits)
+    isTrue(nm + '文案里的金额都带千分位' + (hits.length ? '（漏了：' + hits[0] + '）' : ''), hits.length === 0)
+  }
+  // 「¥1,259,069.91 元」这种双符号：moneyT 自带 ¥，句子后面又写「元」—— 数字对了但看着别扭
+  const dupSym = (s) => (String(s).match(/¥\s?-?[\d,]+(?:\.\d+)?\s*元/g) || [])
+  for (const [nm, p] of [['钱够不够', '/cash-forecast?days=45'], ['体检', '/month-audit?month=' + mm], ['一句话汇报', '/month-brief?month=' + mm], ['该盯的事', '/reminders']]) {
+    const r = await call('GET', p)
+    const hits = []
+    pull(r.d, hits)
+    const sym = []
+    const pull2 = (o) => {
+      if (typeof o === 'string') { const m = dupSym(o); if (m.length) sym.push(m.slice(0, 3).join(' ')); return }
+      if (o && typeof o === 'object') for (const k of Object.keys(o)) pull2(o[k])
+    }
+    pull2(r.d)
+    isTrue(nm + '文案里没有「¥X 元」双符号' + (sym.length ? '（撞上：' + sym[0] + '）' : ''), sym.length === 0)
+  }
+  // 对账单：客户会拿到手上逐行核对
+  const c0 = '千分位客户' + Date.now().toString(36).slice(-4)
+  await call('POST', '/orders', { customer: c0, price: 1234567.89, item_name: '加工', cost: 100 })
+  const st = await call('GET', '/statement?name=' + encodeURIComponent(c0))
+  eq('对账单能出', st.status, 200)
+  const stTxt = String((st.d || {}).text || '')
+  const stBad = badMoney(stTxt)
+  isTrue('对账单上的金额都带千分位' + (stBad.length ? '（漏了：' + stBad[0] + '）' : ''), stBad.length === 0)
+  isTrue('对账单合计写成 1,234,567.89', /合计欠款：1,234,567\.89/.test(stTxt), stTxt.slice(-80))
+}
+
 console.log('')
 if (bad.length) {
   console.log(`❌ 网页端测试失败：${bad.length} 项`)
