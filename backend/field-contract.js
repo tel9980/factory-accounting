@@ -143,6 +143,12 @@ export const FIELD_CONTRACT = {
         "status"
       ]
     },
+    "POST /ar/fix-no-due": {
+      "fields": [
+        "dry",
+        "due"
+      ]
+    },
     "POST /assets": {
       "fields": [
         "buy_date",

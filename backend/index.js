@@ -9825,6 +9825,22 @@ ${FAVICON_LINK}
  .form input,.form select{padding:9px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px;font-family:inherit;background:#fff;color:#1f2328}
  .form .btn{margin-top:20px}
  .bad{color:#b3261e;font-weight:600}
+ /* 第 67 轮：应收 / 应付合成一张卡，顶上两个页签 */
+ .bills{display:flex;gap:6px;border-bottom:1px solid #eef0f3;margin:-4px 0 12px}
+ .bt{background:none;border:0;border-bottom:2px solid transparent;padding:10px 16px;font-size:15px;font-weight:600;color:#6b7280;cursor:pointer;font-family:inherit}
+ .bt.on{color:#1f6feb;border-bottom-color:#1f6feb}
+ .bt .n{font-weight:400;font-size:12.5px;color:#6b7280;margin-left:4px}
+ .bsum{margin:0 0 8px}
+ /* 第 67 轮：顶部动作条收进「⋯ 更多」，手机上只留「刷新」和最后更新时间 */
+ .morebtn{display:none}
+ .morebox{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+ @media (max-width:640px){
+   .topbar{gap:8px;align-items:center}
+   .morebtn{display:inline-block}
+   .morebox{display:none;flex-basis:100%;gap:8px;margin-top:4px}
+   .morebox.open{display:flex}
+ }
+ .bsum small{color:#374151;font-size:13px}
  .links a{display:inline-block;margin:0 14px 8px 0;color:#1f6feb;text-decoration:none;font-size:14px}
  .links a:hover{text-decoration:underline}
  @media (max-width:640px){
@@ -9847,8 +9863,29 @@ ${FAVICON_LINK}
    input[type=checkbox]{width:20px;height:20px} .wrap{padding:16px 10px 60px} .stat .v{font-size:20px} table{font-size:13px} th,td{padding:6px 4px}
    /* 第 24 轮 C10：逾期表 7 列 + 操作列 three 个按钮（nowrap），375px 屏上会把
       卡片撑破、右上角「发确认/催过了」被切掉看不见 —— 给表格自己一个横向滚动容器。 */
-   #dueBox, #apBox, #undoBox{overflow-x:auto;-webkit-overflow-scrolling:touch}
-   #dueBox table, #apBox table, #undoBox table{min-width:560px}
+   #undoBox{overflow-x:auto;-webkit-overflow-scrolling:touch}
+   #undoBox table{min-width:560px}
+   /* 第 67 轮：应收/应付两张表在手机上不再横滑 —— 实测 560px 宽的表格里
+      「情况」右缘 443、「操作」443→588，全在 390px 屏外，老板根本不知道右边还有
+      「发确认 / 催过了 / 付了」。改成卡片式：一行一张单，每个单元格自带标签，
+      所有字段和按钮一屏看全，不用横滑。 */
+   #dueBox table, #apBox table{min-width:0;width:100%}
+   #dueBox thead, #apBox thead{display:none}
+   #dueBox tbody, #apBox tbody{display:block}
+   #dueBox tr, #apBox tr{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;
+     border:1px solid #eef0f3;border-radius:10px;padding:8px 10px;margin-bottom:8px}
+   #dueBox tr:hover td, #apBox tr:hover td{background:transparent}
+   #dueBox td, #apBox td{display:flex;justify-content:space-between;align-items:center;gap:6px;
+     border:0;padding:1px 0;text-align:right;min-width:0}
+   #dueBox td::before, #apBox td::before{content:attr(data-l);color:#6b7280;font-size:12px;
+     font-weight:400;text-align:left;flex:0 0 auto;margin-right:4px}
+   #dueBox td.ckc, #apBox td.ckc{grid-column:1/-1;justify-content:flex-start;
+     border-bottom:1px dashed #eef0f3;padding-bottom:5px;margin-bottom:3px;font-weight:600}
+   #dueBox td.ckc::before, #apBox td.ckc::before{content:''}
+   #dueBox td.ckc .ckn, #apBox td.ckc .ckn{overflow-wrap:anywhere}
+   #dueBox td.ops, #apBox td.ops{grid-column:1/-1;justify-content:flex-end;gap:6px;
+     flex-wrap:wrap;padding-top:5px;border-top:1px dashed #eef0f3;margin-top:3px}
+   #dueBox td.ops::before, #apBox td.ops::before{content:''}
    /* 第 63 轮：320px 窄屏上「最近记的几笔」那张 6 列表没包滚动容器，把整页撑宽 18px
       （页面能左右拖、按钮错位）。给它自己滚。 */
    #recent{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -9870,15 +9907,21 @@ ${FAVICON_LINK}
 <div class="sub">看账 + 记收款/记支出（改单、删单、月结还是在小程序里）</div>
 <!-- 第 20 轮 C3：以前报错里让人「点刷新」，可这一页根本没有刷新按钮；
      也从不显示「这些数是什么时候的」，老板盯着半小时前的数字做决定。 -->
-<div class="row" style="margin:6px 0 14px">
+<!-- 第 67 轮：这一排按钮在 390px 屏上折成 3 行、144px 高，把 KPI 顶到 400px 以下。
+     平常只用「刷新」，其余收进「⋯ 更多」。 -->
+<div class="row topbar" style="margin:6px 0 14px">
   <button class="btn sm gray" onclick="load()">🔄 刷新</button>
-  <button class="btn sm gray" id="expBtn" onclick="exportDesk()" title="把这本账导出成 Excel（单据+应付+流水+核销+借款）">⬇ 导出 Excel</button>
-  <a href="/web/boss" class="btn sm gray" style="margin-left:10px;text-decoration:none" title="一屏看完赚多少、欠多少、钱够不够">📊 老板屏</a>
-  <a href="/web/audit" class="btn sm gray" style="text-decoration:none" title="这个月哪几家不对，逐条列出来">🩺 月度体检</a>
-  <a href="/web/precheck" class="btn sm gray" style="text-decoration:none" title="能不能结账，卡在哪一项">🧾 结账前</a>
-  <span id="lastUpd" class="tip2" style="margin:0 0 0 10px"></span>
-  <!-- 第 24 轮 C8：词典以前没有任何页面入口，这里给一条 -->
-  <a href="/glossary" target="_blank" class="btn sm gray" style="margin-left:10px;text-decoration:none">📖 看不懂的词</a>
+  <span id="lastUpd" class="tip2" style="margin:0"></span>
+  <button class="btn sm gray morebtn" onclick="toggleMore(this)">⋯ 更多</button>
+  <div id="moreBox" class="morebox">
+    <button class="btn sm gray" id="expBtn" onclick="exportDesk()" title="把这本账导出成 Excel（单据+应付+流水+核销+借款）">⬇ 导出 Excel</button>
+    <a href="/web/boss" class="btn sm gray" style="text-decoration:none" title="一屏看完赚多少、欠多少、钱够不够">📊 老板屏</a>
+    <a href="/web/ar" class="btn sm gray" style="text-decoration:none" title="应收一盘棋：账龄、风险客户、逐张明细">💰 应收管理</a>
+    <a href="/web/ap" class="btn sm gray" style="text-decoration:none" title="应付一盘棋：账龄、几家最急、逐张明细">💸 应付管理</a>
+    <a href="/web/audit" class="btn sm gray" style="text-decoration:none" title="这个月哪几家不对，逐条列出来">🩺 月度体检</a>
+    <a href="/web/precheck" class="btn sm gray" style="text-decoration:none" title="能不能结账，卡在哪一项">🧾 结账前</a>
+    <a href="/glossary" target="_blank" class="btn sm gray" style="text-decoration:none">📖 看不懂的词</a>
+  </div>
 </div>
 <!-- 第 33 轮：演示身份进来时明确标出来，不然审核员以为这就是他自己的账，
      而且演示账里导出/备份是被拒的，得先说清楚「只看不改」。 -->
@@ -10069,34 +10112,54 @@ ${FAVICON_LINK}
     <div id="nextBox"></div>
   </div>
 
-  <div class="card" id="dueCard">
-    <div class="ct">该催的钱<span id="dueSum"></span></div>
-    <!-- 第 20 轮 C7/C11：找单位 + 按条件勾。放在 dueBox 外面 —— 表格重画时不能把
-         正在输入的搜索框也一起换掉（那样每打一个字就失焦）。 -->
-    <div class="row" style="margin-bottom:8px">
-      <input id="dueQ" placeholder="找单位（打两个字就筛）" style="max-width:220px;padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px" oninput="filterDue(this.value)">
-      <button class="btn sm gray" onclick="checkOverdue(30)">只勾逾期 30 天以上</button>
-      <button class="btn sm gray" onclick="toggleAll(false)">全不勾</button>
-      <button class="btn sm gray" onclick="toggleAll(true)">全勾</button>
+  <!-- 第 67 轮：应收 / 应付以前是两张独立的卡，中间还隔着「等你处理」「最近记的几笔」
+      三张卡 —— 手机上量的结果是两张卡隔着 1,606px，加起来 2,847px（全页 47%），
+      而且表格 7 列挤在 560px 里，「情况」「操作」两列（发确认 / 催过了 / 付了）
+      整段在首屏之外，老板得先横着滑才知道右边还有按钮。现在合成一张卡，
+      顶上两个页签切换，手机上每行改成两行卡片式（不横滑也能看见所有字段和按钮）。 -->
+  <div class="card" id="billCard">
+    <div class="bills">
+      <button type="button" class="bt on" id="btAr" onclick="billTab('ar')">该收的钱</button>
+      <button type="button" class="bt" id="btAp" onclick="billTab('ap')">该付的钱</button>
     </div>
-    <div id="dueBox">正在取…</div>
-    <div class="row">
-      <label>账期 <input id="bm" type="month"></label>
-      <button class="btn sm" id="bulkBtn" onclick="bulkPrint()">🖨 打印勾选的对账单</button>
-      <button class="btn sm gray" onclick="openReport()">📄 看这个月的报表</button>
-      <button class="btn sm gray" onclick="logout()">退出</button>
-    </div>
-    <!-- 第 19 轮 C3：这句话以前写着「链接 7 天有效，可以发给客户」，
-         而它就在批量按钮底下 —— 批量链接一打开是几十家在一起，照做就把别家的
-         欠款发给了客户。分开说清楚：单家的能发，批量的不能发。 -->
-    <div class="tip2">每家后面「发确认」那条链接可以发给客户（只显示这一家）。<b>批量打印这条链接别外发</b>：它打开是几十家在一起，客户能看到别人的欠款。</div>
-  </div>
 
-  <!-- 第 23 轮 C5：电脑上一直只有「该催谁」，没有「该付谁」—— 付钱那半拉只能在手机上做。 -->
-  <div class="card" id="apCard">
-    <div class="ct">该付谁<span id="apSum"></span></div>
-    <div id="apBox">正在取…</div>
-    <div class="tip2">这里只列最近要付的 <span id="apLimit">20</span> 张。点「付了」会把单号填到上面的「付供应商」里，填个金额就行。</div>
+    <div id="dueCard">
+      <div id="dueSum" class="bsum"></div>
+      <!-- 第 20 轮 C7/C11：找单位 + 按条件勾。放在 dueBox 外面 —— 表格重画时不能把
+           正在输入的搜索框也一起换掉（那样每打一个字就失焦）。 -->
+      <div class="row" style="margin-bottom:8px">
+        <input id="dueQ" placeholder="找单位（打两个字就筛）" style="max-width:220px;padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px" oninput="filterDue(this.value)">
+        <button class="btn sm gray" onclick="checkOverdue(30)">只勾逾期 30 天以上</button>
+        <button class="btn sm gray" onclick="toggleAll(false)">全不勾</button>
+        <button class="btn sm gray" onclick="toggleAll(true)">全勾</button>
+      </div>
+      <div id="dueBox">正在取…</div>
+      <div class="row">
+        <label>账期 <input id="bm" type="month"></label>
+        <button class="btn sm" id="bulkBtn" onclick="bulkPrint()">🖨 打印勾选的对账单</button>
+        <button class="btn sm gray" onclick="openReport()">📄 看这个月的报表</button>
+        <button class="btn sm gray" onclick="logout()">退出</button>
+      </div>
+      <!-- 第 19 轮 C3：这句话以前写着「链接 7 天有效，可以发给客户」，
+           而它就在批量按钮底下 —— 批量链接一打开是几十家在一起，照做就把别家的
+           欠款发给了客户。分开说清楚：单家的能发，批量的不能发。 -->
+      <div class="tip2">每家后面「发确认」那条链接可以发给客户（只显示这一家）。<b>批量打印这条链接别外发</b>：它打开是几十家在一起，客户能看到别人的欠款。</div>
+    </div>
+
+    <!-- 第 23 轮 C5：电脑上一直只有「该催谁」，没有「该付谁」—— 付钱那半拉只能在手机上做。
+         第 67 轮：并到同一张卡里当第二个页签，并且补上了搜索框和批量付款
+         （以前应付没有搜索、只能一张张点「付了」，43 张单要来回翻好几屏）。 -->
+    <div id="apCard" style="display:none">
+      <div id="apSum" class="bsum"></div>
+      <div class="row" style="margin-bottom:8px">
+        <input id="apQ" placeholder="找供应商（打两个字就筛）" style="max-width:220px;padding:8px 10px;border:1px solid #d8dde3;border-radius:8px;font-size:16px" oninput="filterAp(this.value)">
+        <button class="btn sm gray" onclick="apCheckAll(false)">全不勾</button>
+        <button class="btn sm gray" onclick="apCheckAll(true)">全勾</button>
+        <button class="btn sm" onclick="bulkPay(this)">💸 批量标记已付</button>
+      </div>
+      <div id="apBox">正在取…</div>
+      <div class="tip2">点「付了」会把单号填到上面的「付供应商」里，填个金额就行；勾几行再点「批量标记已付」= 这几张都按还欠的数一次付清。</div>
+    </div>
   </div>
 
   <div class="card">
@@ -12516,6 +12579,35 @@ app.post('/ar/batch-due', async (c) => {
   if (locked.length) return c.json(Object.assign({ error: '这些月份已结账锁定，先解锁再改：' + locked.join('、'), code: 'month_locked' }, head), 403)
   await db.prepare(`UPDATE orders SET due_date = ? WHERE ${w}`).bind(due || null, ...b).run()
   await logAudit(db, '批量改到期日', '应收', list.length + ' 张 → ' + (due || '清空'), 'bulk-due', '老板')
+  return c.json(Object.assign({ ok: true, dry: false, changed: list.length, due }, head))
+})
+// 第 67 轮：给「压根没填到期日」的未结单批量补到期日。
+// 不能用 /ar/batch-due —— 那个按「未结清」筛，会把已经有到期日的单也一起覆盖掉。
+// 这里只碰 due_date 为空 / NULL 的未结单，dry=true 先报张数与金额。
+app.post('/ar/fix-no-due', async (c) => {
+  const db = c.env.DB
+  const q = await c.req.json().catch(() => ({}))
+  const due = String(q.due || '').trim()
+  if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(due) || badDate(due)) return c.json({ error: '到期日要写 2026-01-31 这种格式', code: 'bad_date' }, 400)
+  const sc = await scopeOwn(c)
+  const scopeF = sc.on ? ' AND customer IN (SELECT party FROM party_staff WHERE staff = ?)' : ''
+  const scopeB = sc.on ? [sc.name] : []
+  const sf = await selfOnly(c)
+  const selfF = sf.on ? ' AND created_by = ?' : ''
+  const selfB = sf.on ? [sf.who] : []
+  const w = "COALESCE(paid,0) + COALESCE(written_off,0) < price - 0.005 AND (due_date IS NULL OR TRIM(due_date) = '')" + scopeF + selfF
+  const rows = await db.prepare(`SELECT id, customer, price, COALESCE(paid,0) AS paid, COALESCE(written_off,0) AS wo, substr(created_at,1,7) AS mo FROM orders WHERE ${w} ORDER BY id DESC LIMIT 2000`).bind(...scopeB, ...selfB).all()
+  const list = (rows && rows.results) || []
+  const months = Array.from(new Set(list.map((r) => r.mo))).sort()
+  const locked = []
+  for (const m of months) { if (await isMonthLocked(db, m)) locked.push(m) }
+  const amount = round2(list.reduce((a, r) => a + num(r.price) - num(r.paid) - num(r.wo), 0))
+  const head = { count: list.length, amount, months, locked_months: locked }
+  if (q.dry !== false) return c.json(Object.assign({ ok: true, dry: true, due }, head))
+  if (!list.length) return c.json(Object.assign({ ok: true, changed: 0 }, head))
+  if (locked.length) return c.json(Object.assign({ error: '这些月份已结账锁定，先解锁再补：' + locked.join('、'), code: 'month_locked' }, head), 403)
+  await db.prepare(`UPDATE orders SET due_date = ? WHERE ${w}`).bind(due, ...scopeB, ...selfB).run()
+  await logAudit(db, '批量补到期日', '应收', list.length + ' 张 → ' + due, 'fix-no-due', '老板')
   return c.json(Object.assign({ ok: true, dry: false, changed: list.length, due }, head))
 })
 app.post('/ar/batch-cat', async (c) => {

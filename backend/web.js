@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.20'
+const WEB_VER = '30.8.21'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -246,7 +246,7 @@ const W_JS = `
         var sb=document.getElementById('wbar');
         if(sb){ sb.style.background='#e8f0fe'; sb.style.borderBottomColor='#bfdbfe'; sb.style.color='#1e3a8a'; sb.style.display='block';
           sb.innerHTML='👤 <b>你是员工口令</b>：记单、收款、报支出都能用；毛利、现金余额、年度结算这些只有老板能看。' }
-        var OWNER_ONLY={ boss:1, audit:1, precheck:1, tax:1, year:1, dates:1 };
+        var OWNER_ONLY={ boss:1, audit:1, precheck:1, tax:1, year:1, dates:1, ar:1, ap:1 };
         var links=document.querySelectorAll('nav.tabs a');
         for(var i=0;i<links.length;i++){
           var href=String(links[i].getAttribute('href')||'');
@@ -405,6 +405,8 @@ const NAV_ITEMS = [
   { k: 'audit', href: '/web/audit', label: '月度体检' },
   { k: 'precheck', href: '/web/precheck', label: '结账前' },
   { k: 'acks', href: '/web/acks', label: '客户确认' },
+  { k: 'ar', href: '/web/ar', label: '应收' },
+  { k: 'ap', href: '/web/ap', label: '应付' },
   { k: 'matrix', href: '/web/matrix', label: '客户×月' },
   { k: 'tax', href: '/web/tax', label: '税费台账' },
   { k: 'year', href: '/web/year', label: '年度结算' },
@@ -459,6 +461,212 @@ W.gate(function(){ if(window.PAGE_INIT) PAGE_INIT(); else location.reload() });
 ${script}
 </script>
 </body></html>`
+}
+
+// ---------------------------------------------------------------- 应收 / 应付 管理
+// 第 67 轮：以前网页端没有「应收」「应付」这两个页面 —— 只在老板屏底部各有一张
+// 「欠最多的 3 家」，明细要回 /desk 那两张挤在 560px 表格里、手机上还得横滑的卡片。
+// 这一页把四件事放在一起：一眼看多少（KPI）/ 钱压在哪个账龄段（分布条）/
+// 哪几家最该催（Top 20）/ 逐张明细（可搜、可筛、可排序、可翻页、可导出）。
+function billPage(type) {
+  const T = type === 'ap' ? 'ap' : 'ar'
+  const isAp = T === 'ap'
+  const zh = isAp ? '应付' : '应收'
+  const partyWord = isAp ? '供应商' : '客户'
+  const body = `
+<div class="card" id="bar">
+  <div class="rowbtns" style="margin:0 0 10px">
+    <a href="/web/ar" class="btn ${isAp ? '' : 'on'}" style="padding:7px 14px;border:1px solid var(--line);border-radius:8px;${isAp ? '' : 'background:#e8f0fe;color:#1a56db;font-weight:600'}">💰 应收（该收的钱）</a>
+    <a href="/web/ap" class="btn" style="padding:7px 14px;border:1px solid var(--line);border-radius:8px;${isAp ? 'background:#e8f0fe;color:#1a56db;font-weight:600' : ''}">💸 应付（该付的钱）</a>
+    <span style="flex:1"></span>
+    <button type="button" id="exp" title="导出这份${zh}到期表（Excel）">⬇ 导出 Excel</button>
+  </div>
+  <div class="rowbtns" style="margin:0">
+    <input type="text" id="kw" placeholder="搜${partyWord} / 品名 / 单号" style="min-width:180px;flex:0 0 auto">
+    <select id="st">
+      <option value="open">未结清</option>
+      <option value="overdue">拖过 30 天</option>
+      <option value="due">7 天内到期</option>
+      <option value="closed">已结清</option>
+      <option value="all">全部</option>
+    </select>
+    <select id="so">
+      <option value="days">拖得最久在前</option>
+      <option value="amount">金额大的在前</option>
+      <option value="due">快到期的在前</option>
+      <option value="new">最新开单在前</option>
+    </select>
+    <button type="button" class="primary" id="go">查</button>
+    <span class="hint" id="sum"></span>
+  </div>
+</div>
+<div id="kpis" class="grid" style="margin-bottom:14px"></div>
+<div class="card" id="agingCard" style="display:none">
+  <h2>钱压在哪个账龄段 <span class="sub" id="agingSum"></span></h2>
+  <div id="aging"></div>
+</div>
+${isAp ? '' : `<div class="card" id="nodueCard" style="display:none">
+  <h2>没填到期日的单 <span class="sub">不填到期日，这一屏和催收都算不准</span></h2>
+  <p class="note" id="nodueTip" style="margin-top:0"></p>
+  <div class="rowbtns" style="margin:0">
+    <input type="date" id="nodueDate"><button type="button" id="nodueGo">按这个日期批量补上</button>
+  </div>
+</div>`}
+<div class="card" id="riskCard" style="display:none">
+  <h2>最该先处理的 ${partyWord} <span class="sub">按拖得最久排，前 20 家</span></h2>
+  <div id="risk"></div>
+</div>
+<div class="card">
+  <h2>逐张明细 <span class="sub" id="listSum"></span></h2>
+  <div id="list"><div class="empty">加载中…</div></div>
+  <div class="rowbtns" style="margin-top:10px">
+    <button type="button" id="prev">← 上一页</button>
+    <button type="button" id="next">下一页 →</button>
+    <span class="hint" id="page"></span>
+  </div>
+</div>
+`
+  const script = `
+var TY='${T}';
+var OFF=0, LIM=50, TOTAL=0;
+function PAGE_INIT(){
+  document.getElementById('go').onclick=function(){ OFF=0; load() };
+  document.getElementById('prev').onclick=function(){ if(OFF>0){ OFF=Math.max(0,OFF-LIM); loadList() } };
+  document.getElementById('next').onclick=function(){ if(OFF+LIM<TOTAL){ OFF+=LIM; loadList() } };
+  document.getElementById('st').onchange=function(){ OFF=0; loadList() };
+  document.getElementById('so').onchange=function(){ OFF=0; loadList() };
+  var kwEl=document.getElementById('kw');
+  var t=null; kwEl.oninput=function(){ if(t)clearTimeout(t); t=setTimeout(function(){ OFF=0; loadList() },280) };
+  document.getElementById('exp').onclick=dlXlsx;
+  (function(){ var nd=document.getElementById('nodueDate'); if(nd&&!nd.value){
+    var t=new Date(Date.now()+30*86400000); nd.value=t.toISOString().slice(0,10) } })();
+  ${isAp ? '' : "document.getElementById('nodueGo').onclick=nodueGo;"}
+  load()
+}
+function q(){
+  var kw=document.getElementById('kw').value||'';
+  var st=document.getElementById('st').value||'open';
+  var so=document.getElementById('so').value||'days';
+  return '/ar?status='+st+'&sort='+so+'&lim='+LIM+'&off='+OFF+(kw?('&kw='+encodeURIComponent(kw)):'') + (TY==='ap'?'&type=ap':'');
+}
+function load(){ loadKpi(); loadAging(); loadList() }
+function loadKpi(){
+  W.api('/ar-summary?type='+TY).then(function(d){
+    var h='';
+    h+=kpiBox('还欠着（未结清）',W.money(d.open_amount),(d.open_count||0).toLocaleString('zh-CN')+' 张单');
+    h+=kpiBox('其中已逾期',W.money(d.overdue_amount),(d.overdue_count||0).toLocaleString('zh-CN')+' 张',W.num(d.overdue_amount)>0?'bad':'');
+    h+='<div class="kpi"><div class="k">这个月新开 / 已结</div><div class="v">'+W.money(d.month_new)+'</div><div class="n">已结 '+W.money(d.month_settled)+'</div></div>';
+    document.getElementById('kpis').innerHTML=h;
+    document.getElementById('sum').textContent='';
+  }).catch(function(e){ document.getElementById('kpis').innerHTML='<div class="card"><div class="empty">'+W.esc(e.message||'加载失败')+'</div></div>' });
+}
+function kpiBox(k,v,n,cls){
+  return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+v+'</div><div class="n">'+W.esc(n||'')+'</div></div>';
+}
+function loadAging(){
+  W.api('/aging?type='+TY).then(function(d){
+    var bs=d.buckets||[];
+    if(!bs.length||!W.num(d.total)){ return }
+    var max=0; bs.forEach(function(b){ if(W.num(b.amount)>max)max=W.num(b.amount) });
+    var h='<div style="display:flex;flex-direction:column;gap:8px">';
+    bs.forEach(function(b){
+      var pct=max>0?(W.num(b.amount)/max*100):0;
+      var col=[ '#93c5fd','#7dd3fc','#fcd34d','#fb923c','#ef4444' ][bs.indexOf(b)]||'#93c5fd';
+      h+='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'+
+        '<span style="flex:0 0 108px;font-size:13px;color:#6b7280">'+W.esc(b.label)+'</span>'+
+        '<span style="flex:1;min-width:120px;background:#f1f3f5;border-radius:6px;height:18px;overflow:hidden"><span style="display:block;height:18px;width:'+pct.toFixed(1)+'%;background:'+col+'"></span></span>'+
+        '<span style="flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:13px;min-width:150px;text-align:right">'+W.money(b.amount)+' <span class="hint">'+(b.cnt||0)+' 笔 · '+(b.pct||0)+'%</span></span></div>';
+    });
+    h+='</div>';
+    var extra='';
+    if(W.num(d.provision)>0)extra=' · 按账龄粗算的坏账准备 '+W.money(d.provision);
+    if(W.num(d.risky)>0)extra+=' · 超 90 天 '+(d.risky_pct||0)+'%';
+    document.getElementById('aging').innerHTML=h;
+    document.getElementById('agingSum').textContent='合计 '+W.money(d.total)+'（'+(d.count||0)+' 笔）'+extra;
+    document.getElementById('agingCard').style.display='';
+    ${isAp ? '' : "if(W.num(d.future_amount)>0||d.future_count>0){ var nc=document.getElementById('nodueCard'); document.getElementById('nodueTip').textContent='有 '+(d.future_count||0)+' 张单压根没填到期日'+(W.num(d.future_amount)>0?('，共 '+W.money(d.future_amount)):'')+' —— 它们没进上面任何一档。选一个日期，一键给这些单补上到期日（默认 30 天后）。'; nc.style.display=''; }"}
+    var ps=(d.parties||[]).slice(0).sort(function(a,b){
+      var wa=(a.worst!=null?a.worst:a.oldest_days)||0, wb=(b.worst!=null?b.worst:b.oldest_days)||0; return wb-wa
+    }).slice(0,20);
+    if(ps.length){
+      var t='<table class="t"><thead><tr><th>'+(${isAp ? "'供应商'" : "'客户'"})+'</th><th class="num">还欠</th><th class="num">几笔</th><th class="num">最久</th><th>账龄分布</th></tr></thead><tbody>';
+      ps.forEach(function(p){
+        var w=p.worst!=null?p.worst:p.oldest_days;
+        t+='<tr><td>'+W.esc(p.party||'（未填）')+'</td><td class="num">'+W.money(p.total)+'</td><td class="num">'+(p.cnt||0)+'</td>'+
+          '<td class="num" style="color:'+(W.num(w)>90?'#dc2626':'')+'">'+(w==null?'—':w+' 天')+'</td>'+
+          '<td class="hint">'+(p.b||[]).map(function(x,i){ return x>0?(['≤30','31-60','61-90','91-180','180+'][i]+':'+W.money(x)):null }).filter(Boolean).join('、')+'</td></tr>';
+      });
+      t+='</tbody></table>';
+      document.getElementById('risk').innerHTML=t;
+      document.getElementById('riskCard').style.display='';
+    }
+  }).catch(function(e){});
+}
+function loadList(){
+  var host=document.getElementById('list');
+  host.innerHTML='<div class="empty">查…</div>';
+  W.api(q()).then(function(rows){
+    rows=rows||[];
+    if(!rows.length){
+      host.innerHTML='<div class="empty">'+(OFF>0?'这一页没有更多了。':'没有符合条件的单。')+'</div>';
+      document.getElementById('listSum').textContent='';
+      document.getElementById('page').textContent='';
+      return;
+    }
+    var t='<div class="scroll"><table class="t"><thead><tr><th>'+(${isAp ? "'供应商'" : "'客户'"})+'</th><th>单号 / 什么钱</th><th class="num">${isAp ? '应付' : '开单'}</th><th class="num">还欠</th><th>到期</th><th class="num">拖了</th></tr></thead><tbody>';
+    rows.forEach(function(r){
+      var who = ${isAp ? 'r.supplier' : 'r.customer'};
+      var amt = ${isAp ? 'r.amount' : 'r.price'};
+      var item = ${isAp ? "(r.remark||'')" : "(r.item_name||'')"};
+      var dd=r.due_short||'';
+      var ddTxt = dd?W.esc(dd):'<span class="hint">没填</span>';
+      var dcol = dd&&dd<window.__SRV_TODAY&&W.num(r.unpaid)>0?'#dc2626':'';
+      t+='<tr><td>'+W.esc(who||'（未填）')+'</td><td>#'+W.esc(String(r.id))+' '+W.esc(String(item).slice(0,18))+'</td>'+
+        '<td class="num">'+W.money(amt)+'</td><td class="num">'+W.money(r.unpaid)+'</td>'+
+        '<td style="color:'+dcol+'">'+ddTxt+'</td><td class="num">'+(r.days==null?'—':r.days+' 天')+'</td></tr>';
+    });
+    t+='</tbody></table></div>';
+    host.innerHTML=t;
+    document.getElementById('listSum').textContent='第 '+(OFF+1)+'–'+(OFF+rows.length)+' 张';
+    document.getElementById('page').textContent = rows.length>=LIM ? '还有更多，点下一页' : '到底了';
+    document.getElementById('prev').disabled = OFF<=0;
+    document.getElementById('next').disabled = rows.length<LIM;
+  }).catch(function(e){
+    host.innerHTML='<div class="empty">'+(e&&e.auth?'口令不对或已失效，刷新重输。':'加载失败：'+W.esc(e&&e.message||''))+'</div>';
+  });
+}
+function dlXlsx(){
+  var btn=document.getElementById('exp');
+  if(btn.disabled)return; btn.disabled=true; var o=btn.textContent; btn.textContent='导出中…';
+  fetch('/due-schedule-xlsx?type='+TY,{headers:{'x-access-key':W.key()}}).then(function(r){
+    if(r.status===401||r.status===403) throw new Error('这个口令不能导出。');
+    return r.json()
+  }).then(function(j){
+    if(!j||!j.b64) throw new Error('导出没拿到文件');
+    var bin=atob(j.b64);var u8=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
+    var blob=new Blob([u8],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    a.download=j.name||('${zh}到期表.xlsx');document.body.appendChild(a);a.click();
+    setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1500);
+    btn.disabled=false;btn.textContent=o;
+  }).catch(function(e){ btn.disabled=false;btn.textContent=o; alert('导出失败：'+(e.message||'')) });
+}
+${isAp ? '' : `function nodueGo(){
+  var d=document.getElementById('nodueDate').value;
+  if(!d){ alert('先选一个日期'); return }
+  W.post('/ar/fix-no-due',{due:d,dry:true}).then(function(p){
+    if(!p.count){ alert('没有需要补到期日的单'); return }
+    var locked=(p.locked_months||[]);
+    if(locked.length){ alert('这些月份已结账锁定，先解锁再补：'+locked.join('、')); return }
+    if(!window.confirm('给 '+p.count+' 张没到期日的单统一填上到期日 '+d+'？'+(p.amount?('\\n（涉及金额 '+W.money(p.amount)+'）'):'')+'')) return;
+    W.post('/ar/fix-no-due',{due:d,dry:false}).then(function(r){
+      alert('改好了，'+r.changed+' 张。'); load();
+    }).catch(function(e){ alert('没改成：'+(e.message||'')) });
+  }).catch(function(e){ alert('没查到：'+(e.message||'')) });
+}`}
+`
+  return shell({ title: zh + '管理', active: T, body, script, desc: zh + '一盘棋：账龄、最该催的、逐张明细' })
 }
 
 // ---------------------------------------------------------------- 老板屏
@@ -524,8 +732,8 @@ function load(){
     // 第 63 轮：minmax(320px,…) 在 320px 窄屏上比容器还宽（容器只有 300），
     // 两张「欠最多的客户/供应商」卡片把整页顶宽 10px。min() 里套 100% 就自动让到容器宽。
     h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr))">';
-    h+=topTable('欠最多的客户', ar.top, 'party', 'unpaid', 'days', '天', ar.total, ar.over90, ar.count, '应收');
-    h+=topTable('欠最多的供应商', ap.top, 'party', 'unpaid', 'due', '到期', ap.total, 0, ap.count, '应付');
+    h+=topTable('欠最多的客户', ar.top, 'party', 'unpaid', 'days', '天', ar.total, ar.over90, ar.count, '应收', '/web/ar');
+    h+=topTable('欠最多的供应商', ap.top, 'party', 'unpaid', 'due', '到期', ap.total, 0, ap.count, '应付', '/web/ap');
     h+='</div>';
     if((d.alerts||[]).length){
       h+='<div class="card"><h2>要留意的</h2><ul style="margin:0;padding-left:20px">'+
@@ -549,12 +757,14 @@ function kpi(k,v,n,cls,raw){
   return '<div class="kpi"><div class="k">'+W.esc(k)+'</div><div class="v '+(cls||'')+'">'+show+
     '</div><div class="n">'+W.esc(n||'')+'</div></div>';
 }
-function topTable(title,rows,kn,vn,dn,dunit,total,over90,count,where){
+function topTable(title,rows,kn,vn,dn,dunit,total,over90,count,where,href){
   // 第 59 轮：以前表头写「合计 ¥555,334,966.34」，下面却只列 3 家 —— 老板会以为「这 3 家
   // 欠了 5.5 亿」。合计是整本账的，不是这 3 家的。现在表头把「几笔没结清」写出来，
   // 下面再补一句「只列欠得最多的 N 家」。
   var cnt=Number(count||0)||0;
   var h='<div class="card"><h2>'+W.esc(title)+' <span class="sub">合计 '+W.money(total)+(cnt?'（'+cnt.toLocaleString('zh-CN')+' 笔没结清）':'')+'</span></h2>';
+  // 第 67 轮：这里只有 3 家，老板想往下看没有出口 —— 给一条「看全部」进专页。
+  if(href)h+='<div class="rowbtns" style="margin:-2px 0 10px"><a href="'+href+'" style="font-size:13px">看全部、按账龄分档 →</a></div>';
   if(over90)h+='<div class="line warn" style="margin-bottom:10px">其中超 90 天 '+W.money(over90)+' —— 这部分最该催。</div>';
   if(!rows||!rows.length)return h+'<div class="empty">没有欠款</div></div>';
   if(cnt>rows.length)h+='<div class="note" style="margin:-4px 0 8px">下面只列欠得最多的 '+rows.length+' 家；全部未结清单在「电脑看账台」的「'+(where||'应收')+'」里。</div>';
@@ -1243,6 +1453,8 @@ export function registerWeb(app, ctx) {
   const html = (c, s, st) => c.html(s, st || 200, H)
 
   app.get('/web/boss', (c) => html(c, bossPage()))
+  app.get('/web/ar', (c) => html(c, billPage('ar')))
+  app.get('/web/ap', (c) => html(c, billPage('ap')))
   app.get('/web/audit', (c) => html(c, auditPage()))
   app.get('/web/precheck', (c) => html(c, precheckPage()))
   app.get('/web/acks', (c) => html(c, acksPage()))

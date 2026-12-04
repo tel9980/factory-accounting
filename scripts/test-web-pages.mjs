@@ -331,6 +331,90 @@ console.log('\n[4e] 员工口令：体检页看不见、说明文字看得清')
   }
 }
 
+console.log('\n[4f] 布局改版：应收应付合成一张卡 + 两个专页')
+{
+  // 第 67 轮：AR/AP 以前是两张卡，中间隔着 3 张卡（手机上隔 1,606px、合计 2,847px = 全页 47%），
+  // 而且表格 560px 宽，「情况」「操作」两列（发确认 / 催过了 / 付了）整段在 390px 屏外。
+  const dk = await page('/desk')
+  isTrue('应收应付合并成一张卡（id=billCard）', dk.text.includes('id="billCard"'))
+  isTrue('卡顶两个页签（该收的钱 / 该付的钱）', dk.text.includes("billTab('ar')") && dk.text.includes("billTab('ap')"))
+  isTrue('手机端表格改成卡片式：不再横滑（去掉 min-width:560px，改 min-width:0）',
+    hasCss(dk.text, '#dueBox table, #apBox table{min-width:0;width:100%}'))
+  isTrue('卡片式每格自带标签（data-l）', hasCss(dk.text, 'content:attr(data-l)'))
+  isTrue('单元格改成两列网格（一行一张单，所有字段和按钮一屏看全）',
+    hasCss(dk.text, 'grid-template-columns:1fr 1fr'))
+  isTrue('操作列跨满整行（发确认 / 催过了 不再被切掉）', hasCss(dk.text, 'grid-column:1/-1'))
+  const js = await page('/static/desk.js')
+  isTrue('看账台脚本有 billTab（页签切换）', js.text.includes('function billTab'))
+  isTrue('看账台脚本有 toggleMore（顶部动作条收进「⋯ 更多」）', js.text.includes('function toggleMore'))
+  isTrue('手机端默认只铺 8 张（20 张卡片就是 3,000px 长卷）', js.text.includes("window.innerWidth <= 640 ? 8 : 20"))
+  isTrue('应付有了搜索框（以前只能在 20 行里翻）', js.text.includes('function filterAp') && dk.text.includes('id="apQ"'))
+  isTrue('应付有了批量标记已付', js.text.includes('function bulkPay') && dk.text.includes('bulkPay(this)'))
+  isTrue('应付有了「催过了」', js.text.includes('function chaseAp'))
+
+  // 两个专页
+  for (const [u, zh, other] of [['/web/ar', '应收', '应付'], ['/web/ap', '应付', '应收']]) {
+    const pg = await page(u)
+    eq(u + ' 打开是 200', pg.status, 200)
+    isTrue(u + ' 标题是「' + zh + '管理」', new RegExp(zh + '管理').test(pg.text))
+    isTrue(u + ' 有两个专页的互跳链接', pg.text.includes('href="/web/ar"') && pg.text.includes('href="/web/ap"'))
+    isTrue(u + ' 有搜索框 #kw', pg.text.includes('id="kw"'))
+    isTrue(u + ' 有状态筛选 #st', pg.text.includes('id="st"'))
+    isTrue(u + ' 有排序 #so', pg.text.includes('id="so"'))
+    isTrue(u + ' 有账龄分布卡 #agingCard', pg.text.includes('id="agingCard"'))
+    isTrue(u + ' 有最该处理的前 20 家 #riskCard', pg.text.includes('id="riskCard"'))
+    isTrue(u + ' 有逐张明细分页（prev / next）', pg.text.includes('id="prev"') && pg.text.includes('id="next"'))
+    isTrue(u + ' 有导出 Excel 按钮', pg.text.includes('id="exp"'))
+    isTrue(u + ' 调用的接口带 type=' + (zh === '应付' ? 'ap' : 'ar'), pg.text.includes("'/ar-summary?type='+TY"))
+  }
+  // 没填到期日的批量补入口（只在应收页）
+  const arp = await page('/web/ar')
+  isTrue('应收页有「没填到期日的单」批量补入口', arp.text.includes('id="nodueCard"') && arp.text.includes("'/ar/fix-no-due'"))
+  isTrue('补到期日先 dry 预览再改（不会一按就扫全库）', arp.text.includes('dry:true') && arp.text.includes('dry:false'))
+  const app = await page('/web/ap')
+  isTrue('应付页不出现「补到期日」那块（那是应收的账期）', !app.text.includes('id="nodueCard"'))
+
+  // 导航加了两项
+  const bz = await page('/web/boss')
+  const navTxt = (bz.text.match(/<nav class="tabs">([\s\S]*?)<\/nav>/) || [])[1] || ''
+  isTrue('导航里有「应收」「应付」两项', /href="\/web\/ar"[^>]*>应收</.test(navTxt) && /href="\/web\/ap"[^>]*>应付</.test(navTxt))
+  isTrue('老板屏底部两卡各有「看全部」出口', (bz.text.match(/href="\/web\/ar"/g) || []).length >= 1 && (bz.text.match(/href="\/web\/ap"/g) || []).length >= 1)
+
+  // 接口契约：两个专页依赖的三个接口必须都在、且 type 生效
+  const s1 = await call('GET', '/ar-summary?type=ar')
+  const s2 = await call('GET', '/ar-summary?type=ap')
+  isTrue('/ar-summary?type=ar 与 type=ap 的未结金额不同（type 真的生效）',
+    Math.abs(Number(s1.d.open_amount) - Number(s2.d.open_amount)) > 0.01)
+  const g1 = await call('GET', '/aging?type=ar')
+  const g2 = await call('GET', '/aging?type=ap')
+  eq('/aging 五档账龄都在', (g1.d.buckets || []).length, 5)
+  // 坏账准备的口径：61-90 档 ×10% + 91-180 档 ×30% + 180+ 档 ×50%（只有应收算，应付恒 0）
+  const pv = (d) => {
+    const b = d.buckets || []
+    return Math.round(((b[2] ? b[2].amount : 0) * 0.1 + (b[3] ? b[3].amount : 0) * 0.3 + (b[4] ? b[4].amount : 0) * 0.5) * 100) / 100
+  }
+  isTrue('/aging 的坏账准备 = 61-90×10% + 91-180×30% + 180+×50%（' + Number(g1.d.provision).toFixed(2) + '）',
+    Math.abs(Number(g1.d.provision) - pv(g1.d)) < 0.02 * Math.max(1, pv(g1.d) / 100))
+  isTrue('/aging?type=ap 的坏账准备恒为 0（应付没有坏账一说）', Number(g2.d.provision) === 0)
+  const l1 = await call('GET', '/ar?status=open&lim=5&off=0')
+  isTrue('/ar 回裸数组且字段够画明细（unpaid / due_short / days）',
+    Array.isArray(l1.d) && l1.d.length > 0 && 'unpaid' in l1.d[0] && 'due_short' in l1.d[0] && 'days' in l1.d[0])
+  const l2 = await call('GET', '/ap?status=open&lim=5&off=0')
+  isTrue('/ap 回裸数组且字段够画明细', Array.isArray(l2.d) && l2.d.length > 0 && 'supplier' in l2.d[0] && 'unpaid' in l2.d[0])
+  // 批量补到期日：dry 不许真改
+  const before = await call('GET', '/ar-summary?type=ar')
+  const dr = await call('POST', '/ar/fix-no-due', { due: '2027-01-15', dry: true })
+  eq('/ar/fix-no-due dry 回 200', dr.status, 200)
+  isTrue('/ar/fix-no-due dry 报出张数（不传 dry:false 不会动账）', dr.d && dr.d.dry === true && 'count' in dr.d)
+  const after = await call('GET', '/ar-summary?type=ar')
+  eq('dry 之后未结金额一分没变', before.d.open_amount, after.d.open_amount)
+  // 坏日期要拒
+  const bd = await call('POST', '/ar/fix-no-due', { due: '2026-13-45', dry: false })
+  eq('/ar/fix-no-due 坏日期回 400', bd.status, 400)
+  const empty = await call('POST', '/ar/fix-no-due', { due: '', dry: false })
+  eq('/ar/fix-no-due 空日期回 400', empty.status, 400)
+}
+
 // ── 5. 单个对账单：单号 + 应结日、改账期就失效 ──
 console.log('\n[5] 单个对账单：有单号、有应结日、改账期打不开')
 {
@@ -1023,7 +1107,9 @@ console.log('\n[15] 第 23 轮：假成功堵上 / 下拉不复位 / 付供应�
   isTrue('C9 备份列表接口正常', Array.isArray(bk.d))
 
   // C10 手机窄屏逾期表不撑破卡片
-  isTrue('C10 逾期表在窄屏里自己横滚', dk.includes('#dueBox, #apBox, #undoBox{overflow-x:auto'))
+  // 第 67 轮：应收/应付两张表改成卡片式（不再横滑），只有「最近记的几笔」还需要横滚。
+  isTrue('C10 逾期表在窄屏里自己横滚', dk.includes('#undoBox{overflow-x:auto'))
+  isTrue('C10 应收应付改成卡片式，不再横滑', dk.includes('#dueBox table, #apBox table{min-width:0;width:100%}'))
 
   // C11 报价单能发、能转单
   isTrue('C11 /pc 有报价单入口', ptx.includes('3.5 报价单') && ptx.includes('function qList(') && ptx.includes('function qToOrder('))
