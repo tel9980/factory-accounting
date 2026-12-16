@@ -119,6 +119,10 @@ export const ONLINE = [
   // 第 71 轮干净库跑闭环发现的真实问题（num('3千') → 0，接口回 ok、账上记 0 元）。
   // 它会真的建单建账户，所以放最后 —— 只在 test-yearflow 前面（yearflow 自己会清场重建年数据）。
   ,'test-money-input'
+  // 输入健壮性：body=null 不能 500、account_id 不存在要 400（不留孤儿流水）、
+  // 枚举/数值写错要 400 不许静默归一。第 72 轮「能不能稳定准确使用」验收实测出来的三类。
+  // 它也会真的建单建账户，跟 test-money-input 一样放最后。
+  ,'test-robust'
   ,'test-yearflow',
 ]
 

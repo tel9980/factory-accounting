@@ -1437,7 +1437,7 @@ app.post('/auth/setup', async (c) => {
   if ((num(c.env.BOOK) || 1) === 3) {
     return c.json({ error: '演示账套不设口令（它是给审核看的示例数据），要设口令请切回自己的账套', code: 'demo_no_pass' }, 403)
   }
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const k = String(body.key || '').trim()
   if (k.length < 4) return c.json({ error: '口令至少 4 位' }, 400)
   const db = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
@@ -1469,7 +1469,7 @@ app.post('/auth/setup', async (c) => {
 })
 
 app.post('/auth/change', async (c) => {
-  const { old_key, new_key } = await c.req.json().catch(() => ({}))
+  const { old_key, new_key } = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const curDb = c.env.DB || mainDb
   const ip = clientIp(c)
@@ -1523,7 +1523,7 @@ app.post('/auth/change', async (c) => {
 // 为什么要有：员工 PIN 是按账套存的，二厂的人在小程序里默认进第 1 本，必然「口令错误」，
 // 而原来的登录卡连「这本账里没有你这个口令」都不说，用户以为按钮坏了。
 app.post('/auth/find-book', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const k = String(b.key || '').trim()
   if (!k) return c.json({ ok: false, code: 'empty' }, 400)
   const ip = clientIp(c)
@@ -1619,7 +1619,7 @@ app.get('/auth/recover-info', async (c) => {
 })
 
 app.post('/auth/recover-code', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(db)
   if (!saved) return c.json({ error: '尚未设置口令', code: 'no_key' }, 400)
@@ -1639,7 +1639,7 @@ app.post('/auth/recover-code', async (c) => {
 
 // 用恢复码重设口令（不需要旧口令；试错太多临时锁 10 分钟）
 app.post('/auth/recover', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(db)
   if (!saved) return c.json({ error: '这本账还没设口令，直接设一个就行', code: 'no_key' }, 400)
@@ -1728,7 +1728,7 @@ app.post('/auth/staff', async (c) => {
   // 第 12 轮 A2：判断不出来（isDemoBook 抛错）就当演示账拦 —— 以前 catch 里「判断不出来就不拦」，
   // 等于演示账禁权限的闸门可以被打掉（和 attRefVisible 改了的 fail-closed 口径一致）。
   try { if (await isDemoBook(c)) return denyDemoPerm(c) } catch (e) { noteFail(e, '演示账判定'); return denyDemoPerm(c) }
-  const { key, password } = await c.req.json().catch(() => ({}))
+  const { key, password } = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const db = c.env.DB || mainDb
   const saved = await getKey(mainDb)
@@ -1754,7 +1754,7 @@ app.post('/auth/staff-off', async (c) => {
   return withAuthProbe(c, (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB, async () => {
   // 第 12 轮 A2：判定不了就当演示账拦（以前判断不出来就不拦，演示账禁权限的闸门可被打掉）
   try { if (await isDemoBook(c)) return denyDemoPerm(c) } catch (e) { noteFail(e, '演示账判定'); return denyDemoPerm(c) }
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const db = c.env.DB || mainDb
   const saved = await getKey(mainDb)
@@ -1775,7 +1775,7 @@ app.post('/auth/staff-off', async (c) => {
 // 微信审核 3.3「登录受限」就是因为审核员拿不到口令进不去，有了这个就能自己进去看。
 app.post('/auth/demo', async (c) => {
   return withAuthProbe(c, (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB, async () => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(mainDb)
   if (!saved) return c.json({ error: '尚未设置老板口令' }, 400)
@@ -1801,7 +1801,7 @@ app.post('/auth/demo', async (c) => {
 // 演示口令开着没有（老板才看得到；不回明文，明文只在设置时显示一次）
 app.post('/auth/demo-state', async (c) => {
   return withAuthProbe(c, (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB, async () => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   if (!(await verifyKey(mainDb, b.key))) return c.json({ error: '只有老板能看' }, 403)
   return c.json({ ok: true, enabled: await demoKeyOn(mainDb) })
@@ -1811,7 +1811,7 @@ app.post('/auth/demo-state', async (c) => {
 // 内置演示入口开着没有（老板可关。关掉之后前端那个「先看看演示」直接消失）
 app.post('/auth/demo-builtin', async (c) => {
   return withAuthProbe(c, (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB, async () => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   if (!(await verifyKey(mainDb, b.key))) return c.json({ error: '只有老板能改' }, 403)
   const off = b.off === true
@@ -2078,7 +2078,7 @@ async function applyEtag(c, noTransform) {
 // 卡片永远停在「正在取…」，而服务端日志干干净净。这里加一个只收不认的入口：
 // 页面 window.onerror 用 sendBeacon 丢过来，写进错误日志（一天最多 300 条，防刷）。
 app.post('/client-err', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const k = 'cerr_' + now().slice(0, 10)
   try {
@@ -2423,7 +2423,7 @@ app.get('/staff-users', async (c) => {
 app.post('/staff-users', async (c) => {
   const db = c.env.DB || ((c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB)
   await ensureStaffTable(db)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const name = String(b.name || '').trim().slice(0, 12)
   if (!name) return c.json({ error: '先填个名字（比如 小王）' }, 400)
   let mods = Array.isArray(b.mods) ? b.mods.filter((k) => STAFF_MOD_LABEL[k]) : null
@@ -2445,7 +2445,7 @@ app.post('/staff-users/:id', async (c) => {
   const id = num(c.req.param('id'))
   const row = await db.prepare('SELECT * FROM staff_users WHERE id=?').bind(id).first()
   if (!row) return c.json({ error: '没有这个人了' }, 404)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const sets = []
   const vals = []
   if (b.name != null) { const nm = String(b.name).trim().slice(0, 12); if (!nm) return c.json({ error: '名字不能是空的' }, 400); sets.push('name=?'); vals.push(nm) }
@@ -2534,7 +2534,7 @@ app.get('/party-staff', async (c) => {
   })
 })
 app.post('/party-staff', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await partyStaffTable(db)
   const party = String(body.party || '').trim()
@@ -2627,7 +2627,7 @@ async function attRefVisible(c, db, refType, refId) {
 }
 app.post('/attachments', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const refType = String(b.ref_type || '').trim()
   const refId = num(b.ref_id)
   if (!ATT_TYPES.includes(refType)) return c.json({ error: '不支持挂在这种东西上' }, 400)
@@ -2780,7 +2780,7 @@ app.get('/materials', async (c) => {
   })
 })
 app.post('/materials', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await matTable(db)
   const name = String(body.name || '').trim()
@@ -2826,7 +2826,7 @@ app.get('/material-moves', async (c) => {
   return c.json({ ok: true, count: rows.length, rows })
 })
 app.post('/material-moves', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await matTable(db)
   // 第 10 轮 F2：领料/进货以前完全不认 client_id —— 离线补发或超时重试会多扣一次库存。
@@ -2836,7 +2836,14 @@ app.post('/material-moves', async (c) => {
   const mmRelease = async () => { if (cidMM) await opRelease(db, cidMM, 'material-move') }
   const name = String(body.material || '').trim()
   if (!name) { await mmRelease(); return c.json({ error: '要写是哪种材料' }, 400) }
-  const kind = String(body.kind || 'in') === 'out' ? 'out' : 'in'
+  // 第 72 轮 P2-1：kind 以前是「不是 out 就当 in」—— 传个 'zzz' 也按进货处理，
+  // 材料库存凭空 +5、金额凭空多一笔，而接口还回 ok。现在只认 in/out，别的直接 400。
+  const kindRaw = String(body.kind === undefined || body.kind === null ? 'in' : body.kind).trim()
+  if (kindRaw !== 'in' && kindRaw !== 'out') {
+    await mmRelease()
+    return c.json({ error: '出入库只能是「进货」或「领料」', code: 'bad_enum', accepts: ['in', 'out'] }, 400)
+  }
+  const kind = kindRaw
   const qty = round2(num(body.qty))
   if (qty <= 0) { await mmRelease(); return c.json({ error: '数量要大于 0' }, 400) }
   // 第 71 轮 A13：进货单价走 parseMoneyInput（'1.2万' 进一台设备很常见）。
@@ -2959,7 +2966,7 @@ app.get('/frame-prices', async (c) => {
   })
 })
 app.post('/frame-prices', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await frameTable(db)
   const party = String(body.party || '').trim()
@@ -3071,7 +3078,7 @@ app.get('/outsource-book', async (c) => {
   })
 })
 app.post('/outsource', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await osTable(db)
   const party = String(body.party || '').trim()
@@ -3100,7 +3107,7 @@ app.post('/outsource/:id/back', async (c) => {
   const db = c.env.DB
   await osTable(db)
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const o = await db.prepare('SELECT * FROM outsourcing WHERE id=?').bind(id).first()
   if (!o) return c.json({ error: '没有这条外协记录' }, 404)
   if (o.status === 'done') return c.json({ error: '这条已经标过「回来了」' }, 400)
@@ -3246,7 +3253,7 @@ app.get('/asset-maint', async (c) => {
 app.post('/assets/:id/maint', async (c) => {
   const db = c.env.DB
   const id = num(c.req.param('id'))
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const a = await db.prepare('SELECT * FROM assets WHERE id=?').bind(id).first()
   if (!a) return c.json({ error: '没有这台设备' }, 404)
   const day = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? String(b.date) : todayIso()
@@ -3362,7 +3369,7 @@ app.get('/rework-book', async (c) => {
 })
 
 app.post('/rework', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await reworkTable(db)
   const kind = RW_KIND[body.kind] ? body.kind : 'rework'
@@ -3492,7 +3499,7 @@ app.get('/wage-rates', async (c) => {
 })
 
 app.post('/wage-rates', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await wageTable(db)
   const worker = String(body.worker || '').trim()
@@ -3531,7 +3538,7 @@ app.get('/wage-records', async (c) => {
 })
 
 app.post('/wage-records', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await wageTable(db)
   const list = Array.isArray(body.rows) && body.rows.length ? body.rows : [body]
@@ -3643,7 +3650,7 @@ app.get('/payroll', async (c) => {
 
 // 发工资：写一笔现金支出（ref_type='wage'），并记到工资表
 app.post('/payroll/pay', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   await wageTable(db)
   // 第 16 轮 B9：月份必填。以前缺省用「今天」—— 前端没选月份时就默默把工资记进本月，
@@ -3655,7 +3662,9 @@ app.post('/payroll/pay', async (c) => {
   const workers = Array.isArray(body.workers) && body.workers.length ? body.workers.map(String) : (body.worker ? [String(body.worker)] : [])
   if (!workers.length) return c.json({ error: '要发谁的工资' }, 400)
   const day = String(body.date || todayIso()).slice(0, 10)
-  const acc = num(body.account_id) || (await defaultAccountId(db))
+  const _acc = await pickAcc(db, [num(body.account_id)], [])
+  if (_acc.bad) return badAccountRes(c, _acc.bad)
+  const acc = _acc.id
   // 防重复发工资：以前用 UNIQUE(month,worker) 当幂等键，结果「先发 2000、月底再补 3000」
   // 被整条挡掉（回「都已经发过了」）——补发是最常见的操作。改成两条：
   //   ① client_id 去重（同一笔提交重复点只生效一次）
@@ -3772,7 +3781,7 @@ app.get('/wage-deducts', async (c) => {
 })
 
 app.post('/wage-deducts', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   await wageTable(db)
   const mm = String(b.month || now().slice(0, 7))
@@ -4292,7 +4301,7 @@ app.get('/track', async (c) => {
 // 老板在小程序「对账记录」和网页 /desk 的「等你处理」里都能看到。
 app.post('/track-ack', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   const want = String(b.t || '')
   const bx = String(b.x || '')
@@ -4441,7 +4450,7 @@ app.get('/handover', async (c) => {
 
 app.post('/handover-note', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const note = String(b.note || '').trim().slice(0, 2000)
   const old = await db.prepare("SELECT value FROM settings WHERE key='handover_note'").first().catch(() => null)
   if (note) {
@@ -5019,7 +5028,7 @@ app.get('/debts', async (c) => {
 })
 
 app.post('/debts', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   // 第 13 轮 D4：金额与起算日都要认得出才落库。以前认不出的日期被静默换成今天，
   // 利息起算日就错了，而且账上看不出任何异常。
@@ -5033,12 +5042,28 @@ app.post('/debts', async (c) => {
   if (badDS) return c.json({ error: '起算日' + badDateMsg(badDS), code: 'bad_date' }, 400)
   const startD = String(b.start_date || now()).slice(0, 10)
   if (await isMonthLocked(db, startD.slice(0, 7))) return c.json({ error: `${startD.slice(0, 7)} 已结账锁定，这笔借款记不进去（先解锁）`, code: 'month_locked' }, 403)
-  const acc = num(b.account_id) || (await defaultAccountId(db))
+  // 第 72 轮 P2-1：利率/期限以前 num() —— 填「4.35%」这种写法 num 认不出就成 0，
+  // 利息预提永远是 0，到期日也算不出来，而账上完全看不出「利率没记上」。
+  let rateR = 0
+  if (b.rate !== undefined && b.rate !== null && b.rate !== '') {
+    const rN = numStrict(String(b.rate).replace(/[%％]/g, ''))
+    if (rN === null || rN < 0 || rN > 100) return c.json({ error: '年利率要填 0~100 之间的数（比如 4.35）', code: 'bad_amount' }, 400)
+    rateR = round2(rN)
+  }
+  let termR = 0
+  if (b.term_months !== undefined && b.term_months !== null && b.term_months !== '') {
+    const tN = numStrict(b.term_months)
+    if (tN === null || tN < 0) return c.json({ error: '借多久（月）要填整数', code: 'bad_amount' }, 400)
+    termR = Math.round(tN)
+  }
+  const _acc2 = await pickAcc(db, [num(b.account_id)], [])
+  if (_acc2.bad) return badAccountRes(c, _acc2.bad)
+  const acc = _acc2.id
   // 借款本身 + 那笔现金流入必须一起落库：以前先插 debts 再单独插 ledger，
   // 第二条失败就成了「账上有这笔债、现金没进来」。
   const st = [
     db.prepare('INSERT INTO debts (lender, kind, principal, rate, start_date, term_months, pay_kind, account_id, remark, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(String(b.lender || ''), String(b.kind || 'bank'), principal, num(b.rate), startD, num(b.term_months), String(b.pay_kind || 'interest'), acc, String(b.remark || ''), 'open', now()),
+      .bind(String(b.lender || ''), String(b.kind || 'bank'), principal, rateR, startD, termR, String(b.pay_kind || 'interest'), acc, String(b.remark || ''), 'open', now()),
     // 第 17 轮 A8：这里原来用 last_insert_rowid()。它取的是「本连接上一条成功的 INSERT」，
     // 一旦前一条是 INSERT OR IGNORE（被忽略）或 UPDATE，就拿到旧 id —— 全仓四处对同一件事
     // 有过两套互斥写法和相反的注释，至少一半注释是错的。
@@ -5056,7 +5081,7 @@ app.post('/debts', async (c) => {
 
 app.patch('/debts/:id', async (c) => {
   const id = c.req.param('id')
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const d = await db.prepare('SELECT * FROM debts WHERE id=?').bind(id).first()
   if (!d) return c.json({ error: '没有这笔借款' }, 404)
@@ -5140,7 +5165,7 @@ app.delete('/debts/:id', async (c) => {
 
 app.post('/debts/:id/repay', async (c) => {
   const id = c.req.param('id')
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const d = await db.prepare('SELECT * FROM debts WHERE id=?').bind(id).first()
   if (!d) return c.json({ error: '没有这笔借款' }, 404)
@@ -5151,7 +5176,9 @@ app.post('/debts/:id/repay', async (c) => {
   if (!(amount > 0)) return c.json({ error: '还款金额要大于 0' }, 400)
   const date = String(b.date || now()).slice(0, 10)
   if (await isMonthLocked(db, date.slice(0, 7))) return c.json({ error: `${date.slice(0, 7)} 已结账锁定，这笔还款记不进去（先解锁）`, code: 'month_locked' }, 403)
-  const acc = num(b.account_id) || num(d.account_id) || (await defaultAccountId(db))
+  const _acc3 = await pickAcc(db, [num(b.account_id)], [num(d.account_id)])
+  if (_acc3.bad) return badAccountRes(c, _acc3.bad)
+  const acc = _acc3.id
   const kind = b.kind === 'principal' ? 'principal' : 'interest'
   let capLeft = 0
   if (kind === 'principal') {
@@ -5239,7 +5266,7 @@ app.get('/credit-limits', async (c) => {
 })
 
 app.post('/credit-limits', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写单位名称' }, 400)
@@ -5343,7 +5370,7 @@ app.get('/prepaids', async (c) => {
 })
 
 app.post('/prepaids', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   // 第 10 轮 D1：预付的钱确实已经付出去了，这是当天的真实流水，不该因为「往后摊销的月份
   // 已结账」就把这笔真实的支出挡在门外（以前也没挡）。真正要拦的是「往已结账月份里补成本」，
@@ -5355,10 +5382,19 @@ app.post('/prepaids', async (c) => {
   const total = parseMoneyInput(b.total)
   if (total === null) return c.json({ error: '总金额没看懂，填数字就行（比如 12000 或 1.2万）', code: 'bad_amount' }, 400)
   // 月数 0 = 不摊销（押金这类：钱付出去了，但不算成本，退租时收回）
-  const months = Math.max(0, num(b.months))
+  // 第 72 轮 P2-1：months 以前直接 num() —— 填「12个月」这种写法 num 认不出就成 0，
+  // 等于悄悄按「不摊销的押金」处理，钱摊不出去，月底也不会有摊销凭证，账上看不出问题在哪。
+  let months = 0
+  if (b.months !== undefined && b.months !== null && b.months !== '') {
+    const mN = numStrict(b.months)
+    if (mN === null || mN < 0) return c.json({ error: '摊销月数要是整数（填 0 表示不摊销，比如押金）', code: 'bad_amount' }, 400)
+    months = Math.round(mN)
+  }
   if (!(total > 0)) return c.json({ error: '总金额要大于 0' }, 400)
   const cat = String(b.category || '厂房租金').trim() || '厂房租金'
-  const acc = num(b.account_id) || (await defaultAccountId(db))
+  const _acc4 = await pickAcc(db, [num(b.account_id)], [])
+  if (_acc4.bad) return badAccountRes(c, _acc4.bad)
+  const acc = _acc4.id
   const start = String(b.start_date || now()).slice(0, 10)
   // 预付表和付款流水必须一起成或一起不成：以前分两次提交，
   // 流水那步失败就留下「有预付账、现金没出去」的假账。
@@ -5378,7 +5414,7 @@ app.post('/prepaids', async (c) => {
 
 app.patch('/prepaids/:id', async (c) => {
   const id = c.req.param('id')
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const p = await db.prepare('SELECT * FROM prepaids WHERE id=?').bind(id).first()
   if (!p) return c.json({ error: '没找到' }, 404)
@@ -5891,7 +5927,7 @@ app.get('/month-end', async (c) => {
 
 app.post('/month-close', async (c) => {
   const db = c.env.DB
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const m = body.month
   const mm = String(m || '').trim()
   if (!RE_YM.test(mm)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
@@ -6255,7 +6291,7 @@ const parseImportRows = (type, text) => {
 }
 
 app.post('/parse-import', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const type = String(b.type || 'ar')
   const rows = parseImportRows(type, b.text)
@@ -6291,7 +6327,7 @@ app.post('/parse-import', async (c) => {
 
 // 把「预览确认过」的结构化行直接入账（宽松粘贴后走这里）
 app.post('/import-rows', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const type = String(b.type || 'ar')
   // 有原文就整段重解析：预览为了不撑爆响应只回 200 行，前端再拿这 200 行入账，
@@ -6364,7 +6400,7 @@ const reconcileCore = async (db, type, rows) => {
 }
 
 app.post('/reconcile', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const type = String(b.type || 'ar')
   const rows = parseImportRows(type === 'ap' ? 'ap' : 'ar', b.text).filter((r) => r.ok)
   return c.json(await reconcileCore(c.env.DB, type, rows))
@@ -6372,7 +6408,7 @@ app.post('/reconcile', async (c) => {
 
 // ===== 对账台账：每次核对的结果留一条，月底能看「谁对过、还差几家」 =====
 app.post('/recon-save', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const type = String(b.type || 'ar')
   const month = String(b.month || now().slice(0, 7)).slice(0, 7)
@@ -6493,7 +6529,7 @@ app.get('/price-anomaly', async (c) => {
 
 // 对账差异一键处理：我少记 → 直接补一张单；对不上但不补 → 标记处理完，台账留痕
 app.post('/recon-fix', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const type = b.type === 'ap' ? 'ap' : 'ar'
   const party = String(b.party || '').trim()
@@ -6737,7 +6773,7 @@ app.get('/recon-conclusion', async (c) => {
 
 // 对方回「对」了 → 记一笔确认（同一家同月只留最新一条）
 app.post('/recon-confirm', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const type = b.type === 'ap' ? 'ap' : 'ar'
   const party = String(b.party || '').trim()
@@ -6839,7 +6875,7 @@ ${reconBlock}
 
 // 一次把整批差异处理完：我少记→补单，我多记→核销差额，不处理→留痕
 app.post('/recon-fix-batch', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const cidFix = String(b.client_id || '')
   if (await opSeen(db, cidFix, 'recon-fix')) return c.json({ ok: true, dup_ok: true, done: [] })
@@ -7068,7 +7104,7 @@ app.get('/pipeline', async (c) => {
 
 // 出了月度小结就打一个勾（流水线第 4 步）
 app.post('/pipeline-summary', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const m = String((b && b.month) || now().slice(0, 7)).slice(0, 7)
   const db = c.env.DB
   // 第 10 轮 D1：这个小结是按月的，月结锁了就不许再改（归档报表里已经有了）。
@@ -7117,7 +7153,7 @@ app.get('/recon-diff-text', async (c) => {
 
 app.patch('/recon-log/:id', async (c) => {
   const id = num(c.req.param('id'))
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const cur = await c.env.DB.prepare('SELECT * FROM recon_log WHERE id=?').bind(id).first()
   if (!cur) return c.json({ error: '这条核对记录不存在' }, 404)
   const rc2 = revConflict(cur, b.rev, '这条核对记录')
@@ -7212,7 +7248,7 @@ const DETECT_RULES = [
   { type: 'reimb', kw: /报销/, why: '表里有「报销」' }
 ]
 app.post('/detect-import', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   let rows = Array.isArray(b.rows) ? b.rows : []
   if (!rows.length && b.b64) {
     try { rows = await xlsxToRows(fromB64(b.b64).buffer) } catch (e) { return c.json({ error: '读不了这个文件' }, 400) }
@@ -7497,7 +7533,7 @@ app.get('/seal', async (c) => {
 })
 app.post('/seal', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const note = String(b.note || '').trim().slice(0, 200)
   await setSetting(db, 'sealed', '1')
   await setSetting(db, 'sealed_at', now())
@@ -7507,7 +7543,7 @@ app.post('/seal', async (c) => {
 })
 app.post('/unseal', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   if (!b.confirm) return c.json({ ok: false, error: '解封后这本账就能改动了，确认要解开吗？', code: 'need_confirm' }, 409)
   await setSetting(db, 'sealed', '0')
   await delSetting(db, 'sealed_at')
@@ -7533,7 +7569,7 @@ app.get('/staff-perms', async (c) => {
     text: off.length ? '员工现在能用的：' + rows.filter((r) => r.on).map((r) => r.label).join('、') + '。不能用的：' + off.join('、') + '。' : '员工现在什么模块都能用（除了删改单、看毛利）。' })
 })
 app.post('/staff-perms', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const want = Array.isArray(body.modules) ? body.modules : []
   const mods = want.map((x) => String(x)).filter((x) => STAFF_MOD_LABEL[x])
   if (!mods.length) return c.json({ error: '至少给员工留一个模块，不然他进来什么都点不了' }, 400)
@@ -7574,7 +7610,7 @@ app.get('/modules', async (c) => {
 app.post('/modules', async (c) => {
   if (c.get('role') !== 'owner') return c.json({ error: '只有老板口令能改模块开关', code: 'owner_only' }, 403)
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   // reset:true = 回到「从没动过开关」的样子（默认关的还关着）。
   // 为什么要有：默认态跟「存了一行空值」在库里长得不一样，测试和排查要能把这本账恢复成出厂状态。
   if (b.reset === true) {
@@ -7960,7 +7996,7 @@ app.get('/boss-key', async (c) => {
 app.post('/boss-key', async (c) => {
   if ((c.get('role') || '') !== 'owner') return c.json({ ok: false, code: 'owner_only', error: '只有老板自己（主人口令）才能管老板口令' }, 403)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   if (b.off) {
     await mainDb.prepare('DELETE FROM settings WHERE key=?').bind(BOSS_KEY_SETTING).run()
     await mainDb.prepare('DELETE FROM settings WHERE key=?').bind(BOSS_BOOKS_SETTING).run()
@@ -8027,7 +8063,7 @@ async function runBossMonthly(db, mm, force) {
 }
 app.post('/boss-monthly', async (c) => {
   if ((c.get('role') || '') !== 'owner') return c.json({ ok: false, code: 'owner_only', error: '只有老板自己能让月报马上发' }, 403)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const m = RE_YM.test(String(b.month || '')) ? String(b.month) : bmPrev(now().slice(0, 7))
   const r = await runBossMonthly(c.env.DB, m, true)
   return c.json({ ok: true, month: m, sent: r.pushed, reason: r.reason, note: r.pushed ? '已推给所有授权接收提醒的人' : '没推出去：' + r.reason + '（多半是微信提醒还没配好，或没人授权接收）' })
@@ -8387,7 +8423,7 @@ app.get('/wx-config', async (c) => {
 })
 app.post('/wx-config', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   if (b.appid !== undefined) await putSetting(db, 'wx_appid', String(b.appid).trim())
   if (b.secret) await putSetting(db, 'wx_secret', String(b.secret).trim())
   if (b.tpl !== undefined) await putSetting(db, 'wx_tpl', String(b.tpl).trim())
@@ -8398,7 +8434,7 @@ app.post('/wx-config', async (c) => {
 // 前端 wx.login 拿到的 code 换 openid
 app.post('/wx-login', async (c) => {
   const db = c.env.DB
-  const { code } = await c.req.json().catch(() => ({}))
+  const { code } = await readBody(c)
   if (!code) return c.json({ error: '缺少 code' }, 400)
   const cfg = await wxCfg(db)
   if (!cfg.appid || !cfg.secret) return c.json({ error: '后台还没填 AppID / AppSecret' }, 400)
@@ -8413,7 +8449,7 @@ app.post('/wx-login', async (c) => {
 // 用户点了「允许」之后加一条推送额度
 app.post('/wx-subscribed', async (c) => {
   const db = c.env.DB
-  const { openid, n } = await c.req.json().catch(() => ({}))
+  const { openid, n } = await readBody(c)
   if (!openid) return c.json({ error: '缺少 openid' }, 400)
   const add = Math.max(1, Math.min(10, num(n, 1)))
   const u = await db.prepare('SELECT * FROM wx_users WHERE openid=?').bind(openid).first()
@@ -8493,6 +8529,37 @@ const ensureAccounts = async (db) => {
     }
   } catch (e) { console.error('ensureAccounts', e) }
 }
+// 读请求体：以前全仓 149 处都写 await c.req.json().catch(() => ({}))，
+// 那个 .catch 只兜「解析抛错」，兜不住 JSON 字面量 null —— JSON.parse('null') 是成功返回 null，
+// .catch 不触发，接着 body.xxx 就是 TypeError，19 条无参写路由会直接 500（实测 31 条中招）。
+// 统一兜成对象：null / 数字 / 字符串 / 布尔一律当 {}；数组原样返回（/import-rows 这类收数组的接口）。
+const readBody = async (c) => {
+  let v = null
+  try { v = await c.req.json() } catch (e) { return {} }
+  if (v === null || typeof v !== 'object') return {}
+  return v
+}
+// 记到哪个账户：用户传的 account_id 必须真实存在。
+// 以前不校验，传个已删账户的 id 照样记进 ledger —— 账上留一条挂在不存在账户上的现金流：
+// 钱不进任何账户余额（/accounts 合计对不上 /kpi 现金），/selfcheck 还会红
+// 「有 N 条现金流水挂的账户已经删了（余额会算错）」，事后谁也说不清这笔钱从哪儿出的。
+// 单据自身存的 account_id（预提/借款/借支那几处）允许失效 → 落到默认账户，不能因此卡住业务。
+const pickAcc = async (db, strictCands, looseCands) => {
+  for (const v of strictCands || []) {
+    const id = num(v)
+    if (id > 0) {
+      const ok = await db.prepare('SELECT 1 AS x FROM accounts WHERE id=?').bind(id).first()
+      return ok ? { id } : { bad: id }
+    }
+  }
+  for (const v of looseCands || []) {
+    const id = num(v)
+    if (id > 0 && (await db.prepare('SELECT 1 AS x FROM accounts WHERE id=?').bind(id).first())) return { id }
+  }
+  return { id: await defaultAccountId(db) }
+}
+const badAccountRes = (c, id) => c.json({ error: '这个账户不存在（可能已经被删了），请重新选一个账户再记', code: 'bad_account', account_id: id }, 400)
+
 const defaultAccountId = async (db) => {
   await ensureAccounts(db)
   const r = await db.prepare('SELECT id FROM accounts ORDER BY id LIMIT 1').first()
@@ -8540,7 +8607,7 @@ app.get('/accounts', async (c) => {
 })
 
 app.post('/accounts', async (c) => {
-  const ab = await c.req.json().catch(() => ({}))
+  const ab = await readBody(c)
   // 第 48 轮：这个字段一直叫 opening，但界面上写的是「期初余额」，很多人（和脚本）
   // 会照着界面写成 balance。以前 balance 被静默丢掉 → 建出来的账户期初是 0，
   // 之后整本账的现金余额全错，而且看不出错在哪（看起来就是「期初没填」）。
@@ -8555,12 +8622,19 @@ app.post('/accounts', async (c) => {
   // 新账户期初静默记成 0，之后整本账的现金余额全偏 —— 而且看不出错在哪。
   const openRaw = openingIn === undefined || openingIn === null || openingIn === '' ? 0 : parseMoneyInput(openingIn)
   if (openRaw === null) return c.json({ error: '期初余额没看懂，填数字就行（比如 5000 或 5千）', code: 'bad_amount' }, 400)
+  // 第 72 轮 P2-1：期初以前没有任何上下限 —— 实测一次 -10000000000 就能把「现金合计」干到 -99 亿，
+  // 之后每个月的家底、现金、报表全跟着错，而账上没有任何一处提示「这个数是错的」。
+  // 允许负（信用卡、欠款账户是负的），但 |期初| 超过 100 亿肯定是手滑，直接拦。
+  if (Math.abs(openRaw) >= 1e10) return c.json({ error: '期初余额太大了（超过 100 亿），是不是多打了几个 0？', code: 'bad_amount' }, 400)
+  const KIND_OK = ['cash', 'bank', 'wechat', 'alipay', 'card', 'other']
+  const kindRaw = String(kind || '').trim()
+  if (kindRaw && !KIND_OK.includes(kindRaw)) return c.json({ error: '账户类型只认：' + KIND_OK.join(' / '), code: 'bad_enum', accepts: KIND_OK }, 400)
   const db = c.env.DB
   await ensureAccounts(db)
   const has = await db.prepare('SELECT 1 FROM accounts WHERE name=?').bind(nm).first()
   if (has) return c.json({ error: '已经有同名账户了' }, 400)
   const ins = await db.prepare('INSERT INTO accounts (name, kind, opening, created_at, inv_default) VALUES (?,?,?,?,?)')
-    .bind(nm, String(kind || 'cash'), round2(openRaw), now(), invDef0).run()
+    .bind(nm, kindRaw || 'cash', round2(openRaw), now(), invDef0).run()
   await logAudit(db, '新增账户', nm, `${nm} 期初 ${moneyT(openRaw)}`)
   // 第 33 轮：把新账户的 id 一起回出去。以前只回 { ok:true }，调用方想知道「刚建的是哪一条」
   // 只能再拉一次 /accounts 自己去找 —— 拉回来的顺序不保证，找错就改到别人账上了。
@@ -8570,7 +8644,7 @@ app.post('/accounts', async (c) => {
 
 app.patch('/accounts/:id', async (c) => {
   const id = c.req.param('id')
-  const pb = await c.req.json().catch(() => ({}))
+  const pb = await readBody(c)
   const { name, opening } = pb
   const db = c.env.DB
   const a = await db.prepare('SELECT * FROM accounts WHERE id=?').bind(id).first()
@@ -8586,6 +8660,8 @@ app.patch('/accounts/:id', async (c) => {
     // 第 71 轮 P1-3：用户填的期初同样走 parseMoneyInput（「5千」这种写法以前直接被拒）
     const ov = parseMoneyInput(opening)
     if (ov === null) return c.json({ error: '期初要填正常数字（比如 5000 或 0）', code: 'bad_opening' }, 400)
+    // 第 72 轮：跟新建账户一样加个上限，避免一次手滑把家底写成 -99 亿
+    if (Math.abs(ov) >= 1e10) return c.json({ error: '期初余额太大了（超过 100 亿），是不是多打了几个 0？', code: 'bad_opening' }, 400)
     openNext = round2(ov)
     if (Math.abs(openNext - num(a.opening)) > 0.005) {
       // 动期初 = 动历史每个月。有流水或有月份已结账时一律拒绝，让人走「记一笔调整」。
@@ -8694,7 +8770,7 @@ app.get('/book-templates', async (c) => {
   })
 })
 app.post('/book-template/apply', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const tpl = BOOK_TEMPLATES.find((t) => t.k === String(body.tpl || ''))
   if (!tpl) return c.json({ error: '没有这个模板（可选：' + BOOK_TEMPLATES.map((t) => t.k).join(' / ') + '）' }, 400)
   const db = c.env.DB
@@ -8758,7 +8834,7 @@ app.get('/categories', async (c) => {
 })
 
 app.post('/categories', async (c) => {
-  const { type, name } = await c.req.json().catch(() => ({}))
+  const { type, name } = await readBody(c)
   const t = type === 'in' ? 'in' : 'out'
   const nm = String(name || '').trim()
   if (!nm) return c.json({ error: '分类名称必填' }, 400)
@@ -8815,7 +8891,7 @@ app.get('/party-dups', async (c) => {
 
 // 合并/改名：把 from 改成 to（to 已存在就是合并），所有用到这个名字的表一起改
 app.post('/party-merge', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   // 第 10 轮 F3：以前这个接口既不读 client_id 也不做去重 —— 前端以为有防重，后端没有。
   // 现在占坑 + 失败放坑：同一笔合并只做一次。
@@ -8932,10 +9008,19 @@ app.get('/advances', async (c) => {
 })
 
 app.post('/advances', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   if (!body.date && body.created_at) body.date = body.created_at
-  const { type, party, amount, remark, account_id, date } = body
-  const t = type === 'out' ? 'out' : 'in'
+  const { party, amount, remark, account_id, date } = body
+  // 第 72 轮 P2-1：方向字段一直叫 type，但很多人（和脚本）会写成 direction ——
+  // 以前 direction 被完全忽略、一律按「预收」记账，预收/预付记反了还看不出错。
+  // 两个名字都认；都不填默认按预收；填了但不认识就 400，不再静默当预收。
+  const dirRaw = body.type !== undefined && body.type !== null && body.type !== ''
+    ? body.type
+    : (body.direction !== undefined && body.direction !== null ? body.direction : 'in')
+  const dirIn = String(dirRaw).trim()
+  const DIR_OK = ['in', 'out', '收', '付', '预收', '预付']
+  if (!DIR_OK.includes(dirIn)) return c.json({ error: '预收还是预付没说清（收进来的选「预收」，付出去的选「预付」）', code: 'bad_enum', accepts: ['in', 'out'] }, 400)
+  const t = (dirIn === 'out' || dirIn === '付' || dirIn === '预付') ? 'out' : 'in'
   const nm = String(party || '').trim()
   // 第 71 轮 A32：预收/预付金额走 parseMoneyInput
   const aRaw = parseMoneyInput(amount)
@@ -8959,7 +9044,9 @@ app.post('/advances', async (c) => {
   // 现在放一个 db.batch（D1 原子）：两条语句要么都成要么都不成。
   // 流水里的 ref_id 用 (SELECT MAX(id) FROM advances)：batch 在同一个事务里顺序执行，
   // 这时 MAX(id) 就是刚插进去的那条（自增 id 不会倒退）。
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc5 = await pickAcc(db, [num(account_id)], [])
+  if (_acc5.bad) return badAccountRes(c, _acc5.bad)
+  const acc = _acc5.id
   const created = normDate(date)
   let aid = 0
   try {
@@ -9005,7 +9092,7 @@ app.delete('/advances/:id', async (c) => {
 // 用预收款抵扣应收单（不动现金，只冲往来）
 app.post('/orders/:id/apply-advance', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   const o = await db.prepare('SELECT * FROM orders WHERE id=?').bind(id).first()
   if (!o) return c.json({ error: '订单不存在' }, 404)
@@ -9088,7 +9175,7 @@ app.post('/orders/:id/apply-advance', async (c) => {
 // 用预付款抵扣应付单
 app.post('/payables/:id/apply-advance', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   const p = await db.prepare('SELECT * FROM payables WHERE id=?').bind(id).first()
   if (!p) return c.json({ error: '应付单不存在' }, 404)
@@ -9227,7 +9314,7 @@ app.get('/loans', async (c) => {
 })
 
 app.post('/loans', async (c) => {
-  const _lb = await c.req.json().catch(() => ({}))
+  const _lb = await readBody(c)
   if (!_lb.date && _lb.created_at) _lb.date = _lb.created_at
   const { staff, amount, remark, account_id, date, client_id } = _lb
   const nm = String(staff || '').trim()
@@ -9246,7 +9333,9 @@ app.post('/loans', async (c) => {
   if (await isMonthLocked(db, (d || '').slice(0, 7))) return c.json({ error: '该月已结账锁定' }, 403)
   if (!(await opClaim(db, cidL, 'loan'))) return c.json({ ok: true, dup_ok: true })
   // 原子性：借支台账 + 现金流水一个 batch（原来两次独立 await + catch 里 DELETE 补救）。
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc6 = await pickAcc(db, [num(account_id)], [])
+  if (_acc6.bad) return badAccountRes(c, _acc6.bad)
+  const acc = _acc6.id
   let lid = 0
   try {
     const doneL = await db.batch([
@@ -9267,7 +9356,7 @@ app.post('/loans', async (c) => {
 
 app.post('/loans/:id/reimburse', async (c) => {
   const id = c.req.param('id')
-  const lb = await c.req.json().catch(() => ({}))
+  const lb = await readBody(c)
   const { amount, category, remark, date } = lb
   const db = c.env.DB
   const l = await db.prepare('SELECT * FROM loans WHERE id=?').bind(id).first()
@@ -9286,7 +9375,9 @@ app.post('/loans/:id/reimburse', async (c) => {
   // 第 24 轮 A8：加幂等占坑（断网重发/连点不再落两笔成本）
   const cidR = lb.client_id
   if (cidR && !(await opClaim(db, cidR, 'loan-reimburse'))) return c.json({ ok: true, dup_ok: true, amount: a, remain: remain })
-  const acc = num(l.account_id) || (await defaultAccountId(db))
+  const _acc7 = await pickAcc(db, [], [num(l.account_id)])
+  if (_acc7.bad) return badAccountRes(c, _acc7.bad)
+  const acc = _acc7.id
   const dd = normDate(date)
   // 月结锁：不能再往已归档的月份里塞成本
   if (await isMonthLocked(db, (dd || '').slice(0, 7))) return c.json({ error: `${(dd || '').slice(0, 7)} 已结账锁定，先解锁再报这笔`, code: 'month_locked' }, 403)
@@ -9306,7 +9397,7 @@ app.post('/loans/:id/reimburse', async (c) => {
 
 app.post('/loans/:id/return', async (c) => {
   const id = c.req.param('id')
-  const { amount, account_id, date } = await c.req.json().catch(() => ({}))
+  const { amount, account_id, date } = await readBody(c)
   const db = c.env.DB
   const l = await db.prepare('SELECT * FROM loans WHERE id=?').bind(id).first()
   if (!l) return c.json({ error: '借支记录不存在' }, 404)
@@ -9321,7 +9412,9 @@ app.post('/loans/:id/return', async (c) => {
     if (retRaw > 0) a = round2(retRaw)
   }
   if (a > remain) a = remain
-  const acc = num(account_id) || num(l.account_id) || (await defaultAccountId(db))
+  const _acc8 = await pickAcc(db, [num(account_id)], [num(l.account_id)])
+  if (_acc8.bad) return badAccountRes(c, _acc8.bad)
+  const acc = _acc8.id
   const dd = normDate(date)
   // 月结锁：不能往已归档的月份里塞现金流入
   if (await isMonthLocked(db, (dd || '').slice(0, 7))) return c.json({ error: `${(dd || '').slice(0, 7)} 已结账锁定，先解锁再记这笔退款`, code: 'month_locked' }, 403)
@@ -10121,7 +10214,7 @@ async function uploadDrop(db, id) {
 app.post('/upload-start', async (c) => {
   const db = c.env.DB
   await ensureUploadTables(db)
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   await uploadClean(db)
   const parts = Math.max(0, Math.min(UPLOAD_MAX_PARTS, num(body.parts)))
   const size = Math.max(0, num(body.size))
@@ -10135,7 +10228,7 @@ app.post('/upload-start', async (c) => {
 app.post('/upload-part', async (c) => {
   const db = c.env.DB
   await ensureUploadTables(db)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const id = String(b.id || b.upload_id || '')
   if (!UPLOAD_ID_RE.test(id)) return c.json({ error: '上传号不对', code: 'bad_upload' }, 400)
   const data = String(b.b64 || b.data || '')
@@ -10168,7 +10261,7 @@ app.get('/upload-state', async (c) => {
 app.post('/upload-finish', async (c) => {
   const db = c.env.DB
   await ensureUploadTables(db)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const id = String(b.id || b.upload_id || '')
   if (!UPLOAD_ID_RE.test(id)) return c.json({ error: '上传号不对', code: 'bad_upload' }, 400)
   const up = await db.prepare('SELECT parts, size, done FROM uploads WHERE id=?').bind(id).first().catch(() => null)
@@ -10194,7 +10287,7 @@ app.post('/upload-finish', async (c) => {
 
 app.post('/import-pack', async (c) => {
   const db = c.env.DB
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   // 大文件走切片上传：body.upload_id → 服务端按片拼回来；小文件照旧 body.b64
   const b64 = await uploadPayload(db, body)
   if (!b64 && body.upload_id) return c.json({ error: '这次上传的内容取不到了（可能过期了），重新选一次文件就好', code: 'no_upload' }, 410)
@@ -10861,7 +10954,7 @@ async function reimportApply(db, type, changes, by) {
 }
 
 app.post('/import-xlsx', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const type = String(body.type || 'ar')
   // 大文件走切片上传（同 /import-pack）
   const b64 = await uploadPayload(c.env.DB, body)
@@ -11371,7 +11464,7 @@ app.get('/books', async (c) => {
 })
 
 app.post('/book-name', async (c) => {
-  const { name } = await c.req.json().catch(() => ({}))
+  const { name } = await readBody(c)
   const nm = String(name || '').trim()
   if (!nm) return c.json({ error: '账套名称不能为空' }, 400)
   if (nm.length > 20) return c.json({ error: '名称最多 20 个字' }, 400)
@@ -11388,7 +11481,7 @@ app.post('/book-name', async (c) => {
 app.post('/sign-secret-rotate', async (c) => {
   if (c.get('role') !== 'owner') return c.json({ error: '只有老板口令能作废链接', code: 'owner_only' }, 403)
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   if (!(b.confirm === true || String(b.confirm || '') === '1')) {
     return c.json({ error: '这一步会让所有已经发出去的链接失效（客户手里的对账单、报价单都打不开了），确认请传 confirm:true', code: 'need_confirm' }, 400)
   }
@@ -11406,7 +11499,7 @@ async function superKeyOn(db) {
 
 // 设 / 改 / 关超级口令。只有「主账套老板口令」或「现有超级口令」能改（防止某一本账的人抢管理权）
 app.post('/auth/super', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   if (!(await getKey(mainDb))) return c.json({ error: '主账套还没设口令，先设主账套口令' }, 400)
   // 第 11 轮 A5：这条路由在公开分支里（/auth/* 早退），以前可以无限猜主口令/超级口令。
@@ -11446,7 +11539,7 @@ app.post('/auth/super', async (c) => {
 
 // 超级口令开着没有（老板可查，不回明文）
 app.post('/auth/super-state', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   // 第 11 轮 A5：这条也能当「猜口令」的探针用，一起限流
   const ip = clientIp(c)
@@ -11467,7 +11560,7 @@ app.post('/auth/super-state', async (c) => {
 app.post('/book-admin-key', async (c) => {
   if ((c.get('role') || '') !== 'owner') return c.json({ error: '只有老板口令能管理账套', code: 'owner_only' }, 403)
   if (!c.get('super')) return c.json({ error: '只有超级管理员能给别的账套重设管理员口令', code: 'super_only' }, 403)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const id = num(b.book)
   const pw = String(b.password || '').trim()
   if (pw.length < 4) return c.json({ error: '管理员口令至少 4 位' }, 400)
@@ -11551,7 +11644,7 @@ app.get('/books-all', async (c) => {
 // 给指定的那本账改名（老板口令 + 当前账套已登录即可，不用切过去）
 app.post('/book-admin', async (c) => {
   if ((c.get('role') || '') !== 'owner') return c.json({ error: '只有老板口令能管理账套', code: 'owner_only' }, 403)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const id = num(b.book)
   const nm = String(b.name || '').trim()
   if (!nm) return c.json({ error: '账套名称不能为空' }, 400)
@@ -12121,7 +12214,7 @@ function arBatchConds(c, q, b) {
 }
 app.post('/ar/batch-due', async (c) => {
   const db = c.env.DB
-  const q = await c.req.json().catch(() => ({}))
+  const q = await readBody(c)
   const due = String(q.due || '').trim()
   if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || badDate(due))) return c.json({ error: '到期日要写 2026-01-31 这种格式（或留空=清掉到期日）', code: 'bad_date' }, 400)
   const b = []
@@ -12149,7 +12242,7 @@ app.post('/ar/batch-due', async (c) => {
 // 这里只碰 due_date 为空 / NULL 的未结单，dry=true 先报张数与金额。
 app.post('/ar/fix-no-due', async (c) => {
   const db = c.env.DB
-  const q = await c.req.json().catch(() => ({}))
+  const q = await readBody(c)
   const due = String(q.due || '').trim()
   if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(due) || badDate(due)) return c.json({ error: '到期日要写 2026-01-31 这种格式', code: 'bad_date' }, 400)
   const sc = await scopeOwn(c)
@@ -12174,7 +12267,7 @@ app.post('/ar/fix-no-due', async (c) => {
 })
 app.post('/ar/batch-cat', async (c) => {
   const db = c.env.DB
-  const q = await c.req.json().catch(() => ({}))
+  const q = await readBody(c)
   const raw = String(q.cat_to === undefined ? '' : q.cat_to).trim()
   const to = raw ? (arCatOf(raw) || '') : ''
   if (raw && !to) return c.json({ error: '分类只能是：' + AR_CATS.join('、') + '（或留空=清成未分类）', code: 'bad_cat', cats: AR_CATS }, 400)
@@ -12925,7 +13018,7 @@ app.get('/party-pins', async (c) => {
 })
 app.post('/party-pin', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要说是哪一家' }, 400)
   const has = await db.prepare('SELECT id, COALESCE(pin,0) AS pin FROM party_profiles WHERE party=?').bind(party).first().catch(() => null)
@@ -12968,7 +13061,7 @@ app.get('/term-default', async (c) => {
   return c.json({ ok: true, days: num(r && r.value) })
 })
 app.post('/term-default', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const days = Math.max(0, Math.min(180, Math.round(num(b.days))))
   await db.prepare("INSERT INTO settings (key,value) VALUES ('default_term',?) ON CONFLICT(key) DO UPDATE SET value=?").bind(String(days), String(days)).run()
@@ -13055,7 +13148,7 @@ const parseOpeningText = (raw) => {
 }
 
 app.post('/onboarding/apply', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const cid = String(b.client_id || '')
   if (await opSeen(db, cid, "onboard")) return c.json({ ok: true, dup_ok: true })
@@ -13632,7 +13725,7 @@ const TAX_REMIT_KINDS = { vat: '增值税', cit: '所得税', stamp: '印花税'
 const TAX_REMIT_TEXT = (k) => TAX_REMIT_KINDS[String(k || '').trim()] || TAX_REMIT_KINDS.other
 
 app.post('/tax-remit', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   const cid = String(body.client_id || '')
   if (await opSeen(db, cid, 'tax_remit')) return c.json({ ok: true, dup_ok: true })
@@ -13647,7 +13740,9 @@ app.post('/tax-remit', async (c) => {
   // 结账锁保护：已经归档的月份不许再往里塞流水，否则报表上有、明细里变了
   if (await isMonthLocked(db, mm)) return c.json({ error: `${mm} 已结账锁定，先解锁再记这笔上缴` }, 403)
   if (!(await opClaim(db, cid, 'tax_remit'))) return c.json({ ok: true, dup_ok: true })
-  const acc = num(body.account_id) || (await defaultAccountId(db))
+  const _acc9 = await pickAcc(db, [num(body.account_id)], [])
+  if (_acc9.bad) return badAccountRes(c, _acc9.bad)
+  const acc = _acc9.id
   const kindT = TAX_REMIT_TEXT(body.kind)
   const note = String(body.remark || '').trim().slice(0, 60) || (kindT + '上缴')
   const inv = invOf(body.inv)
@@ -14314,7 +14409,7 @@ app.get('/quote-hint', async (c) => {
 
 app.post('/quotes', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写清楚报给谁' }, 400)
   // 第 71 轮 A9：新建报价的单价/成本走 parseMoneyInput。
@@ -14380,7 +14475,7 @@ app.patch('/quotes/:id', async (c) => {
   const r = await qGet(db, id)
   if (!r) return c.json({ error: '报价单不存在' }, 404)
   if (qState(r) !== 'draft') return c.json({ error: '已经发出去的报价不能改，另开一份' }, 400)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const rc4 = revConflict(r, b.rev, '这份报价')
   if (rc4) return c.json(rc4, 409)
   // 第 71 轮 A6：报价的单价/成本走 parseMoneyInput（'1.2万' 这类写法报价时最常打）。
@@ -14496,7 +14591,7 @@ function decide(ok){
 app.post('/quote-ack', async (c) => {
   const db = c.env.DB
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const id = num(b.id)
   const want = String(b.t || '')
   const saved = await getKey(mainDb)
@@ -14540,7 +14635,7 @@ app.post('/quotes/:id/to-order', async (c) => {
 })
 
 app.post('/orders', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   // 第 48 轮：开单日期这个字段，新建接口一直叫 date，改单接口（PATCH）叫 created_at。
   // 名字不一致的后果是静默的：按 PATCH 的写法调新建，日期被无声地记成「今天」，
   // 补录上个月的单就全落到本月，月报和账龄一起错。这里认两个名字。
@@ -14627,7 +14722,7 @@ app.post('/orders', async (c) => {
 // 已经在本月录过一模一样的（同客户同品名同金额）自动跳过，重复点两下不会翻倍。
 app.post('/orders/copy-month', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const from = String(b.from || '').trim()
   const to = String(b.to || '').trim()
   if (!MONTH_RE.test(from) || !MONTH_RE.test(to)) return c.json({ error: '月份要写成 2026-11 这样' }, 400)
@@ -14727,7 +14822,7 @@ app.post('/orders/copy-month', async (c) => {
 
 app.post('/orders/:id/receive', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const { amount, date, account_id } = body
   const db = c.env.DB
   const cid = String(body.client_id || '')
@@ -14757,7 +14852,9 @@ app.post('/orders/:id/receive', async (c) => {
   if (a <= 0 && !settle) return c.json({ error: '金额无效' }, 400)
   // 参数都验完了，才占坑：占坑失败说明这一笔已经在处理/已经记过
   if (!(await opClaim(db, cid, 'receive'))) return c.json({ ok: true, dup_ok: true })
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc10 = await pickAcc(db, [num(account_id)], [])
+  if (_acc10.bad) return badAccountRes(c, _acc10.bad)
+  const acc = _acc10.id
   const d0 = String(normDate(date)).slice(0, 10)
   // 有没有票是这一刻才知道的（票跟着这一笔钱走），所以记在流水上
   const inv = invOf(body.inv)
@@ -14861,13 +14958,15 @@ app.post('/orders/:id/receive', async (c) => {
 
 // 批量核销收款：客户一次打款，按「先老后新」自动抵掉多张未结单
 app.post('/receive-batch', async (c) => {
-  const { customer, amount, date, remark, account_id, client_id } = await c.req.json().catch(() => ({}))
+  const { customer, amount, date, remark, account_id, client_id } = await readBody(c)
   const db = c.env.DB
   const cidR = String(client_id || '')
   // 「先查后记」在这里挡不住连点两下：两个请求都查不到标记，就会各核销一遍。
   // 改成先占坑（同一 client_id 只有一个能往下走），参数不对/没单据时把坑放掉。
   if (!(await opClaim(db, cidR, 'receive-batch'))) return c.json({ ok: true, dup_ok: true })
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc11 = await pickAcc(db, [num(account_id)], [])
+  if (_acc11.bad) return badAccountRes(c, _acc11.bad)
+  const acc = _acc11.id
   const name = String(customer || '').trim()
   // 第 71 轮 A35：整户收款金额走 parseMoneyInput
   const rcBatchRaw = parseMoneyInput(amount)
@@ -14987,11 +15086,13 @@ app.post('/receive-batch', async (c) => {
 
 // 整户批量付款（应付，先老后新核销）
 app.post('/pay-batch', async (c) => {
-  const { supplier, amount, date, remark, account_id, client_id } = await c.req.json().catch(() => ({}))
+  const { supplier, amount, date, remark, account_id, client_id } = await readBody(c)
   const db = c.env.DB
   const cidP = String(client_id || '')
   if (!(await opClaim(db, cidP, 'pay-batch'))) return c.json({ ok: true, dup_ok: true })
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc12 = await pickAcc(db, [num(account_id)], [])
+  if (_acc12.bad) return badAccountRes(c, _acc12.bad)
+  const acc = _acc12.id
   const name = String(supplier || '').trim()
   // 第 71 轮 A36：整户付款金额走 parseMoneyInput
   const pyBatchRaw = parseMoneyInput(amount)
@@ -15130,7 +15231,7 @@ app.get('/dunning', async (c) => {
 // 订单状态
 app.post('/orders/:id/status', async (c) => {
   const id = c.req.param('id')
-  const { status, date } = await c.req.json().catch(() => ({}))
+  const { status, date } = await readBody(c)
   const db = c.env.DB
   const o = await db.prepare('SELECT * FROM orders WHERE id=?').bind(id).first()
   if (!o) return c.json({ error: '订单不存在' }, 404)
@@ -15150,7 +15251,7 @@ app.post('/orders/:id/status', async (c) => {
 
 // 记应付
 app.post('/payables', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   if (!body.date && body.created_at) body.date = body.created_at
   const { supplier, amount, category, remark, operator, due_date, confirm_dup, date } = body
   // 第 68 轮 P2-6：供应商名字同样先归一（全角空格/首尾空格），别让同一家裂成两个
@@ -15202,7 +15303,7 @@ app.post('/payables', async (c) => {
 // 付供应商款（可带日期补录）
 app.post('/payables/:id/pay', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const { amount, date, account_id } = body
   const db = c.env.DB
   const cid = String(body.client_id || '')
@@ -15232,7 +15333,9 @@ app.post('/payables/:id/pay', async (c) => {
   // 第 12 轮 B4：同收款，settle 模式下负数不再被放过（否则返回 ok 但账上没动）
   if (a < 0) { await payRelease(); return c.json({ error: '金额无效' }, 400) }
   if (a <= 0 && !settle) { await payRelease(); return c.json({ error: '金额无效' }, 400) }
-  const accP = num(account_id) || (await defaultAccountId(db))
+  const _acc = await pickAcc(db, [num(account_id)], [])
+  if (_acc.bad) return badAccountRes(c, _acc.bad)
+  const accP = _acc.id
   const dP = String(normDate(date)).slice(0, 10)
   const invP = invOf(body.inv)
   const invNoP = String(body.inv_no || '').trim().slice(0, 40)
@@ -15253,7 +15356,9 @@ app.post('/payables/:id/pay', async (c) => {
   }
   const leftPay = round2(num(p.amount) - num(p.paid) - num(p.written_off))
   if (leftPay <= 0.005) { await payRelease(); return c.json({ error: '这笔已经付清了', left: 0 }, 400) }
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc13 = await pickAcc(db, [num(account_id)], [])
+  if (_acc13.bad) return badAccountRes(c, _acc13.bad)
+  const acc = _acc13.id
   const d0 = String(normDate(date)).slice(0, 10)
   const paidOut = a > leftPay + 0.005 ? leftPay : a
   const overAmt = a > leftPay + 0.005 ? round2(a - leftPay) : 0
@@ -15320,7 +15425,7 @@ app.post('/payables/:id/pay', async (c) => {
 
 // 现付支出
 app.post('/expenses', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   if (!body.date && body.created_at) body.date = body.created_at
   const { amount, category: categoryRaw, remark, operator, account_id, confirm_dup, date } = body
   // 第 23 轮 A4：category 可能被上面那段「数字 id 换名字」改写，所以这里用 let。
@@ -15352,7 +15457,9 @@ app.post('/expenses', async (c) => {
     if (d) return c.json({ error: `今天已经记过一笔「${category || '其他'} ${expR}」，确认再记一次吗？`, dup: true }, 409)
   }
   if (!(await opClaim(db, cid, 'expense'))) return c.json({ ok: true, dup_ok: true })
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc14 = await pickAcc(db, [num(account_id)], [])
+  if (_acc14.bad) return badAccountRes(c, _acc14.bad)
+  const acc = _acc14.id
   // 上面的 SELECT 只是给人看的那句提示；真正挡住并发的是这条 INSERT 自带的条件：
   // 两个人同一秒记同一笔支出，两边都查不到「今天记过」，但写的时候只有一条能落库。
   const insExp = confirm_dup
@@ -15397,7 +15504,7 @@ app.get('/incomes', async (c) => {
 })
 
 app.post('/incomes', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   // 参数别名：日期以前有的地方叫 created_at，金额有的地方叫 amt
   if (!body.date && body.created_at) body.date = body.created_at
   if (body.amount === undefined && body.amt !== undefined) body.amount = body.amt
@@ -15433,7 +15540,9 @@ app.post('/incomes', async (c) => {
     if (d) return c.json({ error: `今天已经记过一笔「${cat} ${incAmt}」，确认再记一次吗？`, dup: true }, 409)
   }
   if (!(await opClaim(db, cid, 'income'))) return c.json({ ok: true, dup_ok: true })
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc15 = await pickAcc(db, [num(account_id)], [])
+  if (_acc15.bad) return badAccountRes(c, _acc15.bad)
+  const acc = _acc15.id
   const ins = confirm_dup
     ? db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, tax) VALUES ('in',?,0,?,?,?,?,1,?,?)")
       .bind(rt, incAmt, cat, rm, acc, created, taxAmt)
@@ -15475,7 +15584,7 @@ app.get('/fixed', async (c) => {
 })
 
 app.post('/fixed', async (c) => {
-  const { amount, category, day, remark } = await c.req.json().catch(() => ({}))
+  const { amount, category, day, remark } = await readBody(c)
   const d = num(day)
   // 第 17 轮 A7：同文件的 POST /expenses 早就用 numStrict + round2，固定支出漏了 ——
   // 填 12.345 会原样进 fixed_expenses，再被 cron 抄进 ledger；按分口径（SUM_MONEY 走
@@ -15592,7 +15701,7 @@ app.get('/budgets', async (c) => {
 })
 
 app.post('/budgets', async (c) => {
-  const { category, amount } = await c.req.json().catch(() => ({}))
+  const { category, amount } = await readBody(c)
   const cat = String(category || '').trim()
   if (!cat) return c.json({ error: '请选分类' }, 400)
   // 第 13 轮 C7：以前 num(amount) 直接落库，「1.005」这种三位小数会原样存进去，
@@ -15620,7 +15729,7 @@ app.get('/phrases', async (c) => {
 })
 
 app.post('/phrases', async (c) => {
-  const { text, kind } = await c.req.json().catch(() => ({}))
+  const { text, kind } = await readBody(c)
   const t = String(text || '').trim()
   if (!t) return c.json({ error: '内容不能为空' }, 400)
   const db = c.env.DB
@@ -15662,7 +15771,7 @@ app.get('/month-locks', async (c) => {
 })
 
 app.post('/month-lock', async (c) => {
-  const { month: m } = await c.req.json().catch(() => ({}))
+  const { month: m } = await readBody(c)
   const mm = String(m || '').trim()
   if (!RE_YM.test(mm)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   await c.env.DB.prepare('INSERT OR IGNORE INTO month_lock (month, locked_at) VALUES (?,?)').bind(mm, now()).run()
@@ -16704,7 +16813,7 @@ app.get('/statement-month', async (c) => {
 // 一屏多发 → 一次发完：前端把同一屏要的 GET 攒起来一起送来，省掉弱网下十几次往返
 app.post('/batch', async (c) => {
   let body = {}
-  try { body = await c.req.json().catch(() => ({})) } catch (e) { body = {} }
+  try { body = await readBody(c) } catch (e) { body = {} }
   // 上限 24：小程序首屏一屏就要 18 条（refresh() 那一串），以前卡在 16 会被截断 →
   // 前端发现「回来的条数不对」就整批作废、退回逐个发，等于白白多做一轮 16 次查询（详见 README 275）。
   // 24 是「够用 + 一次别跑太多」的折中；前端那边也按 16 分批，两边都新就都新。
@@ -16739,7 +16848,7 @@ app.post('/batch', async (c) => {
 })
 
 app.post('/quick', async (c) => {
-  const { text, account_id, client_id } = await c.req.json().catch(() => ({}))
+  const { text, account_id, client_id } = await readBody(c)
   const dbQ = c.env.DB
   const cidQ = String(client_id || '')
   if (await opSeen(dbQ, cidQ, "quick")) return c.json({ ok: true, dup_ok: true })
@@ -16760,7 +16869,9 @@ app.post('/quick', async (c) => {
   const db = c.env.DB
   if (await isMonthLocked(db, now().slice(0, 7))) return c.json({ error: '本月已结账锁定，先解锁再记账' }, 403)
   const t = now()
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc16 = await pickAcc(db, [num(account_id)], [])
+  if (_acc16.bad) return badAccountRes(c, _acc16.bad)
+  const acc = _acc16.id
   // 连点两下（同一个 client_id）只记一笔
   if (!(await opClaim(db, cidQ, 'quick'))) return c.json({ ok: true, dup_ok: true })
   const qRun = (stmt) => stmt.run().catch(async (e) => { await opRelease(db, cidQ, 'quick'); throw e })
@@ -17298,7 +17409,7 @@ app.get('/party-terms', async (c) => {
 
 app.post('/party-terms', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要填单位名' }, 400)
   const kind = (b.kind === 'ap' ? 'ap' : 'ar')
@@ -17386,7 +17497,7 @@ app.delete('/party-terms/:id', async (c) => {
 // 给某个单位现有的未结单补上到期日（按账期算）
 app.post('/party-terms/apply', async (c) => {
   const db = c.env.DB
-  const { party } = await c.req.json().catch(() => ({}))
+  const { party } = await readBody(c)
   const p = String(party || '').trim()
   if (!p) return c.json({ error: '要填单位名' }, 400)
   const t = await db.prepare('SELECT * FROM party_terms WHERE party=?').bind(p).first()
@@ -17955,7 +18066,7 @@ app.get('/term-gap', async (c) => {
 // 一键补账期：给没设账期的单位统一设天数，并顺手把未结单的到期日补上
 app.post('/term-gap/apply', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const dt = await db.prepare("SELECT value FROM settings WHERE key='default_term'").first().catch(() => null)
   const days = Math.max(1, Math.min(180, Math.round(num(b.term_days) || num(dt && dt.value) || 30)))
   const parties = Array.isArray(b.parties) ? b.parties.map((x) => String(x).trim()).filter(Boolean) : []
@@ -18042,7 +18153,7 @@ app.get('/term-advice', async (c) => {
 // 一键采用建议账期：mode='tighten' 只收紧，'all' 收紧+放宽+补未设
 app.post('/term-advice/apply', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const type = b.type === 'ap' ? 'ap' : 'ar'
   const mode = b.mode === 'all' ? 'all' : 'tighten'
   const fixOpen = !!b.fix_open
@@ -18088,7 +18199,7 @@ app.get('/term-auto', async (c) => {
 })
 app.post('/term-auto', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const on = !!b.on
   await db.prepare("INSERT INTO settings (key, value) VALUES ('term_auto', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(on ? '1' : '0').run()
   await logAudit(db, on ? '开启信用账期' : '关闭信用账期', 'settings', on ? '新单位按信用自动定账期' : '改回默认账期')
@@ -18145,7 +18256,7 @@ app.get('/dunning-log', async (c) => {
 })
 app.post('/dunning-log', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写清楚催的是哪一家' }, 400)
   const type = b.type === 'ap' ? 'ap' : 'ar'
@@ -18339,7 +18450,7 @@ app.get('/dispute-book', async (c) => {
 app.post('/statement-log/:id/resolve', async (c) => {
   const db = c.env.DB
   const id = num(c.req.param('id'))
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const row = await db.prepare('SELECT * FROM statement_log WHERE id=?').bind(id).first()
   if (!row) return c.json({ error: '这条记录不存在' }, 404)
   await db.prepare("UPDATE statement_log SET resolved_at=?, note=? WHERE id=?")
@@ -18486,7 +18597,7 @@ app.post('/statement-ack', async (c) => {
   const db = c.env.DB
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(mainDb)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const type = b.type === 'ap' ? 'ap' : 'ar'
   const party = String(b.party || '').trim()
   const month = String(b.month || '').slice(0, 7) || now().slice(0, 7)
@@ -18597,7 +18708,7 @@ app.get('/statement-log', async (c) => {
 })
 app.post('/statement-log', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写清楚发给哪一家' }, 400)
   const type = b.type === 'ap' ? 'ap' : 'ar'
@@ -18614,7 +18725,7 @@ app.post('/statement-log', async (c) => {
 app.post('/statement-log/:id/ack', async (c) => {
   const db = c.env.DB
   const id = num(c.req.param('id'))
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const ack = b.ack === 'doubt' ? 'doubt' : (b.ack === 'ok' ? 'ok' : '')
   if (!ack) return c.json({ error: '要选「确认」或「有异议」' }, 400)
   const row = await db.prepare('SELECT * FROM statement_log WHERE id=?').bind(id).first()
@@ -18696,7 +18807,7 @@ app.get('/collect-config', async (c) => {
 })
 app.post('/collect-config', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const v = Math.max(0, Math.min(365, Math.round(num(b.min_days))))
   const has = await db.prepare("SELECT 1 FROM settings WHERE key='collect_min_days'").first()
   if (has) await db.prepare("UPDATE settings SET value=? WHERE key='collect_min_days'").bind(String(v)).run()
@@ -19321,7 +19432,7 @@ app.get('/target', async (c) => {
 
 app.post('/target', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const m = (b.month || c.req.query('month') || now().slice(0, 7))
   if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
   // 第 71 轮 A23：月目标走 parseMoneyInput（'30万' 是最自然的写法）。
@@ -20362,13 +20473,13 @@ async function migPreview(db, body) {
 }
 
 app.post('/migrate-preview', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   return c.json(await migPreview(c.env.DB, body))
 })
 
 app.post('/migrate-apply', async (c) => {
   const db = c.env.DB
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const pv = await migPreview(db, body)
   if (!pv.ok_count) return c.json({ error: pv.text || '没有可以搬的行' }, 400)
   if (pv.bad_count) return c.json({ error: `还有 ${pv.bad_count} 行有问题，先改好（${pv.rows.filter((x) => !x.ok).slice(0, 3).map((x) => `第 ${x.i} 行：${x.error}`).join('；')}）` }, 400)
@@ -20465,7 +20576,7 @@ app.get('/year-close-check', async (c) => {
 
 app.post('/year-close', async (c) => {
   const db = c.env.DB
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const y = String(body.year || now().slice(0, 4))
   if (!/^\d{4}$/.test(y)) return c.json({ error: '年份格式应为 YYYY' }, 400)
   const confirmed = !!body.confirm
@@ -20678,7 +20789,7 @@ app.get('/year-open', async (c) => {
 
 app.post('/year-open', async (c) => {
   const db = c.env.DB
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const y = String(body.year || now().slice(0, 4))
   if (!/^\d{4}$/.test(y)) return c.json({ error: '年份格式应为 YYYY' }, 400)
   // 第 12 轮 B8：开账以前没有幂等键，弱网点两下就是两次 INSERT OR REPLACE 覆盖同一份期初。
@@ -20986,7 +21097,7 @@ app.get('/month-pack-file', async (c) => {
 })
 
 app.post('/month-pack-run', async (c) => {
-  const m = String((await c.req.json().catch(() => ({}))).month || now().slice(0, 7))
+  const m = String((await readBody(c)).month || now().slice(0, 7))
   const r = await runMonthPack(c.env.DB, m)
   return c.json(r)
 })
@@ -21175,7 +21286,7 @@ app.delete('/import-log/:id', async (c) => {
 })
 
 app.post('/import', async (c) => {
-  const { type, text, confirm_dup: cd, fill_last: fillLast } = await c.req.json().catch(() => ({}))
+  const { type, text, confirm_dup: cd, fill_last: fillLast } = await readBody(c)
   const lines = String(text || '').split(/\n+/).map((s) => s.trim()).filter(Boolean)
   if (!lines.length) return c.json({ error: '没有可导入的内容' }, 400)
   const rows = lines.map((row) => row.split(/[,，\t]/).map((s) => s.trim()))
@@ -21210,7 +21321,7 @@ app.get('/db-stats', async (c) => {
 
 // 只清「日志类」，业务数据一行不动；默认半年前
 app.post('/db-clean', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const days = Math.max(30, Math.min(3650, Math.round(num(b.days) || 180)))
   const db = c.env.DB
   const cut = new Date(Date.now() + TZ_MS - days * 86400000).toISOString()
@@ -21374,7 +21485,7 @@ app.get('/export-all', async (c) => {
 app.post('/book-reset', async (c) => {
   const db = c.env.DB
   if (c.get('role') !== 'owner') return c.json({ error: '只有老板口令能清空账套', code: 'owner_only' }, 403)
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   if (String(b.confirm || '').trim() !== '清空') {
     return c.json({ error: '这一步会清空当前账套的全部账目（单据、流水、客户档案、材料、工资…）。真要清空，请在确认里写「清空」两个字。', code: 'need_confirm' }, 400)
   }
@@ -21447,7 +21558,7 @@ app.post('/book-reset', async (c) => {
 
 // 整包恢复：replace=先清空再灌（同 id 保留）；merge=只补缺的行
 app.post('/import-all', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const pkg = b.pkg && typeof b.pkg === 'object' ? b.pkg : null
   if (!pkg || pkg.kind !== 'factory-accounting-full' || !pkg.tables) return c.json({ error: '这个包不是本小程序的整库备份（缺 kind 标记）' }, 400)
@@ -22183,7 +22294,7 @@ async function erLoadRow(db, kind, id) {
 const erSlim = (v) => (v === null || v === undefined ? '' : String(v))
 app.post('/edit-request', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   // 第 10 轮 F2：改单申请以前不认 client_id —— 连点两下会提两条一样的申请。
   // 现在占坑 + 失败放坑。
   const cidER = String(b.client_id || '')
@@ -22317,7 +22428,7 @@ app.post('/edit-requests/:id/approve', async (c) => {
 app.post('/edit-requests/:id/reject', async (c) => {
   const db = c.env.DB
   const id = c.req.param('id')
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const er = await db.prepare('SELECT * FROM edit_requests WHERE id=?').bind(id).first()
   if (!er) return c.json({ ok: false, error: '这条申请不在了' }, 404)
   if (er.status !== 'pending') return c.json({ ok: false, error: '这条已经处理过了' }, 409)
@@ -22340,7 +22451,7 @@ app.post('/edit-requests/:id/cancel', async (c) => {
 
 app.patch('/orders/:id', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const { customer, item_name, price, due_date, operator, rev, cost, deliver_date } = body
   // 第 68 轮 P2-6：改单时也归一名字
   const customerN = nameClean(customer)
@@ -22542,7 +22653,7 @@ app.get('/ontime', async (c) => {
 // 更新订单工序进度（生产环节基础版）
 app.patch('/orders/:id/progress', async (c) => {
   const id = c.req.param('id')
-  const { progress, operator } = await c.req.json().catch(() => ({}))
+  const { progress, operator } = await readBody(c)
   const p = String(progress || '').trim()
   const db = c.env.DB
   const o = await db.prepare('SELECT * FROM orders WHERE id=?').bind(id).first()
@@ -22569,7 +22680,7 @@ app.get('/orders/:id/processes', async (c) => {
 // 编辑应付单
 app.patch('/payables/:id', async (c) => {
   const id = c.req.param('id')
-  const apbody = await c.req.json().catch(() => ({}))
+  const apbody = await readBody(c)
   const { supplier, amount, remark, due_date, operator, rev } = apbody
   // 第 68 轮 P2-6：改单时也归一名字
   const supplierN = nameClean(supplier)
@@ -22636,7 +22747,7 @@ app.patch('/payables/:id', async (c) => {
 // 编辑现付支出流水
 app.patch('/ledger/:id', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const { amount, category, remark } = body
   const db = c.env.DB
   const l = await db.prepare("SELECT * FROM ledger WHERE id=? AND ref_type IN ('expense','fixed')").bind(id).first()
@@ -23248,7 +23359,7 @@ app.get('/profiles', async (c) => {
 
 app.post('/profiles', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '单位名称不能空着' }, 400)
   const kind = b.kind === 'ap' ? 'ap' : 'ar'
@@ -23789,7 +23900,7 @@ app.post('/cloud-backup', async (c) => {
   let latest
   try {
     // 第 68 轮 P2-1：带了 pass 就把落库那份加密（不传就是明文，跟以前一样）
-    const b = await c.req.json().catch(() => ({}))
+    const b = await readBody(c)
     const pass = String((b && b.pass) || c.req.query('pass') || '').trim()
     latest = await saveBackup(c.env.DB, pass ? { withSig: true, pass } : { withSig: true })
   } catch (e) {
@@ -23803,7 +23914,7 @@ app.post('/cloud-backup', async (c) => {
 app.post('/backup-to-notes', async (c) => {
   // 每本账在笔记站各占一个 slug（主账套不带后缀，第 N 本带 -bookN），互相不覆盖。
   // all=1 一次把手上所有账本都推一遍 —— 这就是「本机 D1 丢了」时的异地副本。
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   if (b && b.all === true) {
     const out = []
     for (const [bid, db] of bookDbs(c.env)) {
@@ -24116,7 +24227,7 @@ app.post('/restore', async (c) => {
   const db = c.env.DB
   let data
   try {
-    const raw = await c.req.json().catch(() => ({}))
+    const raw = await readBody(c)
     data = raw
     const rawText = typeof raw.text === 'string' ? raw.text : (typeof raw.data === 'string' ? raw.data : '')
     // 第 68 轮 P2-1：加密备份要先解开再当成账目 JSON（明文备份这条分支完全不变）
@@ -24302,7 +24413,7 @@ app.get('/backup-verify', async (c) => {
 
 app.post('/backup-restore', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const id = num(b.id)
   if (!id) return c.json({ error: '要指定回到哪一份备份' }, 400)
   // 备份 id 按账套各自编号。如果调用方带着「这份备份是哪本账的」，和当前账套对不上就直接拒 ——
@@ -24547,7 +24658,7 @@ app.get('/networth-snapshots', async (c) => {
   return c.json({ ok: !liveFail, failed: liveFail, rows, current: cur, has_this_month: hasThis, count: rows.length, advice })
 })
 app.post('/networth-snapshot', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   // 第 10 轮 F3：这个接口以前完全不做去重 —— 前端以为有防重，后端没有，
   // 连点两下就存两份净资产快照。现在占坑 + 失败放坑。
@@ -24573,7 +24684,7 @@ app.get('/report-head', async (c) => {
   return c.json({ title: g('report_title'), note: g('report_note'), phone: g('report_phone'), addr: g('report_addr'), bank: g('report_bank') })
 })
 app.post('/report-head', async (c) => {
-  const { title, note, phone, addr, bank } = await c.req.json().catch(() => ({}))
+  const { title, note, phone, addr, bank } = await readBody(c)
   const db = c.env.DB
   const put = async (k, v) => {
     const has = await db.prepare('SELECT 1 FROM settings WHERE key=?').bind(k).first()
@@ -25033,7 +25144,7 @@ app.get('/invoice-todo', async (c) => {
 
 // 按单据开一张票（金额默认=待开金额）
 app.post('/invoice-from-order', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   const oid = num(body.order_id)
   if (!oid) return c.json({ error: '要指定哪一张单' }, 400)
@@ -25066,7 +25177,7 @@ app.post('/invoice-from-order', async (c) => {
 
 // 客户说不要票：标一下，别一直挂在待开清单里
 app.post('/invoice-skip', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   const oid = num(body.order_id)
   if (!oid) return c.json({ error: '要指定哪一张单' }, 400)
@@ -25079,7 +25190,7 @@ app.post('/invoice-skip', async (c) => {
 })
 
 app.post('/invoices', async (c) => {
-  const { type, no, party, amount, tax, date, remark, order_id } = await c.req.json().catch(() => ({}))
+  const { type, no, party, amount, tax, date, remark, order_id } = await readBody(c)
   const t = type === 'in' ? 'in' : 'out'
   const pt = String(party || '').trim()
   if (!pt) return c.json({ error: t === 'out' ? '客户名称必填' : '供应商名称必填' }, 400)
@@ -25102,7 +25213,7 @@ app.post('/invoices', async (c) => {
 
 app.patch('/invoices/:id', async (c) => {
   const id = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
+  const body = await readBody(c)
   const db = c.env.DB
   const iv = await db.prepare('SELECT * FROM invoices WHERE id=?').bind(id).first()
   if (!iv) return c.json({ error: '发票不存在' }, 404)
@@ -25184,7 +25295,7 @@ app.get('/assets', async (c) => {
 })
 
 app.post('/assets', async (c) => {
-  const { name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, confirm } = await c.req.json().catch(() => ({}))
+  const { name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, confirm } = await readBody(c)
   const nm = String(name || '').trim()
   if (!nm) return c.json({ error: '设备名称必填' }, 400)
   // 第 71 轮 P1-3：原值走 parseMoneyInput —— 以前 num('12万') = 0 → 直接拒「原值必须大于 0」，
@@ -25320,7 +25431,7 @@ const runDepreciation = async (db) => {
 app.post('/assets/:id/dispose', async (c) => {
   const db = c.env.DB
   const id = c.req.param('id')
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   // 第 10 轮 F3：以前这个接口只靠 disposed_at 防二次处置，没有 client_id 去重。
   // 现在占坑 + 失败放坑：同一笔处置只做一次（并发点两次也不会记两条流水）。
   const cidAD = String(b.client_id || '')
@@ -25346,7 +25457,9 @@ app.post('/assets/:id/dispose', async (c) => {
   const v = assetCalc({ ...a, disposed_at: date })
   const book = v.net
   const gain = round2(amount - book)
-  const acc = num(b.account_id) || (await defaultAccountId(db))
+  const _acc17 = await pickAcc(db, [num(b.account_id)], [])
+  if (_acc17.bad) return badAccountRes(c, _acc17.bad)
+  const acc = _acc17.id
   const remark = `卖设备：${a.name}（原值 ${v.cost}，账面 ${book}，卖 ${amount}${gain >= 0 ? '，赚 ' : '，亏 '}${Math.abs(gain)}）`
   const st = []
   if (amount > 0) {
@@ -25492,7 +25605,7 @@ function parseBankSmart(text) {
 }
 
 app.post('/bank-import', async (c) => {
-  const { text, account_id } = await c.req.json().catch(() => ({}))
+  const { text, account_id } = await readBody(c)
   const db = c.env.DB
   const parsed = parseBankSmart(text)
   const rows = parsed.rows
@@ -25599,7 +25712,9 @@ app.get('/bank-flows', async (c) => {
 //   ③ 日期落在已结账的月份 → 直接拒，不能再往归档月份里塞流水。
 async function bankMatch(db, bf, target_type, target_id, category, account_id) {
   if (bf.matched_type) return { error: '这笔已经认领过了' }
-  const acc = num(account_id) || (await defaultAccountId(db))
+  const _acc18 = await pickAcc(db, [num(account_id)], [])
+  if (_acc18.bad) return badAccountRes(c, _acc18.bad)
+  const acc = _acc18.id
   const amt = num(bf.amount)
   if (amt <= 0) return { error: '这笔流水金额不对' }
   const day = String(bf.date || '').slice(0, 10)
@@ -25661,7 +25776,7 @@ async function bankMatch(db, bf, target_type, target_id, category, account_id) {
 // 认领：把一笔流水登记成「某张应收的收款 / 某笔应付的付款 / 一笔支出」
 app.post('/bank-flows/:id/match', async (c) => {
   const id = c.req.param('id')
-  const { target_type, target_id, category, account_id } = await c.req.json().catch(() => ({}))
+  const { target_type, target_id, category, account_id } = await readBody(c)
   const db = c.env.DB
   const bf = await db.prepare('SELECT * FROM bank_flows WHERE id=?').bind(id).first()
   if (!bf) return c.json({ error: '流水不存在' }, 404)
@@ -25673,7 +25788,7 @@ app.post('/bank-flows/:id/match', async (c) => {
 // ── 自动认领：先按「金额对得上 + 摘要里有单位名」自动配一遍，剩下的才人工点 ──
 app.post('/bank-auto-match', async (c) => {
   const db = c.env.DB
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const apply = b.apply === true
   const flows = (await db.prepare('SELECT * FROM bank_flows WHERE matched_type IS NULL ORDER BY date DESC, id DESC LIMIT 200').all()).results || []
   if (!flows.length) {
@@ -26089,7 +26204,7 @@ app.get('/reminders', async (c) => {
 // 核销坏账（应收要不回来了 / 应付不用付了）：只是把往来抹掉，不动现金、不算收支
 app.post('/orders/:id/writeoff', async (c) => {
   const id = c.req.param('id')
-  const { amount, reason } = await c.req.json().catch(() => ({}))
+  const { amount, reason } = await readBody(c)
   const db = c.env.DB
   const o = await db.prepare('SELECT * FROM orders WHERE id=?').bind(id).first()
   if (!o) return c.json({ error: '订单不存在' }, 404)
@@ -26125,7 +26240,7 @@ app.post('/orders/:id/writeoff', async (c) => {
 
 app.post('/payables/:id/writeoff', async (c) => {
   const id = c.req.param('id')
-  const { amount, reason } = await c.req.json().catch(() => ({}))
+  const { amount, reason } = await readBody(c)
   const db = c.env.DB
   const p = await db.prepare('SELECT * FROM payables WHERE id=?').bind(id).first()
   if (!p) return c.json({ error: '应付单不存在' }, 404)
@@ -26195,7 +26310,7 @@ app.delete('/writeoffs/:id', async (c) => {
 
 // 账户之间内部转账（现金从左口袋到右口袋，不是收入也不是支出）
 app.post('/transfer', async (c) => {
-  const { from, to, amount, date, remark, client_id } = await c.req.json().catch(() => ({}))
+  const { from, to, amount, date, remark, client_id } = await readBody(c)
   const db = c.env.DB
   // 转账以前没有防重：弱网点两下就是两笔，两个账户余额各错一倍
   const cidT = String(client_id || '')
@@ -26243,7 +26358,7 @@ app.post('/transfer', async (c) => {
 
 // 兼容别名：POST /transfers（参数名也支持 from_acc / to_acc）
 app.post('/transfers', async (c) => {
-  const b = await c.req.json().catch(() => ({}))
+  const b = await readBody(c)
   const db = c.env.DB
   const cidT2 = String(b.client_id || '')
   if (await opSeen(db, cidT2, "transfers")) return c.json({ ok: true, dup_ok: true })

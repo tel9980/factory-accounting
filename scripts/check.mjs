@@ -1568,6 +1568,40 @@ console.log('\n[5.10] 金额输入统一走 parseMoneyInput（不许 num() 静�
     '扫描器抓不出 this.amtOf(d.inv_amount, 0) —— 门禁失效，先修 scripts/lib/money-scan.mjs')
 }
 
+// ── 5.12 读请求体只许走 readBody()（body 是 JSON 字面量 null 时会 500）──
+// 第 72 轮「能不能稳定准确使用」验收时实测：对 31 条无参写路由发 body=null（合法的 JSON 字面量），
+// 全部 500。根因是全仓 149 处都写 await c.req.json().catch(() => ({})) —— .catch 只兜「解析抛错」，
+// JSON.parse('null') 是成功返回 null，于是 body.xxx 抛 TypeError。
+// 规则：除 readBody 自己的定义外，不许再直接写 c.req.json()。
+console.log('\n[5.12] 读请求体统一走 readBody()（body=null 不许 500）')
+{
+  const scanRawBody = (src) => {
+    const out = []
+    const lines = src.split('\n')
+    let helperStart = -1, helperEnd = -1
+    lines.forEach((ln, i) => {
+      if (/^const readBody = async \(c\) => \{/.test(ln)) { helperStart = i }
+      if (helperStart >= 0 && helperEnd < 0 && helperStart !== i && /^\}/.test(ln)) helperEnd = i
+    })
+    lines.forEach((ln, i) => {
+      if (!/c\.req\.json\(\)/.test(ln)) return
+      if (i >= helperStart && helperEnd >= 0 && i <= helperEnd) return // helper 自己那段
+      if (/^\s*\/\//.test(ln)) return // 注释
+      out.push(i + 1)
+    })
+    return out
+  }
+  const rawBad = scanRawBody(beSrc)
+  say(rawBad.length === 0,
+    '所有读请求体都走 readBody()（body=null 的请求不会再 500）',
+    `这些地方还在直接写 c.req.json()，发一个 body=null 的请求就 500：第 ${rawBad.join('、')} 行。改成 await readBody(c)`)
+  // 扫描器自证：喂一段直接写 c.req.json() 的必须抓得到
+  const probe = scanRawBody('const body = await c.req.json().catch(() => ({}))')
+  say(probe.length === 1,
+    '请求体扫描器自证：故意写错能被抓出',
+    '扫描器抓不出 c.req.json() —— 门禁失效，先修 check.mjs 里的 scanRawBody')
+}
+
 // ── 收尾 ──
 if (warn.length) { console.log('\n⚠️ 提醒（不拦）：'); for (const w of warn) console.log('   · ' + w) }
 if (bad.length) { console.log(`\n❌ 有 ${bad.length} 个问题，修完再部署\n`); process.exit(1) }
