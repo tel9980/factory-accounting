@@ -590,4 +590,13 @@ console.log('［17］预收抵扣 / 预付抵扣 / 设备处置')
 }
 
 console.log('\n=== 灌数据完成：' + (bad ? '❌ ' + bad + ' 处失败' : '✅ 全部成功') + ' ===')
+if (!bad) {
+  console.log('')
+  console.log('⚠️ 这个库现在是「模拟账套」，别拿它跑回归测试（scripts/run-all.mjs / test-*.mjs）。')
+  console.log('   原因：本剧本把 2026-04～09 结了账，回归里建单会被拦「该月份已结账锁定」；')
+  console.log('   而且库里已有订单/应收，靠这些接口做断言的用例（导入查重、审计矩阵、年度流程）会跟着变红，')
+  console.log('   看起来像代码坏了，其实是数据不一样。跑回归请另起一个空库：')
+  console.log('     PORT=8792 node server/main.mjs --no-open --no-cron --data /tmp/fa_empty &')
+  console.log('     node scripts/run-all.mjs --base http://127.0.0.1:8792')
+}
 if (bad) process.exitCode = 1

@@ -20,10 +20,16 @@ const app = new Hono()
 // 必须在注册任何路由之前装：它包的是 app.post/patch/put 本身
 installFieldGuard(app, FIELD_CONTRACT)
 
+// 第 69 轮：全站补 Permissions-Policy —— 这个系统一个设备能力都不用（不拍照、不定位、
+// 不录音、不付款），显式关掉比留给浏览器默认值更安全；将来真要扫码再加回来。
+// interest-cohort=() 关掉 FLoC/Topics 类的兴趣归类。
+const PERMISSIONS_POLICY = 'accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), interest-cohort=()'
+
 app.use('*', async (c, next) => {
   c.header('Access-Control-Allow-Origin', '*')
   c.header('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS')
   c.header('Access-Control-Allow-Headers', 'Content-Type,X-Access-Key,X-Book')
+  c.header('Permissions-Policy', PERMISSIONS_POLICY)
   await next()
 })
 app.options('*', (c) => c.text('', 204))
@@ -33,6 +39,11 @@ app.options('*', (c) => c.text('', 204))
 // 只在真的走 https 时下发（本机 http://127.0.0.1 下发了会让浏览器以后强制 https，本地就打不开了）。
 // preload 不加：那要提交到浏览器厂商的名单，一旦进了名单所有子域都必须 https，
 // 这个项目要能在内网 http 上跑，加了会把自己锁死。
+// 第 69 轮：以前 http:// 明文可以直接打开（200，不跳转），老板在酒店 WiFi 输口令时
+// 中间人能把 https 换成 http 拿走口令。HSTS 只在 https 响应里下发，第一次访问救不了。
+// 跳转这件事交给 Cloudflare 自己的「Always Use HTTPS」开关（zone 级、边缘 301、零代码），
+// 不在这里手写 —— 实测本地 workerd 会把 Location 里同 host 的 https 改写回 http，
+// 线上是否有同样行为不确定，写在这里反而可能「跳了个寂寞」或造成循环。
 app.use('*', async (c, next) => {
   await next()
   try {
@@ -1399,6 +1410,12 @@ async function seedDemoBook(db) {
 
 // 试错太多时统一的 429 文案（口令、员工 PIN、恢复码共用一套）
 const tooMany = (sec) => ({ error: `试错太多次了，${Math.max(1, Math.ceil(sec / 60))} 分钟后再试（急着进去可以用「恢复码」重设口令，那条路不受这个限制）`, code: 'too_many', retry_after: sec })
+// 第 69 轮：429 以前只有 body 里的 retry_after 字段，没有 Retry-After 响应头 ——
+// 浏览器/HTTP 客户端认的是响应头，缺了就不知道要退避多久，会一直重试（反而把 IP 锁更久）。
+const tooManyRes = (c, sec) => c.json(tooMany(sec), 429, {
+  'Retry-After': String(Math.max(1, Math.ceil(sec))),
+  'Cache-Control': 'no-store',
+})
 
 // 访问口令：首次设置 / 修改 / 校验
 app.post('/auth/setup', async (c) => {
@@ -1417,11 +1434,11 @@ app.post('/auth/setup', async (c) => {
   // 没配 INSTALL_TOKEN 的自建部署（Docker / exe / 本机版）行为不变，只有 IP 限流这一道。
   const ip = clientIp(c)
   const wait = await authLocked(db, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   const needTok = String(c.env.INSTALL_TOKEN || '').trim()
   if (needTok && !safeEq(String(body.install_token || '').trim(), needTok)) {
     const f = await authFail(db, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return c.json({ error: '安装令牌不对。这个 INSTALL_TOKEN 是 GitHub 仓库 Settings → Secrets 里配置的，不是访问口令', code: 'bad_install_token', left: f.left }, 403)
   }
   // 第 11 轮 A2：并发首设两个请求都可能读到「没口令」，以前裸 INSERT 会撞主键给 500。
@@ -1443,7 +1460,7 @@ app.post('/auth/change', async (c) => {
   const curDb = c.env.DB || mainDb
   const ip = clientIp(c)
   const wait = await authLocked(mainDb, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   // 改口令要改「你这把口令属于哪本账」那一本：
   // 以前一律改主账套，于是二厂管理员永远报「旧口令不对」，超管在第 2 本改口令会改到第 1 本。
   let target = null
@@ -1455,7 +1472,7 @@ app.post('/auth/change', async (c) => {
       return c.json({ error: '这是超级口令，请到「报表 → 超级管理员」里改（它管所有账套，不在这改）', code: 'super_key' }, 400)
     }
     const f = await authFail(mainDb, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return c.json({ error: which ? '旧口令不对' : '旧口令不对', code: 'bad_key', left: f.left }, 403)
   }
   await authOk(mainDb, ip)
@@ -1497,7 +1514,7 @@ app.post('/auth/find-book', async (c) => {
   if (!k) return c.json({ ok: false, code: 'empty' }, 400)
   const ip = clientIp(c)
   const wait = await authLocked((c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   if (k === DEMO_KEY) return c.json({ ok: true, book: 3, role: 'demo', name: '演示账套' })
   const all = c.env.ENV_ALL || c.env
   const hits = []
@@ -1521,7 +1538,7 @@ app.post('/auth/find-book', async (c) => {
   if (!hits.length) {
     // 这个接口也是猜口令的入口，必须和正常登录共用试错计数，否则 4 位 PIN 能被无锁爆破
     const f = await authFail((c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     // 401 而不是 200：前端只看 res.status 决定要不要弹「口令不对」，回 200 会被当成成功
     return c.json({ ok: false, error: '这个口令哪一本账都对不上', code: 'bad_key', left: f.left, tried: bookDbs(all).length }, 401)
   }
@@ -1594,10 +1611,10 @@ app.post('/auth/recover-code', async (c) => {
   if (!saved) return c.json({ error: '尚未设置口令', code: 'no_key' }, 400)
   const ip = clientIp(c)
   const wait = await authLocked(db, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   if (!(await verifyKey(db, body.key))) {
     const f = await authFail(db, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return c.json({ error: '老板口令不对', code: 'bad_key', left: f.left }, 403)
   }
   await authOk(db, ip)
@@ -1618,20 +1635,29 @@ app.post('/auth/recover', async (c) => {
   const lockRow = await db.prepare("SELECT value FROM settings WHERE key='recover_lock'").first().catch(() => null)
   if (lockRow && lockRow.value) {
     const left = 10 * 60 * 1000 - (Date.now() - new Date(lockRow.value).getTime())
-    if (left > 0) return c.json({ error: `试错太多次了，${Math.ceil(left / 60000)} 分钟后再试`, code: 'too_many' }, 429)
+    // 第 69 轮：这条老锁分支以前是裸 c.json(...)，漏了 Retry-After 响应头 ——
+    // 与本轮「所有 429 都带 Retry-After」的目标不一致，客户端会一直重试。
+    // 文案不改（这条路由本身就是走恢复码，不能再劝人去用恢复码），只补退避信息。
+    if (left > 0) {
+      const sec = Math.max(1, Math.ceil(left / 1000))
+      return c.json({ error: `试错太多次了，${Math.ceil(left / 60000)} 分钟后再试`, code: 'too_many', retry_after: sec }, 429, {
+        'Retry-After': String(sec),
+        'Cache-Control': 'no-store',
+      })
+    }
   }
   const ip = clientIp(c)
   // 第 11 轮 A4：试错计数以前只有 settings 里一个全局值 —— 陌生人从任意 IP 猜错 8 次，
   // 真老板拿着正确恢复码也被锁在门外。改成按 IP 记（复用 auth_fails），全局那把只做兜底。
   const wait = await authLocked(db, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   const code = String(body.code || '').trim()
   const pw = String(body.password || '').trim()
   if (normCode(code).length < 8) return c.json({ error: '恢复码是 16 位，像 ABCD-EFGH-JKLM-NPQR 这样', code: 'bad_code' }, 400)
   const want = await hashCode(code)
   if (want !== String(hRow.value)) {
     const f = await authFail(db, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return c.json({ error: `恢复码不对（这个设备还能试 ${f.left} 次）`, code: 'bad_code', left: f.left }, 403)
   }
   if (pw.length < 8) return c.json({ error: '新口令至少 8 位', code: 'bad_password' }, 400)
@@ -1670,11 +1696,11 @@ const getStaffKey = async (db) => {
 async function withAuthProbe(c, db, fn) {
   const ip = clientIp(c)
   const wait = await authLocked(db, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   const out = await fn()
   if (out && out.status === 403) {
     const f = await authFail(db, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return out
   }
   await authOk(db, ip)
@@ -1997,7 +2023,18 @@ async function applyEtag(c, noTransform) {
     const h = new Headers(res.headers)
     h.set('ETag', etag)
     if (noTransform && !isHtml) h.set('Cache-Control', 'no-cache, no-transform')
-    if (isHtml) h.set('Cache-Control', 'no-cache')
+    // 第 69 轮：以前所有 HTML 都是 no-cache —— 每次打开都要跨洲回源（实测中国流量落在
+    // Cloudflare 的阿姆斯特丹节点，首包 7 秒里绝大部分是这一段）。下面这几页是纯静态壳
+    // （数据全靠 /api 拉、账目 JSON 依然 no-store），给 30 秒边缘缓存 + 60 秒过期后先给旧页
+    // 再后台刷新，老板连点几下不会每次都跨洲走一趟。带 ?t= 的签名页在更早的分支就 no-store 了。
+    const HTML_SHELL_CACHE = /^\/(|desk|pc|guide|glossary|offline)$/
+    let htmlPath = ''
+    try { htmlPath = new URL(c.req.url).pathname } catch (e) {}
+    if (isHtml) {
+      h.set('Cache-Control', HTML_SHELL_CACHE.test(htmlPath)
+        ? 'public, max-age=30, stale-while-revalidate=60'
+        : 'no-cache')
+    }
     if (isHtml) {
       h.set('Referrer-Policy', 'no-referrer')
       h.set('X-Robots-Tag', 'noindex, nofollow, noarchive')
@@ -2121,7 +2158,7 @@ app.use('*', async (c, next) => {
   if (!saved && given !== DEMO_KEY && !demoAnon) return c.json({ error: '首次使用请设置访问口令', code: 'no_key' }, 401)
   const ip = clientIp(c)
   const wait = await authLocked(mainDb, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   let role = ''
   let staffMods = null
   if (given && (await verifyKey(mainDb, given, saved))) role = 'owner'
@@ -2174,7 +2211,7 @@ app.use('*', async (c, next) => {
   }
   if (!role) {
     const f = await authFail(mainDb, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return c.json({ error: '访问口令错误', code: 'bad_key', left: f.left }, 401)
   }
   await authOk(mainDb, ip)
@@ -4406,7 +4443,7 @@ const escHtml = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (m) => ({ '
 // 客户在手机小屏上数位数容易看错一位 —— 对账单上这种错会变成纠纷。
 // 第 18 轮 F5：网页端一直没有图标，加到手机桌面/浏览器标签上是个白方块。
 // 用内联 SVG（不占额外请求、不依赖静态资源托管）。
-const FAVICON_LINK = '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 32 32\'%3E%3Crect width=\'32\' height=\'32\' rx=\'7\' fill=\'%231f6feb\'/%3E%3Crect x=\'7\' y=\'9\' width=\'18\' height=\'3\' rx=\'1.5\' fill=\'%23fff\'/%3E%3Crect x=\'7\' y=\'15\' width=\'18\' height=\'3\' rx=\'1.5\' fill=\'%23fff\' opacity=\'.8\'/%3E%3Crect x=\'7\' y=\'21\' width=\'11\' height=\'3\' rx=\'1.5\' fill=\'%23fff\' opacity=\'\'.6\'/%3E%3C/svg%3E">'
+const FAVICON_LINK = '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 32 32\'%3E%3Crect width=\'32\' height=\'32\' rx=\'7\' fill=\'%231f6feb\'/%3E%3Crect x=\'7\' y=\'9\' width=\'18\' height=\'3\' rx=\'1.5\' fill=\'%23fff\'/%3E%3Crect x=\'7\' y=\'15\' width=\'18\' height=\'3\' rx=\'1.5\' fill=\'%23fff\' opacity=\'.8\'/%3E%3Crect x=\'7\' y=\'21\' width=\'11\' height=\'3\' rx=\'1.5\' fill=\'%23fff\' opacity=\'.6\'/%3E%3C/svg%3E">'
 
 // 第 66 轮：同一笔钱在两个地方长两个样子 —— 页面（看账台/老板屏）是 ¥1,234,759.91，
 // 而接口拼出来的文案（一句话汇报、对账单、催款清单、体检提醒）是 ¥1234759.91：
@@ -8035,7 +8072,9 @@ const termAutoOn = async (db) => {
     return String((r && r.value) || '') === '1'
   } catch (e) { return false }
 }
-const termDue = async (db, party, baseIso, type) => {
+// overrideTerm：本次请求里刚设、还没入库的默认账期（第 70 轮 B2）。
+// 开账向导走批量 stmts，新账期在同一批里写入，读库读不到，只能显式传进来。
+const termDue = async (db, party, baseIso, type, overrideTerm) => {
   try {
     const t = await db.prepare('SELECT term_days FROM party_terms WHERE party=?').bind(String(party || '')).first()
     if (t && num(t.term_days) > 0) return addDaysIso(baseIso, num(t.term_days)) + 'T00:00:00.000Z'
@@ -8047,6 +8086,7 @@ const termDue = async (db, party, baseIso, type) => {
       if (d) return addDaysIso(baseIso, d) + 'T00:00:00.000Z'
     }
   } catch (e) { /* 算不出就退回默认账期 */ }
+  if (num(overrideTerm) > 0) return addDaysIso(baseIso, num(overrideTerm)) + 'T00:00:00.000Z'
   try {
     const g = await db.prepare("SELECT value FROM settings WHERE key='default_term'").first()
     if (g && num(g.value) > 0) return addDaysIso(baseIso, num(g.value)) + 'T00:00:00.000Z'
@@ -11286,7 +11326,7 @@ app.post('/auth/super', async (c) => {
   // 现在跟 /auth/change 一样先查锁、错了计数、成功了清计数。
   const ip = clientIp(c)
   const wait = await authLocked(mainDb, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   const givenKey = String(b.key || c.req.header('x-access-key') || '')
   const okOwner = await verifyKey(mainDb, givenKey)
   const okSuper = okOwner ? false : await verifySetting(mainDb, 'super_key', givenKey)
@@ -11294,7 +11334,7 @@ app.post('/auth/super', async (c) => {
     const f = await authFail(mainDb, ip)
     if (f.locked) {
       await logAudit(mainDb, '超级口令试错过多', '超级管理员', '同一台设备连续猜错，已临时锁 10 分钟', '', '陌生人').catch(() => {})
-      return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+      return tooManyRes(c, AUTH_LOCK_MS / 1000)
     }
     return c.json({ error: '只有主账套老板口令（或现有超级口令）能改这个', code: 'bad_key', left: f.left }, 403)
   }
@@ -11324,12 +11364,12 @@ app.post('/auth/super-state', async (c) => {
   // 第 11 轮 A5：这条也能当「猜口令」的探针用，一起限流
   const ip = clientIp(c)
   const wait = await authLocked(mainDb, ip)
-  if (wait) return c.json(tooMany(wait), 429)
+  if (wait) return tooManyRes(c, wait)
   const gk = String(b.key || c.req.header('x-access-key') || '')
   const ok = (await verifyKey(mainDb, gk)) || (await verifySetting(mainDb, 'super_key', gk))
   if (!ok) {
     const f = await authFail(mainDb, ip)
-    if (f.locked) return c.json(tooMany(AUTH_LOCK_MS / 1000), 429)
+    if (f.locked) return tooManyRes(c, AUTH_LOCK_MS / 1000)
     return c.json({ error: '只有主账套老板口令或超级口令能看', code: 'bad_key', left: f.left }, 403)
   }
   await authOk(mainDb, ip)
@@ -12954,7 +12994,15 @@ app.post('/onboarding/apply', async (c) => {
   await ensureCats(db)
   const created = stampOf(b.date)
   if (await isMonthLocked(db, created.slice(0, 7))) { await onboardRelease(); return c.json({ error: '该月份已结账锁定，先解锁再填期初' }, 403) }
-  const done = { accounts: 0, term: 0, ar: 0, ap: 0, skip_ar: [], skip_ap: [], bad_ar: [], bad_ap: [] }
+  const done = { accounts: 0, term: 0, ar: 0, ap: 0, skip_ar: [], skip_ap: [], bad_ar: [], bad_ap: [], bad_acc: [] }
+
+  // 第 70 轮 B1：账户期初只认写进来的账户。以前传一个库里没有的 id（比如前端缓存了旧列表），
+  // UPDATE 命中 0 行却照样 done.accounts++，回话「账户余额 4 个」而账上一分没设。
+  let realAccIds = null
+  try {
+    const ax = await db.prepare('SELECT id FROM accounts').all()
+    realAccIds = new Set((ax.results || []).map((x) => num(x.id)))
+  } catch (e) { realAccIds = null }
 
   // 1) 账户余额：直接「设」成现在手上有多少钱（不是累加，小白好理解；再点一次不会翻倍）
   const accs = Array.isArray(b.accounts) ? b.accounts : []
@@ -12966,7 +13014,15 @@ app.post('/onboarding/apply', async (c) => {
   for (const a of accs) {
     const id = num(a && a.id)
     if (!id) continue
-    stmts.push(db.prepare('UPDATE accounts SET opening=? WHERE id=?').bind(round2(num(a && a.opening)), id))
+    if (realAccIds && !realAccIds.has(id)) continue
+    // 第 70 轮 B1：账户期初同样要认中文/千分位（「3千」「1.2万」「8,000」）。
+    // 以前直接 num()，num 只认纯数字，带单位或千分位的一律归 0，
+    // 于是「现金填 3千」被静默写成 0，用户还以为期初已经填好。
+    // parseOpenAmt 看不懂返回 null，这时保留用户原来填的（不回 0 覆盖）。
+    const _op = parseOpenAmt(a && a.opening)
+    // 第 70 轮 B1：看不懂的金额要报出来，不能「回话说设了 4 个、其实只设了 3 个」。
+    if (_op === null) { done.bad_acc.push(String((a && a.name) || ('账户 ' + id)) + '（金额「' + String((a && a.opening) == null ? '' : a.opening).trim() + '」没看懂）'); continue }
+    stmts.push(db.prepare('UPDATE accounts SET opening=? WHERE id=?').bind(_op, id))
     done.accounts++
   }
 
@@ -12990,20 +13046,28 @@ app.post('/onboarding/apply', async (c) => {
     termMap = new Map((tm.results || []).map((x) => [String(x.party), num(x.term_days)]))
     termAuto = await termAutoOn(db)
     const dt = await db.prepare("SELECT value FROM settings WHERE key='default_term'").first()
-    defTerm = num(dt && dt.value)
+    // 第 70 轮 B2：同一次开账里刚设的账期要能算到期初应收/应付的到期日。
+    // 原来只读库里旧值，而新 term 在 stmts 队列里还没入库，于是「开账时设 30 天」
+    // 算出来的到期日全是空 —— /ar-summary 退回按 created_at 比较，新账套一开账就显示「已逾期」。
+    defTerm = term > 0 ? term : num(dt && dt.value)
   } catch (e) {
     // 预读失败就退回「逐家查」的老路（慢但不会出错）
     dupArSet = null; dupApSet = null; termMap = null
     noteFail(e, '开账向导·预读')
   }
   const openDue = async (party, type) => {
+    // 客户/供应商单独签的账期优先（termMap），其次本次开账设的账期（term），再其次库里旧值。
+    // 第 70 轮 B2：以前「termAuto=开」直接走 termDue，而 termDue 读的是库里旧 default_term，
+    // 同一次提交里新设的账期还没入库，算出来的到期日就是空。现在把本次 term 作为 override 传进去。
+    const pick = (td) => addDaysIso(created, num(td)) + 'T00:00:00.000Z'
     if (termMap && !termAuto) {
       const td = termMap.get(String(party || ''))
-      if (num(td) > 0) return addDaysIso(created, num(td)) + 'T00:00:00.000Z'
-      if (defTerm > 0) return addDaysIso(created, defTerm) + 'T00:00:00.000Z'
+      if (num(td) > 0) return pick(td)
+      if (defTerm > 0) return pick(defTerm)
       return ''
     }
-    return (await termDue(db, party, created, type).catch(() => null)) || null
+    const d = (await termDue(db, party, created, type, term).catch(() => null)) || null
+    return d || null
   }
 
   // 3) 期初应收：一家一条，记成「期初应收」的单子
@@ -13058,14 +13122,18 @@ app.post('/onboarding/apply', async (c) => {
   if (done.ar) parts.push(`期初应收 ${done.ar} 家`)
   if (done.ap) parts.push(`期初应付 ${done.ap} 家`)
   // 第 16 轮 B1：没看懂的行必须说出来。以前静默丢掉，老板以为期初都填进去了。
+  // 第 70 轮 B1：账户余额「没看懂」也一并报出来 —— 以前是静默归 0 + 回话照样说「设了几个」。
   const badAll = done.bad_ar.concat(done.bad_ap)
   const badText = badAll.length
     ? `另外 ${badAll.length} 行没看懂、没写进去：${badAll.slice(0, 6).join('；')}${badAll.length > 6 ? ' …' : ''}。每行写成「名字 金额」（比如「张老板 8,000」）再提交一次。`
     : ''
+  const badAccText = done.bad_acc.length
+    ? `有 ${done.bad_acc.length} 个账户的余额没看懂、没改：${done.bad_acc.slice(0, 6).join('；')}。填纯数字就行（比如 3000 或 3,000）。`
+    : ''
   return c.json(Object.assign({ ok: true }, done, {
-    text: (parts.length ? `记好了：${parts.join('、')}。可以开始记账了。` : '这次什么都没填，先填上再点一次。') + (badText ? ' ' + badText : '') +
+    text: (parts.length ? `记好了：${parts.join('、')}。可以开始记账了。` : '这次什么都没填，先填上再点一次。') + (badText ? ' ' + badText : '') + (badAccText ? ' ' + badAccText : '') +
       (chunks > 1 ? `（这次分了 ${chunks} 批写，万一中途失败会停在第几批，再点一次会跳过已经写进去的。）` : ''),
-    warn: badText || undefined
+    warn: (badText || badAccText) || undefined
   }))
 })
 

@@ -105,6 +105,41 @@ const main = async () => {
   const dash = await get('/dashboard', { headers: H })
   ok(dash.s === 200, '/dashboard 正常', dash.s)
 
+  // 7) 第 70 轮 B1：账户余额要认中文/千分位，看不懂的要报出来（不能静默归 0 还回话说「设了几个」）
+  const accX = (await get('/accounts', { headers: H })).d.accounts || []
+  const c0 = accX[0]
+  const b0 = accX[1]
+  const w0 = accX[2]
+  const r7 = await post('/onboarding/apply', {
+    accounts: [
+      { id: c0.id, opening: '3千' },
+      { id: b0.id, opening: '1.2万' },
+      { id: w0.id, opening: '五万' },
+      { id: 987654, opening: '999' }
+    ],
+    term: 0
+  })
+  ok(r7.s === 200, '中文金额开账请求返回 200', r7.s)
+  const aX = (await get('/accounts', { headers: H })).d.accounts || []
+  ok(Number((aX.find((a) => a.id === c0.id) || {}).opening) === 3000, '「3千」认成 3000')
+  ok(Number((aX.find((a) => a.id === b0.id) || {}).opening) === 12000, '「1.2万」认成 12000')
+  ok((r7.d.bad_acc || []).length >= 1, '「五万」这类看不懂的账户余额被报出来', r7.d.bad_acc)
+  ok(r7.d.accounts === 2, '只统计真正写进去的账户（2 个中文能认的，假 id 不算）', r7.d.accounts)
+  ok(String(r7.d.text || '').indexOf('没看懂') >= 0, '回话里明确说「有账户没看懂」')
+
+  // 8) 第 70 轮 B2：同一次开账里设的账期，要能算到期初应收/应付的到期日
+  //    （以前读库里旧值，新 term 还在批里没入库 → due_date 全是空 → /ar-summary 一开账就报「已逾期」）
+  //    复用第 1 步里「同一次提交既设了 30 天账期、又导了期初应收/应付」的那批数据来验，
+  //    不再单独造新单，避免污染共享测试库的其他用例。
+  const allAr = (await get('/ar', { headers: H })).d
+  const arList1 = Array.isArray(allAr) ? allAr : allAr.rows || []
+  const mine1 = arList1.filter((x) => String(x.customer || '').indexOf(TAG) === 0 && x.item_name === '期初应收')
+  ok(mine1.length > 0, '第 1 步的期初应收还在', mine1.length)
+  ok(mine1.every((x) => String(x.due_date || '').slice(0, 10) !== ''), '期初应收都有到期日（同次提交的账期生效，不是空）', mine1.map((x) => x.customer + '→' + (x.due_date || '空')))
+  const apAll = (await get('/ap', { headers: H })).d
+  const apList1 = (Array.isArray(apAll) ? apAll : apAll.rows || []).filter((x) => String(x.supplier || '').indexOf(TAG) === 0)
+  ok(apList1.length > 0 && apList1.every((x) => String(x.due_date || '').slice(0, 10) !== ''), '期初应付也都有到期日', apList1.map((x) => x.supplier + '→' + (x.due_date || '空')))
+
   console.log(bad ? `\n${bad} 项失败` : '\n全部通过')
   process.exit(bad ? 1 : 0)
 }
