@@ -8,6 +8,7 @@ import { FIELD_CONTRACT } from './field-contract.js'
 // 第 71 轮 A1：金额输入解析的唯一入口。以前 num/numStrict/parseOpenAmt 各写一遍，
 // 「3千」「1.2万」在没走 parseOpenAmt 的接口里会变成 0 元。钱相关的输入一律走 parseMoneyInput。
 import { parseMoneyInput, round2Money } from './money.js'
+import { ENUMS, pickEnum, badEnumRes } from './enum-contract.js'
 // 第 30 轮：网页端补页面（老板屏/月度体检/结账前/客户确认/客户×月）+ 404 + PWA + 静态资源分片。
 // 单独放 web.js：index.js 已经 2.7 万行，塞进来只会让每次改动的回归成本更高。
 import { registerWeb, browserPathIsUnknown, WEB_VER } from './web.js'
@@ -113,6 +114,18 @@ app.use('*', async (c, next) => {
     try { invalidateKey(c.env.DB) } catch (e) {}
     // 第 10 轮 I5：记完一笔单，月利润缓存必须立刻作废（否则首页还显示旧利润）
     try { invalidatePL(c.env.DB) } catch (e) {}
+  }
+  // 第 73 轮 P2-3：请求体是「能解析但不是对象」的 JSON（null / 123 / "abc" / true）。
+  // readBody 打了标记，这里把 2xx 顶成 400 —— 不改 readBody 的签名，也不用改 149 处调用。
+  // 只在「本来会成功」的时候顶：已经是 4xx/5xx 的（路由自己判了缺失字段）保持原样。
+  let badBodyHit = ''
+  try { badBodyHit = c.get('badBody') || '' } catch (e) {}
+  if (badBodyHit && c.res && c.res.status >= 200 && c.res.status < 300) {
+    return c.json({
+      ok: false, code: 'bad_body',
+      error: '请求格式不对：要发一个 JSON 对象（形如 {"字段": 值}），现在发的不是对象。',
+      got: badBodyHit
+    }, 400)
   }
   const st = c.res ? c.res.status : 200
   // 500 时把「哪条统计失败了」一起记下来（noteFail 收集的），不然日志里只剩一个 500 没有原因
@@ -3372,7 +3385,12 @@ app.post('/rework', async (c) => {
   const body = await readBody(c)
   const db = c.env.DB
   await reworkTable(db)
-  const kind = RW_KIND[body.kind] ? body.kind : 'rework'
+  // 第 73 轮 P1-2：以前 kind 拼错静默当 'rework'、fault 拼错静默清空，接口照样回 ok。
+  const kk = pickEnum(body.kind, ENUMS.rw_kind, 'rework')
+  if (kk && kk.bad) return badEnumRes(c, '返工类型', ENUMS.rw_kind, kk.got)
+  const kind = kk
+  const ff = pickEnum(body.fault, ENUMS.rw_fault, '')
+  if (ff && ff.bad) return badEnumRes(c, '责任方', ENUMS.rw_fault, ff.got)
   const day = String(body.date || todayIso()).slice(0, 10)
   const mm = day.slice(0, 7)
   if (await isMonthLocked(db, mm)) return c.json({ error: `${mm} 已结账锁定，先解锁再记` }, 403)
@@ -3385,7 +3403,7 @@ app.post('/rework', async (c) => {
   if (!party && !String(body.reason || '').trim()) return c.json({ error: '至少填一个客户/供应商，或者写一句出了什么问题' }, 400)
   await db.prepare('INSERT INTO reworks (kind, date, month, party, order_id, item, qty, cost, reason, fault, fix, note, by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(kind, day, mm, party, num(body.order_id), String(body.item || ''), num(body.qty), cost,
-      String(body.reason || ''), RW_FAULT[body.fault] ? body.fault : '', String(body.fix || ''), String(body.note || ''), act(c), now()).run()
+      String(body.reason || ''), ff, String(body.fix || ''), String(body.note || ''), act(c), now()).run()
   await logAudit(db, '记' + RW_KIND[kind], party || '—', `${RW_KIND[kind]} ${moneyT(cost)} ${body.reason || ''}`, '', act(c))
   return c.json({ ok: true })
 })
@@ -4309,7 +4327,10 @@ app.post('/track-ack', async (c) => {
   const saved = await getKey(mainDb)
   const good = saved && party ? await sigBook(mainDb, c.env.BOOK, party, 'track', numTs(bx)) : ''
   if (!good || want !== good || linkExpired(bx)) return c.json({ error: '链接已失效或已过期，让老板重新发一条' }, 403)
-  const kind = b.ack === 'doubt' ? 'doubt' : 'ok'
+  // 第 73 轮 P1-2：ack 拼错以前静默当「客户确认收货」，会给老板一个假的签收。
+  const ak = pickEnum(b.ack, ENUMS.ack_kind, 'ok')
+  if (ak && ak.bad) return badEnumRes(c, '客户怎么回的', ENUMS.ack_kind, ak.got)
+  const kind = ak
   const note = String(b.note || '').slice(0, 120)
   const month = now().slice(0, 7)
   const cid = 'track:' + party + '#' + kind + '#' + now().slice(0, 10)
@@ -5056,6 +5077,12 @@ app.post('/debts', async (c) => {
     if (tN === null || tN < 0) return c.json({ error: '借多久（月）要填整数', code: 'bad_amount' }, 400)
     termR = Math.round(tN)
   }
+  // 第 73 轮 P1-2：kind / pay_kind 拼错以前被原样存进库（DEBT_KIND[b.kind] 只影响显示文案），
+  // 还款计划按 pay_kind 算，认错就把「到期还本」算成「按月付息」。这里不认识就 400。
+  const dk = pickEnum(b.kind, ENUMS.debt_kind, 'bank')
+  if (dk && dk.bad) return badEnumRes(c, '借款种类', ENUMS.debt_kind, dk.got)
+  const pk = pickEnum(b.pay_kind, ENUMS.pay_kind, 'interest')
+  if (pk && pk.bad) return badEnumRes(c, '还款方式', ENUMS.pay_kind, pk.got)
   const _acc2 = await pickAcc(db, [num(b.account_id)], [])
   if (_acc2.bad) return badAccountRes(c, _acc2.bad)
   const acc = _acc2.id
@@ -5063,7 +5090,7 @@ app.post('/debts', async (c) => {
   // 第二条失败就成了「账上有这笔债、现金没进来」。
   const st = [
     db.prepare('INSERT INTO debts (lender, kind, principal, rate, start_date, term_months, pay_kind, account_id, remark, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(String(b.lender || ''), String(b.kind || 'bank'), principal, rateR, startD, termR, String(b.pay_kind || 'interest'), acc, String(b.remark || ''), 'open', now()),
+      .bind(String(b.lender || ''), dk, principal, rateR, startD, termR, pk, acc, String(b.remark || ''), 'open', now()),
     // 第 17 轮 A8：这里原来用 last_insert_rowid()。它取的是「本连接上一条成功的 INSERT」，
     // 一旦前一条是 INSERT OR IGNORE（被忽略）或 UPDATE，就拿到旧 id —— 全仓四处对同一件事
     // 有过两套互斥写法和相反的注释，至少一半注释是错的。
@@ -5106,10 +5133,18 @@ app.patch('/debts/:id', async (c) => {
     }
     if (!(newP > 0)) return c.json({ error: '借进来多少要大于 0' }, 400)
   }
+  // 第 73 轮 P1-2：这条 PATCH 以前 kind / pay_kind / status 一个字都不校验，
+  // 发个 'apx' 就原样写进库（全仓最松的一条）。现在三个枚举都按白名单，不认识就 400。
+  const dkOld = pickEnum(b.kind, ENUMS.debt_kind, d.kind)
+  if (dkOld && dkOld.bad) return badEnumRes(c, '借款种类', ENUMS.debt_kind, dkOld.got)
+  const pkOld = pickEnum(b.pay_kind, ENUMS.pay_kind, d.pay_kind)
+  if (pkOld && pkOld.bad) return badEnumRes(c, '还款方式', ENUMS.pay_kind, pkOld.got)
+  const stOld = pickEnum(b.status, ENUMS.debt_status, d.status)
+  if (stOld && stOld.bad) return badEnumRes(c, '借款状态', ENUMS.debt_status, stOld.got)
   // 改本金必须同一条新增里把当初那笔「借进来」的流水一起改，否则账户余额和债务表当场对不上
   const st = [
     db.prepare('UPDATE debts SET lender=?, kind=?, principal=?, rate=?, start_date=?, term_months=?, pay_kind=?, remark=?, status=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
-      .bind(b.lender !== undefined ? String(b.lender) : d.lender, b.kind || d.kind, newP, b.rate !== undefined ? num(b.rate) : num(d.rate), b.start_date || d.start_date, b.term_months !== undefined ? num(b.term_months) : num(d.term_months), b.pay_kind || d.pay_kind, b.remark !== undefined ? String(b.remark) : d.remark, b.status || d.status, id, num(d.rev))
+      .bind(b.lender !== undefined ? String(b.lender) : d.lender, dkOld, newP, b.rate !== undefined ? num(b.rate) : num(d.rate), b.start_date || d.start_date, b.term_months !== undefined ? num(b.term_months) : num(d.term_months), pkOld, b.remark !== undefined ? String(b.remark) : d.remark, stOld, id, num(d.rev))
   ]
   if (pChanged) {
     st.push(db.prepare("UPDATE ledger SET amount=? WHERE id=(SELECT MIN(id) FROM ledger WHERE ref_type='debt' AND ref_id=? AND direction='in')").bind(round2(newP), id))
@@ -5179,7 +5214,11 @@ app.post('/debts/:id/repay', async (c) => {
   const _acc3 = await pickAcc(db, [num(b.account_id)], [num(d.account_id)])
   if (_acc3.bad) return badAccountRes(c, _acc3.bad)
   const acc = _acc3.id
-  const kind = b.kind === 'principal' ? 'principal' : 'interest'
+  // 第 73 轮 P1-2：以前只认 'principal'，其余（含拼错的 'principle'）一律当付息 ——
+  // 还本金记成付利息，本金余额永远不减，到期还在「欠着」。
+  const rk = pickEnum(b.kind, ENUMS.repay_kind, 'interest')
+  if (rk && rk.bad) return badEnumRes(c, '还的是本金还是利息', ENUMS.repay_kind, rk.got)
+  const kind = rk
   let capLeft = 0
   if (kind === 'principal') {
     const reps0 = (await db.prepare('SELECT * FROM debt_repays WHERE debt_id=?').bind(id).all()).results
@@ -6329,7 +6368,11 @@ app.post('/parse-import', async (c) => {
 app.post('/import-rows', async (c) => {
   const b = await readBody(c)
   const db = c.env.DB
-  const type = String(b.type || 'ar')
+  // 第 73 轮 P1-2：type 直接决定「往哪张表写、按什么规则解析」，拼错一个字
+  // （'ar_recon ' / 'apx'）以前不报错、导入 0 条还回 ok，老板以为入账了。
+  const tpI = pickEnum(b.type, ENUMS.import_type, 'ar')
+  if (tpI && tpI.bad) return badEnumRes(c, '导入的类型', ENUMS.import_type, tpI.got)
+  const type = tpI
   // 有原文就整段重解析：预览为了不撑爆响应只回 200 行，前端再拿这 200 行入账，
   // 贴 300 行时后 100 行会静默丢掉（按钮还写着「确认入账 300 条」）。原文优先，行数组只做兼容。
   let rows = []
@@ -6401,8 +6444,10 @@ const reconcileCore = async (db, type, rows) => {
 
 app.post('/reconcile', async (c) => {
   const b = await readBody(c)
-  const type = String(b.type || 'ar')
-  const rows = parseImportRows(type === 'ap' ? 'ap' : 'ar', b.text).filter((r) => r.ok)
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
+  const rows = parseImportRows(type, b.text).filter((r) => r.ok)
   return c.json(await reconcileCore(c.env.DB, type, rows))
 })
 
@@ -6531,10 +6576,16 @@ app.get('/price-anomaly', async (c) => {
 app.post('/recon-fix', async (c) => {
   const b = await readBody(c)
   const db = c.env.DB
-  const type = b.type === 'ap' ? 'ap' : 'ar'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
   const party = String(b.party || '').trim()
   const month = String(b.month || now().slice(0, 7)).slice(0, 7)
-  const mode = b.mode === 'ignore' ? 'ignore' : (b.mode === 'cut' ? 'cut' : 'add')
+  // 第 73 轮 P1-2：mode 拼错（'addd'）以前静默按 'add' 补一张单 —— 老板以为「标记处理完」，
+  // 结果账上凭空多一张应收。现在认不得就 400。
+  const md = pickEnum(b.mode, ENUMS.rw_fix_mode, 'add')
+  if (md && md.bad) return badEnumRes(c, '处理方式', ENUMS.rw_fix_mode, md.got)
+  const mode = md
   // 第 71 轮 A19：对账补记/冲减金额走 parseMoneyInput。
   const amtRaw = b.amount === undefined || b.amount === '' ? 0 : parseMoneyInput(b.amount)
   if (amtRaw === null) return c.json({ error: '金额没看懂，填数字就行（比如 8000 或 8,000）', code: 'bad_amount' }, 400)
@@ -6775,7 +6826,9 @@ app.get('/recon-conclusion', async (c) => {
 app.post('/recon-confirm', async (c) => {
   const b = await readBody(c)
   const db = c.env.DB
-  const type = b.type === 'ap' ? 'ap' : 'ar'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
   const party = String(b.party || '').trim()
   const month = (String(b.month || '').slice(0, 7)) || now().slice(0, 7)
   if (!party) return c.json({ error: '缺少单位名称' }, 400)
@@ -6882,7 +6935,9 @@ app.post('/recon-fix-batch', async (c) => {
   // 第 10 轮 B2：以前只有 opSeen（先查后写），并发两个请求都能查不到 → 都执行 → 核销两次。
   if (cidFix && !(await opClaim(db, cidFix, 'recon-fix'))) return c.json({ ok: true, dup_ok: true, done: [] })
   const fixRelease = async () => { if (cidFix) await opRelease(db, cidFix, 'recon-fix') }
-  const type = b.type === 'ap' ? 'ap' : 'ar'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
   const month = String(b.month || now().slice(0, 7)).slice(0, 7)
   const rows = Array.isArray(b.rows) ? b.rows : []
   if (!rows.length) { await fixRelease(); return c.json({ error: '没有要处理的差异' }, 400) }
@@ -8536,7 +8591,15 @@ const ensureAccounts = async (db) => {
 const readBody = async (c) => {
   let v = null
   try { v = await c.req.json() } catch (e) { return {} }
-  if (v === null || typeof v !== 'object') return {}
+  if (v === null || typeof v !== 'object') {
+    // 第 73 轮 P2-3：能解析成 JSON、但不是对象（null / 数字 / 字符串 / 布尔）。
+    // 以前一律当 {} ——「没有必填字段」的那些路由（/seal、/unseal、/restore 之类）
+    // 会照常回 ok，调用方以为自己的参数生效了，其实一个都没收到。
+    // 这里不直接 400（readBody 只返回对象，改签名要动 149 处），而是在上下文里打个标记，
+    // 由中间件把「成功」顶成 400 bad_body。下面接着返回 {}，路由照常能跑完不会 500。
+    try { c.set('badBody', typeof v + ':' + String(JSON.stringify(v)).slice(0, 24)) } catch (e) {}
+    return {}
+  }
   return v
 }
 // 记到哪个账户：用户传的 account_id 必须真实存在。
@@ -8834,8 +8897,12 @@ app.get('/categories', async (c) => {
 })
 
 app.post('/categories', async (c) => {
-  const { type, name } = await readBody(c)
-  const t = type === 'in' ? 'in' : 'out'
+  const _cb = await readBody(c)
+  const { name } = _cb
+  // 第 73 轮 P1-2：收入分类拼错以前静默建到支出分类里，月底「其他收入」莫名其妙的分类。
+  const _ct = pickEnum(_cb.type, ENUMS.flow, 'out')
+  if (_ct && _ct.bad) return badEnumRes(c, '收入还是支出分类', ENUMS.flow, _ct.got)
+  const t = _ct
   const nm = String(name || '').trim()
   if (!nm) return c.json({ error: '分类名称必填' }, 400)
   if (nm.length > 10) return c.json({ error: '名称最多 10 个字' }, 400)
@@ -13743,7 +13810,11 @@ app.post('/tax-remit', async (c) => {
   const _acc9 = await pickAcc(db, [num(body.account_id)], [])
   if (_acc9.bad) return badAccountRes(c, _acc9.bad)
   const acc = _acc9.id
-  const kindT = TAX_REMIT_TEXT(body.kind)
+  // 第 73 轮 P1-2：kind 拼错以前静默记成「其他税」（TAX_REMIT_TEXT 兜底到 other），
+  // 税费台账里税种串了，报税时对不上。现在认不得就 400。
+  const tk = pickEnum(body.kind, ENUMS.tax_kind, 'other')
+  if (tk && tk.bad) return badEnumRes(c, '税种', ENUMS.tax_kind, tk.got)
+  const kindT = TAX_REMIT_TEXT(tk)
   const note = String(body.remark || '').trim().slice(0, 60) || (kindT + '上缴')
   const inv = invOf(body.inv)
   let lid = 0
@@ -17412,7 +17483,9 @@ app.post('/party-terms', async (c) => {
   const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要填单位名' }, 400)
-  const kind = (b.kind === 'ap' ? 'ap' : 'ar')
+  const kd = pickEnum(b.kind, ENUMS.party_kind, 'ar')
+  if (kd && kd.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, kd.got)
+  const kind = kd
   const term = Math.max(0, Math.min(365, num(b.term_days)))
   const cycle = Math.max(0, Math.min(365, num(b.recon_cycle)))
   const rday = Math.max(0, Math.min(28, num(b.recon_day)))  // 每月几号发对账单（0=不设）
@@ -18154,8 +18227,12 @@ app.get('/term-advice', async (c) => {
 app.post('/term-advice/apply', async (c) => {
   const db = c.env.DB
   const b = await readBody(c)
-  const type = b.type === 'ap' ? 'ap' : 'ar'
-  const mode = b.mode === 'all' ? 'all' : 'tighten'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
+  const md = pickEnum(b.mode, ENUMS.term_mode, 'tighten')
+  if (md && md.bad) return badEnumRes(c, '应用范围', ENUMS.term_mode, md.got)
+  const mode = md
   const fixOpen = !!b.fix_open
   const adv = await termAdvise(db, type)
   let want = (adv.rows || []).filter((r) => (mode === 'all' ? r.action !== 'ok' : r.action === 'tighten'))
@@ -18259,7 +18336,9 @@ app.post('/dunning-log', async (c) => {
   const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写清楚催的是哪一家' }, 400)
-  const type = b.type === 'ap' ? 'ap' : 'ar'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
   const pdate = toIsoDate(b.promise_date) || null
   await db.prepare('INSERT INTO dunning_log (party,type,channel,note,promise_date,created_at) VALUES (?,?,?,?,?,?)')
     .bind(party, type, String(b.channel || '微信').slice(0, 10), String(b.note || '').slice(0, 100), pdate, now()).run()
@@ -18598,7 +18677,9 @@ app.post('/statement-ack', async (c) => {
   const mainDb = (c.env.ENV_ALL && c.env.ENV_ALL.DB) || c.env.DB
   const saved = await getKey(mainDb)
   const b = await readBody(c)
-  const type = b.type === 'ap' ? 'ap' : 'ar'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
   const party = String(b.party || '').trim()
   const month = String(b.month || '').slice(0, 7) || now().slice(0, 7)
   // 第 13 轮 A1：POST 以前校验不带 exp，且前端提交的 body 里没有 x → linkExpired('') 恒真，
@@ -18608,7 +18689,9 @@ app.post('/statement-ack', async (c) => {
   if (!good || String(b.t || '') !== good || linkExpired(bx)) return c.json({ error: '链接已失效或已过期，请让老板重新发一次' }, 403)
   // 第 23 轮 C7：客户想说一句话（「这 3 万下周五给你」）以前只能点「有几笔对不上」——
   // 老板看到「对账有争议」，其实一分钱不差。现在多一种 ack='note'：账照收，另有话说。
-  const ack = b.ack === 'doubt' ? 'doubt' : (b.ack === 'note' ? 'note' : 'ok')
+  const ak = pickEnum(b.ack, ENUMS.ack_kind, 'ok')
+  if (ak && ak.bad) return badEnumRes(c, '对账回执', ENUMS.ack_kind, ak.got)
+  const ack = ak
   // 第 12 轮 A5：POST 以前不防重放——同一条链接可以反复提交，每次都插一条 statement_log，
   // 「对方确认了 3 次」的假记录堆起来。现在同 party+month+type 的确认链接只能提交一次（提交后令牌作废）。
   // 第 19 轮 B2：以前 cid 里只有 party+type+month → 客户先点「有几笔对不上」，
@@ -18711,7 +18794,9 @@ app.post('/statement-log', async (c) => {
   const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写清楚发给哪一家' }, 400)
-  const type = b.type === 'ap' ? 'ap' : 'ar'
+  const tp = pickEnum(b.type, ENUMS.party_kind, 'ar')
+  if (tp && tp.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, tp.got)
+  const type = tp
   // 同一天同一家同一个月只记一条（连点两次、或先「话术」再「打印页」不该记两笔）
   const dup = await db.prepare("SELECT id FROM statement_log WHERE party=? AND type=? AND substr(created_at,1,10)=? AND COALESCE(month,'')=? LIMIT 1")
     .bind(party, type, now().slice(0, 10), String(b.month || '').slice(0, 7)).first().catch(() => null)
@@ -18726,7 +18811,9 @@ app.post('/statement-log/:id/ack', async (c) => {
   const db = c.env.DB
   const id = num(c.req.param('id'))
   const b = await readBody(c)
-  const ack = b.ack === 'doubt' ? 'doubt' : (b.ack === 'ok' ? 'ok' : '')
+  const ak = pickEnum(b.ack, ENUMS.ack_kind, '')
+  if (ak && ak.bad) return badEnumRes(c, '对账回执', ['ok', 'doubt'], ak.got)
+  const ack = ak
   if (!ack) return c.json({ error: '要选「确认」或「有异议」' }, 400)
   const row = await db.prepare('SELECT * FROM statement_log WHERE id=?').bind(id).first()
   if (!row) return c.json({ error: '这条记录不存在' }, 404)
@@ -18736,7 +18823,7 @@ app.post('/statement-log/:id/ack', async (c) => {
   // 有异议的自动记一条催款，别让它躺在记录里
   if (ack === 'doubt') {
     await db.prepare('INSERT INTO dunning_log (party,type,channel,note,promise_date,created_at) VALUES (?,?,?,?,?,?)')
-      .bind(row.party, row.type === 'ap' ? 'ap' : 'ar', '对账单', '对方说对账单对不上' + (b.note ? '：' + String(b.note).slice(0, 40) : ''), null, now()).run()
+      .bind(row.party, ENUMS.party_kind.includes(row.type) ? row.type : 'ar', '对账单', '对方说对账单对不上' + (b.note ? '：' + String(b.note).slice(0, 40) : ''), null, now()).run()
   }
   return c.json({ ok: true, ack })
 })
@@ -23362,7 +23449,9 @@ app.post('/profiles', async (c) => {
   const b = await readBody(c)
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '单位名称不能空着' }, 400)
-  const kind = b.kind === 'ap' ? 'ap' : 'ar'
+  const kd = pickEnum(b.kind, ENUMS.party_kind, 'ar')
+  if (kd && kd.bad) return badEnumRes(c, '应收还是应付', ENUMS.party_kind, kd.got)
+  const kind = kd
   const contact = String(b.contact || '').trim().slice(0, 30)
   const phone = String(b.phone || '').trim().slice(0, 30)
   const addr = String(b.addr || '').trim().slice(0, 100)
@@ -25190,8 +25279,13 @@ app.post('/invoice-skip', async (c) => {
 })
 
 app.post('/invoices', async (c) => {
-  const { type, no, party, amount, tax, date, remark, order_id } = await readBody(c)
-  const t = type === 'in' ? 'in' : 'out'
+  const _ib = await readBody(c)
+  const { no, party, amount, tax, date, remark, order_id } = _ib
+  // 第 73 轮 P1-2：进项/销项拼错以前静默当销项 —— 进项发票记成销项，
+  // 税金台账的抵扣方向整个反了。前端只会发 'in'/'out'，收紧不影响现网。
+  const _it = pickEnum(_ib.type, ENUMS.inv_type, 'out')
+  if (_it && _it.bad) return badEnumRes(c, '进项还是销项', ENUMS.inv_type, _it.got)
+  const t = _it
   const pt = String(party || '').trim()
   if (!pt) return c.json({ error: t === 'out' ? '客户名称必填' : '供应商名称必填' }, 400)
   // 第 71 轮 A30：开票金额/税额走 parseMoneyInput（'8千' 以前 num→0，直接被「金额必须大于 0」挡掉）
@@ -25610,7 +25704,19 @@ app.post('/bank-import', async (c) => {
   const parsed = parseBankSmart(text)
   const rows = parsed.rows
   if (!rows.length) return c.json({ error: '没解析出流水。可以直接粘贴微信/支付宝/银行导出的 CSV 原文（有表头那种），或者「日期,收/付,金额,摘要」一行一笔' }, 400)
-  const acc = num(account_id) || 0
+  // 第 73 轮 P2-4：account_id 以前是 num(id)||0 —— 传个已删账户的 id、或干脆传个 'abc'，
+  // 都悄悄变成 0（=不归档），流水照样进库，只是摘要里少个「[账户N]」；传错的账户还以为归上了。
+  // 这里：不传 = 0（不指定，认领时再选）；传了就必须是真实存在的账户，否则 400。
+  let acc = 0
+  if (account_id !== undefined && account_id !== null && String(account_id).trim() !== '') {
+    const accId = numStrict(account_id)
+    if (accId === null || !Number.isInteger(accId) || accId <= 0) {
+      return c.json({ error: '账户填得不对，请重新选一个账户', code: 'bad_account', account_id }, 400)
+    }
+    const accOk = await db.prepare('SELECT 1 AS x FROM accounts WHERE id=?').bind(accId).first()
+    if (!accOk) return badAccountRes(c, accId)
+    acc = accId
+  }
   // 同一份账单文件重复导入会变成两倍流水、认领两次就是两倍收款。按文件内容记一笔指纹拦住。
   // （只拦「同一个文件」，不同文件里金额相同的两笔照常入账。）
   const fpKey = 'bankf_' + fnv1a(String(text || '')).toString(36) + '-' + String(String(text || '').length).toString(36)
@@ -25710,11 +25816,10 @@ app.get('/bank-flows', async (c) => {
 //      以前是先查后写，双击两次都读到 NULL，同一笔钱认领两次，paid 直接翻倍；
 //   ② 记流水时带「不超单据金额」的条件，条件不成立就一条都不写；
 //   ③ 日期落在已结账的月份 → 直接拒，不能再往归档月份里塞流水。
-async function bankMatch(db, bf, target_type, target_id, category, account_id) {
+// 第 73 轮 P1-1：这里以前直接 pickAcc 后写 badAccountRes(c, …)，但 c 根本不是本函数参数 ——
+// 传一个不存在的 account_id 会 ReferenceError 500，而不是 400。改成由调用方先校验好再传 acc id。
+async function bankMatch(db, bf, target_type, target_id, category, acc) {
   if (bf.matched_type) return { error: '这笔已经认领过了' }
-  const _acc18 = await pickAcc(db, [num(account_id)], [])
-  if (_acc18.bad) return badAccountRes(c, _acc18.bad)
-  const acc = _acc18.id
   const amt = num(bf.amount)
   if (amt <= 0) return { error: '这笔流水金额不对' }
   const day = String(bf.date || '').slice(0, 10)
@@ -25776,11 +25881,17 @@ async function bankMatch(db, bf, target_type, target_id, category, account_id) {
 // 认领：把一笔流水登记成「某张应收的收款 / 某笔应付的付款 / 一笔支出」
 app.post('/bank-flows/:id/match', async (c) => {
   const id = c.req.param('id')
-  const { target_type, target_id, category, account_id } = await readBody(c)
+  const _mb = await readBody(c)
+  const { target_id, category } = _mb
   const db = c.env.DB
+  const tt = pickEnum(_mb.target_type, ENUMS.bank_target, '')
+  if (tt && tt.bad) return badEnumRes(c, '认领到哪类账', ENUMS.bank_target, tt.got)
+  if (!tt) return c.json({ error: '要说明认领到哪类账（应收/应付/支出）', code: 'bad_enum', accepts: ENUMS.bank_target }, 400)
+  const _accM = await pickAcc(db, [num(_mb.account_id)], [])
+  if (_accM.bad) return badAccountRes(c, _accM.bad)
   const bf = await db.prepare('SELECT * FROM bank_flows WHERE id=?').bind(id).first()
   if (!bf) return c.json({ error: '流水不存在' }, 404)
-  const r = await bankMatch(db, bf, target_type, target_id, category, account_id)
+  const r = await bankMatch(db, bf, tt, target_id, category, _accM.id)
   if (r.error) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
 })
@@ -25790,6 +25901,8 @@ app.post('/bank-auto-match', async (c) => {
   const db = c.env.DB
   const b = await readBody(c)
   const apply = b.apply === true
+  const _accA = await pickAcc(db, [num(b.account_id)], [])
+  if (_accA.bad) return badAccountRes(c, _accA.bad)
   const flows = (await db.prepare('SELECT * FROM bank_flows WHERE matched_type IS NULL ORDER BY date DESC, id DESC LIMIT 200').all()).results || []
   if (!flows.length) {
     const all = await db.prepare('SELECT COUNT(*) n FROM bank_flows').first().catch(() => ({ n: 0 }))
@@ -25830,7 +25943,7 @@ app.post('/bank-auto-match', async (c) => {
       alts: scored.slice(1, 4).map((x) => ({ kind: x.d.kind, id: num(x.d.id), party: x.d.party, left: round2(num(x.d.amount) - num(x.d.paid) - num(x.d.wo)), sc: x.sc }))
     }
     if (apply && conf === 'high' && item.target) {
-      const r = await bankMatch(db, f, item.target.kind, item.target.id, '', b.account_id)
+      const r = await bankMatch(db, f, item.target.kind, item.target.id, '', _accA.id)
       if (r.ok) { applied++; item.done = true }
       else item.err = r.error
     }

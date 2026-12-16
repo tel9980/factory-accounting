@@ -114,7 +114,20 @@ const run = async () => {
     ['预付摊销月数 months=x', '/prepaids', { name: '健壮租金', total: 1200, months: 'x', start_date: TODAY }, 'bad_amount'],
     ['借款年利率 rate=x', '/debts', { lender: '健壮银行', principal: 100000, rate: 'x', start_date: TODAY }, 'bad_amount'],
     ['账户类型 kind=zzz', '/accounts', { name: '健壮户', kind: 'zzz' }, 'bad_enum'],
-    ['账户期初 -100 亿', '/accounts', { name: '健壮户2', opening: -10000000000 }, 'bad_amount']
+    ['账户期初 -100 亿', '/accounts', { name: '健壮户2', opening: -10000000000 }, 'bad_amount'],
+    // 第 73 轮 P1-2：这些以前「不是 A 就当 B」，拼错就静默记成默认那一类
+    ['返工类型 kind=rwrok', '/rework', { party: '健壮丙', cost: 100, kind: 'rwrok', date: TODAY }, 'bad_enum'],
+    ['返工责任 fault=xx', '/rework', { party: '健壮丙', cost: 100, fault: 'xx', date: TODAY }, 'bad_enum'],
+    ['借款种类 kind=bankk', '/debts', { lender: '健壮钱庄', principal: 50000, kind: 'bankk', start_date: TODAY }, 'bad_enum'],
+    ['还款方式 pay_kind=xx', '/debts', { lender: '健壮钱庄', principal: 50000, pay_kind: 'xx', start_date: TODAY }, 'bad_enum'],
+    ['税种 kind=vatx', '/tax-remit', { amount: 100, kind: 'vatx', date: TODAY }, 'bad_enum'],
+    ['发票 type=inn 拼错成销项', '/invoices', { type: 'inn', party: '健壮客户', amount: 1000, date: TODAY }, 'bad_enum'],
+    ['收支分类 type=inn', '/categories', { type: 'inn', name: '健壮分类' }, 'bad_enum'],
+    ['对账差异方式 mode=addd', '/recon-fix', { type: 'ar', party: '健壮客户', month: TODAY.slice(0, 7), mode: 'addd', amount: 100 }, 'bad_enum'],
+    ['对账 type=apx（拼错方向）', '/reconcile', { type: 'apx', text: '' }, 'bad_enum'],
+    ['批量导入 type=zzz', '/import-rows', { type: 'zzz', text: '甲,100' }, 'bad_enum'],
+    ['银行认领 target_type=xxx', '/bank-flows/1/match', { target_type: 'xxx', target_id: 1 }, 'bad_enum'],
+    ['银行认领 account_id=99993', '/bank-flows/1/match', { target_type: 'order', target_id: 1, account_id: 99993 }, 'bad_account']
   ]
   for (const [label, p, body, wantCode] of enumCases) {
     const r = await call('POST', p, body)
@@ -133,7 +146,12 @@ const run = async () => {
     ['预收 type=out（老字段名）', '/advances', { party: '健壮测试戊', amount: 200, type: 'out', date: TODAY }],
     ['预付 12 个月', '/prepaids', { name: '健壮租金2', total: 1200, months: 12, start_date: TODAY }],
     ['借款利率填 4.35%', '/debts', { lender: '健壮银行2', principal: 100000, rate: '4.35%', term_months: 12, start_date: TODAY }],
-    ['账户正常开', '/accounts', { name: '健壮户3', kind: 'cash', opening: 5000 }]
+    ['账户正常开', '/accounts', { name: '健壮户3', kind: 'cash', opening: 5000 }],
+    // 第 73 轮 P1-2：枚举「不传」必须仍按默认值走（收紧不能把默认用法挡住）
+    ['返工不传 kind（默认返工）', '/rework', { party: '健壮丁', cost: 50, date: TODAY }],
+    ['借款不传 kind/pay_kind（默认银行/按期付息）', '/debts', { lender: '健壮银行3', principal: 20000, start_date: TODAY }],
+    ['税种不传（默认其他税）', '/tax-remit', { amount: 50, date: TODAY }],
+    ['发票不传 type（默认销项）', '/invoices', { party: '健壮客户2', amount: 800, date: TODAY }]
   ]
   for (const [label, p, body] of goodCases) {
     const r = await call('POST', p, body)

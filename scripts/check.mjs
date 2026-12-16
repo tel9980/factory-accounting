@@ -1602,6 +1602,44 @@ console.log('\n[5.12] 读请求体统一走 readBody()（body=null 不许 500）
     '扫描器抓不出 c.req.json() —— 门禁失效，先修 check.mjs 里的 scanRawBody')
 }
 
+// ── 5.13 写接口的枚举字段不许「不是 A 就当 B」 ──
+// 第 73 轮 P1-2：`b.type === 'ap' ? 'ap' : 'ar'`、`RW_KIND[b.kind] ? b.kind : 'rework'`
+// 这类写法拼错一个字不报错，直接按默认值记进账（应付记成应收、付息记成还本、
+// 进项票记成销项），接口还回 ok。规则：写接口的枚举字段必须走 pickEnum()，
+// 传了不认识的一律 400 code:'bad_enum'。读接口（GET）不在此列。
+console.log('\n[5.13] 写接口枚举字段不许静默归一（拼错要 400，不能记成别的）')
+{
+  const { scanSilentEnum } = await import('./lib/enum-scan.mjs')
+  const enumBad = scanSilentEnum(beSrc)
+  const lines = enumBad.map((r) => `${r.method} ${r.path}（${r.hits.length} 处：${r.hits[0]}）`)
+  say(enumBad.length === 0,
+    '写接口的枚举字段都走白名单了（拼错会 400，不会静默记成另一类）',
+    `这些写接口还在用「不是 A 就当 B」的写法，枚举拼错会静默记进账：\n      ${lines.join('\n      ')}\n    → 改用 backend/enum-contract.js 的 pickEnum() + badEnumRes()`)
+  // 扫描器自证：故意写一段错的必须抓得到，且 GET 不该被抓（读操作归一无害）
+  const probe = scanSilentEnum(
+    "app.post('/x', async (c) => {\n  const type = b.type === 'ap' ? 'ap' : 'ar'\n})\n\n" +
+    "app.get('/y', async (c) => {\n  const type = b.type === 'ap' ? 'ap' : 'ar'\n})\n")
+  say(probe.length === 1 && probe[0].method === 'POST',
+    '枚举扫描器自证：写接口写错能抓出、读接口不误报',
+    '扫描器判定不对（应只抓 POST 那一条）—— 门禁失效，先修 scripts/lib/enum-scan.mjs')
+}
+
+// ── 5.14 收了 account_id 就必须校验账户存在（P1-1）──
+// 账户 id 是个外键：传 99993 以前会原样写进账、或者被 num()||0 归到「未分账户」，
+// 报表按账户一分账就少一块，还查不出是哪张单。规则：写接口读了 account_id 必须调 pickAcc()。
+console.log('\n[5.14] 写接口收 account_id 必须校验账户存在（不能静默归 0 / 写个不存在的户头）')
+{
+  const { scanAccountId, ACCOUNT_ALLOW } = await import('./lib/enum-scan.mjs')
+  const accBad = scanAccountId(beSrc)
+  say(accBad.length === 0,
+    `所有收 account_id 的写接口都校验了账户存在（白名单 ${ACCOUNT_ALLOW.length} 条）`,
+    `这些写接口读了 account_id 却没调 pickAcc()，传个不存在的账户会写进账：\n      ${accBad.map((r) => r.method + ' ' + r.path).join('\n      ')}\n    → 加 const _acc = await pickAcc(db, [num(b.account_id)], []); if (_acc.bad) return badAccountRes(c, _acc.bad)`)
+  const probe = scanAccountId("app.post('/x', async (c) => {\n  const b = await readBody(c)\n  const acc = num(b.account_id) || 0\n})")
+  say(probe.length === 1,
+    '账户门禁自证：不校验的写法能抓出',
+    '账户门禁抓不出「读了 account_id 却没 pickAcc」—— 门禁失效，先修 scanAccountId')
+}
+
 // ── 收尾 ──
 if (warn.length) { console.log('\n⚠️ 提醒（不拦）：'); for (const w of warn) console.log('   · ' + w) }
 if (bad.length) { console.log(`\n❌ 有 ${bad.length} 个问题，修完再部署\n`); process.exit(1) }
