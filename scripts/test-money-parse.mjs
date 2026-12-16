@@ -1,10 +1,13 @@
-// 三套金额解析器必须给出同一张真值表 —— 后端 parseMoneyInput、手机看账台 numOf、电脑看账台 pcNum。
+// 四套金额解析器必须给出同一张真值表 —— 后端 parseMoneyInput、手机看账台 numOf、电脑看账台 pcNum、小程序 toAmount。
 //
 // 为什么要这么守：第 71 轮发现同一个输入在前端被判「看不懂」、在后端却被正确解析。
 // 老板在手机上填「1.2万」→ 页面提示「填个正常数字（比如 50000）」，可他填的没错；
 // 换到电脑上同样填「1.2万」又能过。这种「同一个数，两个地方两种说法」比算错还让人没法信。
-// 三份实现是分处三个文件（backend/money.js / backend/desk_client.js / backend/pc_client.js），
-// 谁改一份都容易忘另两份 —— 所以这里把它们都取出来，喂同一张表，逐个比。
+// 四份实现分处四个文件（backend/money.js / backend/desk_client.js / backend/pc_client.js /
+// frontend/pages/index/index.js），谁改一份都容易忘其他几份 —— 所以这里把它们都取出来，喂同一张表，逐个比。
+//
+// 第 71 轮补：小程序 toAmount 原来只认「万」，填「3千」在手机上被拦、后端却认 —— 同一个数
+// 两个地方两种说法。现在也纳入对拍。
 //
 // 纯离线：只读文件 + new Function，不联网、不依赖服务。登记在 scripts/run-all.mjs 的 OFFLINE 里。
 
@@ -81,12 +84,29 @@ const CASES = [
   ['1,0000', 10000]
 ]
 
-console.log('\n金额解析真值表（后端 parseMoneyInput / desk numOf / pc pcNum 必须一致）\n')
+console.log('\n金额解析真值表（后端 parseMoneyInput / desk numOf / pc pcNum / 小程序 toAmount 必须一致）\n')
+
+// 小程序那个不是 export const 字符串，是 Page 对象上的一个方法：从源文件里按方法体抠出来。
+function loadMiniToAmount() {
+  const src = fs.readFileSync(path.join(ROOT, 'frontend/pages/index/index.js'), 'utf8')
+  const i = src.indexOf('toAmount(v) {')
+  if (i < 0) throw new Error('frontend/pages/index/index.js 里找不到 toAmount(v) {')
+  let depth = 0
+  let j = src.indexOf('{', i)
+  for (; j < src.length; j++) {
+    if (src[j] === '{') depth++
+    else if (src[j] === '}') { depth--; if (!depth) break }
+  }
+  const body = src.slice(src.indexOf('{', i) + 1, j)
+  // eslint-disable-next-line no-new-func
+  return new Function('v', body)
+}
 
 const impls = [
   ['后端 parseMoneyInput', parseMoneyInput],
   ['手机看账台 numOf', loadClientFn('backend/desk_client.js', 'DESK_JS', 'numOf')],
-  ['电脑看账台 pcNum', loadClientFn('backend/pc_client.js', 'PC_JS', 'pcNum')]
+  ['电脑看账台 pcNum', loadClientFn('backend/pc_client.js', 'PC_JS', 'pcNum')],
+  ['小程序 toAmount', loadMiniToAmount()]
 ]
 
 for (const [label, fn] of impls) {
@@ -104,13 +124,17 @@ for (const [label, fn] of impls) {
 
 // 再确认三套之间两两一致（防止「都错得一样」被上面漏掉：上面已经钉了期望值，这里只是加一道显式对拍）
 {
-  const [a, b, c] = impls.map((x) => x[1])
+  const fns = impls.map((x) => x[1])
+  const names = impls.map((x) => x[0])
   let diff = 0
   for (const [input] of CASES) {
-    const va = a(input), vb = b(input), vc = c(input)
-    if (va !== vb || vb !== vc) { diff++; no('三方对拍不一致：' + JSON.stringify(input) + ' → 后端 ' + JSON.stringify(va) + ' / desk ' + JSON.stringify(vb) + ' / pc ' + JSON.stringify(vc)) }
+    const vals = fns.map((f) => f(input))
+    if (vals.some((v) => v !== vals[0])) {
+      diff++
+      no('多方对拍不一致：' + JSON.stringify(input) + ' → ' + names.map((n, k) => n + ' ' + JSON.stringify(vals[k])).join(' / '))
+    }
   }
-  if (!diff) ok('三方对拍一致（' + CASES.length + ' 个用例）')
+  if (!diff) ok('四方对拍一致（' + CASES.length + ' 个用例）')
 }
 
 console.log('')

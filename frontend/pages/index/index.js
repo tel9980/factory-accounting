@@ -370,18 +370,38 @@ Page({
     head_title: '', head_note: '', head_phone: '', head_addr: '', head_bank: '', collect_min: '', dun_for: '', dun_log: null, dfx: null, dfx_text: '', dsum: null, dsum_text: '', dy: null, dy_year: '', st_log: null,
   },
   newCid() { return String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8) },
-  // 金额解析：把「8,000」「8000元」「1.2万」都认成数字；认不出来返回 null。
+  // 金额解析：把「8,000」「8000元」「1.2万」「3千」「8百」「3万5」都认成数字；认不出来返回 null。
   // 以前直接用 Number()：从微信聊天里复制「8,000」粘进来 → NaN → 后端归 0，
   // 于是她填了金额却收到「客户和金额必填」，或者成本静默变 0、毛利显示 100%。
+  // 第 71 轮 P1-4：以前只认「万」，可手机上填「3千」后端是认的 —— 同一个人在手机上被拦、
+  // 在电脑上却能过。现在四套实现（后端 parseMoneyInput / 网页 W / 电脑 pcNum / 这里）
+  // 用同一张真值表，scripts/test-money-parse.mjs 对拍，谁改一份忘了其他就红。
   toAmount(v) {
-    const raw = String(v === null || v === undefined ? '' : v).trim()
-    if (!raw) return null
-    const s2 = raw.replace(/[,，\s]/g, '').replace(/元|块|人民币|¥/g, '')
-    const m = s2.match(/^(-?\d+(?:\.\d+)?)(万)?$/)
-    if (!m) return null
-    const n = Number(m[1]) * (m[2] ? 10000 : 1)
-    if (!Number.isFinite(n)) return null
-    return Math.round(n * 100) / 100
+    const t = String(v === null || v === undefined ? '' : v).trim()
+      .replace(/[¥￥]/g, '').replace(/(元|块钱|块|人民币)$/g, '').trim()
+    if (!t) return null
+    let m
+    // 「1.2万」「3万5」= 35000：万后面跟的数字按千/百/十/个左对齐补零（口头「三万五」是三万五千）
+    if ((m = t.match(/^(-?\d+(?:\.\d+)?)\s*万\s*(\d{0,4})$/))) {
+      const neg = m[1].charAt(0) === '-'
+      const head = Math.abs(Number(m[1])) * 10000
+      const tail = m[2] ? Number(m[2]) * Math.pow(10, 4 - m[2].length) : 0
+      const v0 = (neg ? -1 : 1) * (head + tail)
+      return Number.isFinite(v0) ? Math.round(v0 * 100) / 100 : null
+    }
+    if ((m = t.match(/^(-?\d+(?:\.\d+)?)\s*千$/))) {
+      const v1 = Number(m[1]) * 1000
+      return Number.isFinite(v1) ? Math.round(v1 * 100) / 100 : null
+    }
+    if ((m = t.match(/^(-?\d+(?:\.\d+)?)\s*百$/))) {
+      const v2 = Number(m[1]) * 100
+      return Number.isFinite(v2) ? Math.round(v2 * 100) / 100 : null
+    }
+    // 千分位只认「逗号后正好三位」，其余逗号/空白直接删
+    const s2 = t.replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(/[,，\s]/g, '')
+    if (!/^-?\d+(?:\.\d+)?$/.test(s2)) return null
+    const n = Number(s2)
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : null
   },
   // 第 11 轮 C5：台账里的数量/单价/金额以前一律 `Number(x) || 0`：
   // 「1,200」「8,000 元」这种写法在 Number 下是 NaN → 静默记成 0，
