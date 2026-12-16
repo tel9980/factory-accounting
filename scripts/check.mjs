@@ -1335,6 +1335,34 @@ console.log('\n[5.9] 链接有效期用时间戳解析器（numTs），不用金
   say(badTs.length === 0, '链接有效期全部走 numTs（时间戳），没有误用金额解析器 num', badTs.join('；'))
 }
 
+// ── 5.11 同一路由里「先调用、后声明」的 const（TDZ → 接口 500）──
+// 第 71 轮 A21 踩的：/payables/:id/pay 里把金额校验插到了 `const payRelease = ...` 上面，
+// 空金额时调用未初始化的 const → ReferenceError → 500 server_error。
+// 这类错不报业务错、不崩服务，只是那一个接口 500；5xx 扫描也是「有 5xx 才报」，
+// 没人拿空 body 去点的话永远发现不了。所以在静态检查里钉住。
+console.log('\n[5.11] 同路由内不许「先调用后声明」（const 的 TDZ 会变成 500）')
+{
+  const WRITE = /app\.(post|patch|put)\(\s*'([^']+)'/g
+  const ANY = /app\.(get|post|patch|put|delete|all|use|route)\(\s*['"]/g
+  const bounds = []
+  let ab
+  while ((ab = ANY.exec(beSrc))) bounds.push(ab.index)
+  const nextB = (i) => { for (const x of bounds) if (x > i) return x; return beSrc.length }
+  const tdz = []
+  let wm
+  while ((wm = WRITE.exec(beSrc))) {
+    const code = beSrc.slice(wm.index, nextB(wm.index))
+    for (const dm of code.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=/g)) {
+      const name = dm[1]
+      // 前面不能是 . 或标识符字符 —— 否则 `.all(` / `.map(` 这种成员调用会被误判
+      const use = code.search(new RegExp('(?<![.\\w$])' + name + '\\s*\\('))
+      if (use >= 0 && use < dm.index) tdz.push(`${wm[1].toUpperCase()} ${wm[2]}：${name} 在第 ${use} 个字符就被调用，但第 ${dm.index} 个字符才声明`)
+    }
+  }
+  say(tdz.length === 0, '没有「先调用后声明」的 const（不会因此 500）',
+    `这些路由先调用了还没声明的 const，会抛 ReferenceError → 500：${tdz.join('；')}`)
+}
+
 // ── 6. 页面绑定和方法重名（README 227/229 两个 bug 都出在这）──
 console.log('\n[6] 页面绑定')
 const dupFn = []
@@ -1503,6 +1531,19 @@ for (const [f, name] of [['backend/desk_client.js', 'DESK_JS'], ['backend/pc_cli
   } catch (e) {
     warn.push('wx:key 检查没跑成：' + e.message)
   }
+}
+
+// ── 5.10 收金额的写接口不许再用宽松 num() ──
+// 第 71 轮：干净库跑闭环时发现「3千」被 num() 解析成 0，接口回 ok、账上记 0 元。
+// 这类错不报错、不崩，只是数字悄悄变 0 —— 最贵也最难查。
+// 规则只有一份：scripts/lib/money-scan.mjs（check 和 test-money-input 都用它）。
+console.log('\n[5.10] 金额输入统一走 parseMoneyInput（不许 num() 静默变 0）')
+{
+  const { scanLenientMoney } = await import('./lib/money-scan.mjs')
+  const moneyBad = scanLenientMoney(beSrc)
+  say(moneyBad.length === 0,
+    '所有收金额的写接口都走 parseMoneyInput（「3千」「1.2万」不会再变成 0）',
+    `这些写接口还在用 num() 解析用户填的金额，会被静默当成 0：${moneyBad.map((x) => x.method + ' ' + x.path + ' → ' + x.fields.join(',')).join('；')}。改成 parseMoneyInput() 并判 null → 400 code:'bad_amount'`)
 }
 
 // ── 收尾 ──

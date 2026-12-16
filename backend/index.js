@@ -5,6 +5,9 @@ import { STAFF_WRITE_OK } from './perm-rules.mjs'
 // 生产只记不拦（老版本小程序装在用户手机上强更不了），CI 里 STRICT_FIELDS=1 直接 400。
 import { installFieldGuard } from './field-guard.js'
 import { FIELD_CONTRACT } from './field-contract.js'
+// 第 71 轮 A1：金额输入解析的唯一入口。以前 num/numStrict/parseOpenAmt 各写一遍，
+// 「3千」「1.2万」在没走 parseOpenAmt 的接口里会变成 0 元。钱相关的输入一律走 parseMoneyInput。
+import { parseMoneyInput, round2Money } from './money.js'
 // 第 30 轮：网页端补页面（老板屏/月度体检/结账前/客户确认/客户×月）+ 404 + PWA + 静态资源分片。
 // 单独放 web.js：index.js 已经 2.7 万行，塞进来只会让每次改动的回归成本更高。
 import { registerWeb, browserPathIsUnknown, WEB_VER } from './web.js'
@@ -2825,7 +2828,10 @@ app.post('/material-moves', async (c) => {
   const kind = String(body.kind || 'in') === 'out' ? 'out' : 'in'
   const qty = round2(num(body.qty))
   if (qty <= 0) { await mmRelease(); return c.json({ error: '数量要大于 0' }, 400) }
-  const price = round2(num(body.price))
+  // 第 71 轮 A13：进货单价走 parseMoneyInput（'1.2万' 进一台设备很常见）。
+  const priceRaw = body.price === undefined || body.price === '' ? 0 : parseMoneyInput(body.price)
+  if (priceRaw === null) { await mmRelease(); return c.json({ error: '单价没看懂，填数字就行（比如 12.5 或 1.2万）', code: 'bad_amount' }, 400) }
+  const price = round2(priceRaw)
   // 日期填错不能悄悄落今天：以前 toIsoDate 解析不出来就落今天，
   // 用户以为记的是 3 月 5 日，账上却是今天 —— 月度报表会差一笔。
   const badDM = badDate(body.date)
@@ -2856,7 +2862,10 @@ app.post('/material-moves', async (c) => {
     const lp = await db.prepare("SELECT price FROM material_moves WHERE material=? AND kind='in' AND price>0 ORDER BY date DESC, id DESC LIMIT 1").bind(name).first()
     unit = round2(num(lp && lp.price))
   }
-  const amount = round2(unit > 0 ? unit * qty : num(body.amount))
+  // 第 71 轮 A28：材料金额兜底输入也走 parseMoneyInput（没单价时直接填总额）。
+  const mmAmtRaw = body.amount === undefined || body.amount === '' ? 0 : parseMoneyInput(body.amount)
+  if (mmAmtRaw === null) { await mmRelease(); return c.json({ error: '金额没看懂，填数字就行（比如 1200 或 1.2万）', code: 'bad_amount' }, 400) }
+  const amount = round2(unit > 0 ? unit * qty : mmAmtRaw)
   const moveVals = [name, kind, date, date.slice(0, 7), qty, price, amount, String(body.party || '').trim(), num(body.order_id) || 0, String(body.note || '').trim(), act(c), now()]
   let moveStmt
   if (guardStock) {
@@ -2944,7 +2953,10 @@ app.post('/frame-prices', async (c) => {
   await frameTable(db)
   const party = String(body.party || '').trim()
   if (!party) return c.json({ error: '要写是哪一家（客户名）' }, 400)
-  const price = round2(num(body.price))
+  // 第 71 轮 A14：框架价走 parseMoneyInput。
+  const fpRaw = parseMoneyInput(body.price)
+  if (fpRaw === null) return c.json({ error: '框架价没看懂，填数字就行（比如 12.5 或 1.2万）', code: 'bad_amount' }, 400)
+  const price = round2(fpRaw)
   if (price <= 0) return c.json({ error: '框架价要大于 0' }, 400)
   await db.prepare('INSERT INTO frame_prices (party, item, price, unit, start_date, end_date, note, active, created_at) VALUES (?,?,?,?,?,?,?,1,?)')
     .bind(party, String(body.item || '').trim(), price, String(body.unit || '件').trim(), toIsoDate(body.start_date) || null, toIsoDate(body.end_date) || null, String(body.note || '').trim(), now()).run()
@@ -3053,7 +3065,10 @@ app.post('/outsource', async (c) => {
   await osTable(db)
   const party = String(body.party || '').trim()
   if (!party) return c.json({ error: '外协给谁（加工厂/个人）必填' }, 400)
-  const price = round2(num(body.price))
+  // 第 71 轮 A15：外协金额走 parseMoneyInput。
+  const osRaw = body.price === undefined || body.price === '' ? 0 : parseMoneyInput(body.price)
+  if (osRaw === null) return c.json({ error: '外协金额没看懂，填数字就行（比如 1200 或 1.2万）', code: 'bad_amount' }, 400)
+  const price = round2(osRaw)
   if (price < 0) return c.json({ error: '外协金额不能是负数' }, 400)
   // 第 10 轮 E10：外协数量以前直接 num(body.qty) 写进库，负数也能存进去 ——
   // 负数量会让「外协数量合计」和「成本」对不上，也没法解释（外了 -5 件是什么意思）。
@@ -3343,7 +3358,10 @@ app.post('/rework', async (c) => {
   const day = String(body.date || todayIso()).slice(0, 10)
   const mm = day.slice(0, 7)
   if (await isMonthLocked(db, mm)) return c.json({ error: `${mm} 已结账锁定，先解锁再记` }, 403)
-  const cost = round2(num(body.cost))
+  // 第 71 轮 A16：返工损失金额走 parseMoneyInput。
+  const rwRaw = body.cost === undefined || body.cost === '' ? 0 : parseMoneyInput(body.cost)
+  if (rwRaw === null) return c.json({ error: '损失金额没看懂，填数字就行（没损失就填 0）', code: 'bad_amount' }, 400)
+  const cost = round2(rwRaw)
   if (cost < 0) return c.json({ error: '损失金额不能是负数（没损失就填 0）' }, 400)
   const party = String(body.party || '').trim()
   if (!party && !String(body.reason || '').trim()) return c.json({ error: '至少填一个客户/供应商，或者写一句出了什么问题' }, 400)
@@ -3661,7 +3679,15 @@ app.post('/payroll/pay', async (c) => {
     const net = Math.round((due - deduct) * 100) / 100
     const left = Math.round((net - paid) * 100) / 100
     if (left <= 0.005) continue
-    const amt = body.amount && workers.length === 1 ? Math.min(num(body.amount), left) : left
+    // 第 71 轮 A10：指定实发金额走 parseMoneyInput。以前 num('3千') → 0，
+    // 于是 Math.min(0, left)=0 命中 `amt <= 0 → continue`，**这一整笔工资被静默跳过**，
+    // 最后回一句「发了 0 人」，老板以为系统坏了。
+    let amt = left
+    if (body.amount !== undefined && body.amount !== '' && workers.length === 1) {
+      const want = parseMoneyInput(body.amount)
+      if (want === null) return c.json({ error: '实发金额没看懂，填数字就行（比如 3000 或 3千）', code: 'bad_amount' }, 400)
+      amt = Math.min(want, left)
+    }
     if (amt <= 0) continue
     const ts = stampOf(day)
     const note = deduct > 0.005 ? `${w} ${mm} 计件工资（应发 ${due} 扣 ${deduct}）` : `${w} ${mm} 计件工资`
@@ -3740,7 +3766,10 @@ app.post('/wage-deducts', async (c) => {
   await wageTable(db)
   const mm = String(b.month || now().slice(0, 7))
   if (await isMonthLocked(db, mm)) return c.json({ error: `${mm} 已结账锁定，先解锁再扣` }, 403)
-  const amt = num(b.amount)
+  // 第 71 轮 A17：扣款金额走 parseMoneyInput。
+  const wdRaw = parseMoneyInput(b.amount)
+  if (wdRaw === null) return c.json({ error: '扣多少钱没看懂，填数字就行（比如 200 或 3百→填 300）', code: 'bad_amount' }, 400)
+  const amt = wdRaw
   if (!(amt > 0)) return c.json({ error: '扣多少钱要大于 0' }, 400)
   const list = Array.isArray(b.workers) && b.workers.length ? b.workers.map(String) : (b.worker ? [String(b.worker)] : [])
   if (!list.length) return c.json({ error: '扣谁的' }, 400)
@@ -5023,7 +5052,11 @@ app.patch('/debts/:id', async (c) => {
   if (await isMonthLocked(db, (d.start_date || d.created_at || '').slice(0, 7))) {
     return c.json({ error: '这笔借款所在的月份已结账锁定，改不了（先解锁）', code: 'month_locked' }, 403)
   }
-  const newP = b.principal !== undefined ? num(b.principal) : num(d.principal)
+  // 第 71 轮 A7：改借款本金走 parseMoneyInput。以前 num('10万') → 0，
+  // 借款本金被改成 0，利息和还款计划全跟着错。
+  const newPRaw = b.principal === undefined ? num(d.principal) : parseMoneyInput(b.principal)
+  if (newPRaw === null) return c.json({ error: '本金没看懂，填数字就行（比如 100000 或 10万）', code: 'bad_amount' }, 400)
+  const newP = newPRaw
   const pChanged = round2(newP) !== round2(num(d.principal))
   if (pChanged) {
     // 第 23 轮 A9（真 bug）：这条护栏以前失败就当成「一次都没还过」，于是本金能改。
@@ -5098,7 +5131,10 @@ app.post('/debts/:id/repay', async (c) => {
   const db = c.env.DB
   const d = await db.prepare('SELECT * FROM debts WHERE id=?').bind(id).first()
   if (!d) return c.json({ error: '没有这笔借款' }, 404)
-  const amount = num(b.amount)
+  // 第 71 轮 A18：还款金额走 parseMoneyInput（'还 2 万' 直接填 2万）。
+  const rpRaw = parseMoneyInput(b.amount)
+  if (rpRaw === null) return c.json({ error: '还款金额没看懂，填数字就行（比如 20000 或 2万）', code: 'bad_amount' }, 400)
+  const amount = rpRaw
   if (!(amount > 0)) return c.json({ error: '还款金额要大于 0' }, 400)
   const date = String(b.date || now()).slice(0, 10)
   if (await isMonthLocked(db, date.slice(0, 7))) return c.json({ error: `${date.slice(0, 7)} 已结账锁定，这笔还款记不进去（先解锁）`, code: 'month_locked' }, 403)
@@ -5194,7 +5230,10 @@ app.post('/credit-limits', async (c) => {
   const db = c.env.DB
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写单位名称' }, 400)
-  const lim = num(b.limit_amount)
+  // 第 71 轮 A3：限额也走 parseMoneyInput。以前 num('5万') → 0，
+  // 于是「给这个客户设 5 万额度」静默变成「额度 0」，之后每一单都被判超额。
+  const lim = b.limit_amount === undefined || b.limit_amount === '' ? 0 : parseMoneyInput(b.limit_amount)
+  if (lim === null || lim < 0) return c.json({ error: '额度要填正常数字（比如 50000 或 5万）', code: 'bad_amount' }, 400)
   const old = await db.prepare('SELECT * FROM credit_limits WHERE party=?').bind(party).first()
   if (old) await db.prepare('UPDATE credit_limits SET limit_amount=?, note=? WHERE id=?').bind(lim, String(b.note || old.note || ''), old.id).run()
   else await db.prepare('INSERT INTO credit_limits (party, limit_amount, note, created_at) VALUES (?,?,?,?)').bind(party, lim, String(b.note || ''), now()).run()
@@ -5299,7 +5338,9 @@ app.post('/prepaids', async (c) => {
   // 所以这里只提示，不拦；拦的是改（PATCH）和删（DELETE）——那两个会改掉已归档月份的数字。
   const startM = String(b.start_date || now()).slice(0, 7)
   const startLocked = await isMonthLocked(db, startM)
-  const total = num(b.total)
+  // 第 71 轮 A8：预付总额走 parseMoneyInput（'1.2万' 房租押金最常见）。
+  const total = parseMoneyInput(b.total)
+  if (total === null) return c.json({ error: '总金额没看懂，填数字就行（比如 12000 或 1.2万）', code: 'bad_amount' }, 400)
   // 月数 0 = 不摊销（押金这类：钱付出去了，但不算成本，退租时收回）
   const months = Math.max(0, num(b.months))
   if (!(total > 0)) return c.json({ error: '总金额要大于 0' }, 400)
@@ -6445,7 +6486,10 @@ app.post('/recon-fix', async (c) => {
   const party = String(b.party || '').trim()
   const month = String(b.month || now().slice(0, 7)).slice(0, 7)
   const mode = b.mode === 'ignore' ? 'ignore' : (b.mode === 'cut' ? 'cut' : 'add')
-  const amount = round2(num(b.amount))
+  // 第 71 轮 A19：对账补记/冲减金额走 parseMoneyInput。
+  const amtRaw = b.amount === undefined || b.amount === '' ? 0 : parseMoneyInput(b.amount)
+  if (amtRaw === null) return c.json({ error: '金额没看懂，填数字就行（比如 8000 或 8,000）', code: 'bad_amount' }, 400)
+  const amount = round2(amtRaw)
   if (!party) return c.json({ error: '缺少单位名称' }, 400)
   const created = `${month}-01T00:00:00.000Z`
   let newId = null
@@ -8494,13 +8538,17 @@ app.post('/accounts', async (c) => {
   const invDef0 = invOf(ab.inv_default)
   if (!nm) return c.json({ error: '账户名称必填' }, 400)
   if (nm.length > 12) return c.json({ error: '名称最多 12 个字' }, 400)
+  // 第 71 轮 A31：期初余额走 parseMoneyInput。以前 num('1万') → 0，
+  // 新账户期初静默记成 0，之后整本账的现金余额全偏 —— 而且看不出错在哪。
+  const openRaw = openingIn === undefined || openingIn === null || openingIn === '' ? 0 : parseMoneyInput(openingIn)
+  if (openRaw === null) return c.json({ error: '期初余额没看懂，填数字就行（比如 5000 或 5千）', code: 'bad_amount' }, 400)
   const db = c.env.DB
   await ensureAccounts(db)
   const has = await db.prepare('SELECT 1 FROM accounts WHERE name=?').bind(nm).first()
   if (has) return c.json({ error: '已经有同名账户了' }, 400)
   const ins = await db.prepare('INSERT INTO accounts (name, kind, opening, created_at, inv_default) VALUES (?,?,?,?,?)')
-    .bind(nm, String(kind || 'cash'), num(openingIn), now(), invDef0).run()
-  await logAudit(db, '新增账户', nm, `${nm} 期初 ${moneyT(num(openingIn))}`)
+    .bind(nm, String(kind || 'cash'), round2(openRaw), now(), invDef0).run()
+  await logAudit(db, '新增账户', nm, `${nm} 期初 ${moneyT(openRaw)}`)
   // 第 33 轮：把新账户的 id 一起回出去。以前只回 { ok:true }，调用方想知道「刚建的是哪一条」
   // 只能再拉一次 /accounts 自己去找 —— 拉回来的顺序不保证，找错就改到别人账上了。
   const newId = num(ins && ins.meta && ins.meta.last_row_id)
@@ -8875,8 +8923,11 @@ app.post('/advances', async (c) => {
   const { type, party, amount, remark, account_id, date } = body
   const t = type === 'out' ? 'out' : 'in'
   const nm = String(party || '').trim()
-  const a = num(amount)
+  // 第 71 轮 A32：预收/预付金额走 parseMoneyInput
+  const aRaw = parseMoneyInput(amount)
   if (!nm) return c.json({ error: t === 'in' ? '客户名称必填' : '供应商名称必填' }, 400)
+  if (aRaw === null) return c.json({ error: '金额没看懂，填数字就行（比如 5000 或 5千）', code: 'bad_amount' }, 400)
+  const a = aRaw
   if (a <= 0) return c.json({ error: '金额必须大于 0' }, 400)
   const db = c.env.DB
   const cid = String(body.client_id || '')
@@ -8953,7 +9004,13 @@ app.post('/orders/:id/apply-advance', async (c) => {
   if (unpaid <= 0) return c.json({ error: '这张单已经收清了' }, 400)
   const list = (await db.prepare("SELECT * FROM advances WHERE type='in' AND party=? AND COALESCE(used,0) < amount ORDER BY created_at, id").bind(o.customer).all()).results
   if (!list.length) return c.json({ error: `${o.customer} 没有可用的预收款` }, 400)
-  let left = body.amount ? Math.min(num(body.amount), unpaid) : unpaid
+  // 第 71 轮 A27：抵扣金额走 parseMoneyInput（以前 num('1万') → 0 → 一分没抵还回 ok）
+  let advWant = null
+  if (body.amount !== undefined && body.amount !== '') {
+    advWant = parseMoneyInput(body.amount)
+    if (advWant === null) return c.json({ error: '抵扣金额没看懂，填数字就行（比如 10000 或 1万）', code: 'bad_amount' }, 400)
+  }
+  let left = advWant !== null ? Math.min(advWant, unpaid) : unpaid
   if (left <= 0) return c.json({ error: '金额无效' }, 400)
   // 先在内存里算好「每笔预收各抵多少」，再把「改单 + 扣预收 + 记流水」放进**同一个** batch。
   // 以前是一笔一笔单独扣预收、最后才去改单：改单撞车返回 409 时，已经扣掉的预收不会退回来，
@@ -9028,7 +9085,13 @@ app.post('/payables/:id/apply-advance', async (c) => {
   if (unpaid <= 0) return c.json({ error: '这笔已经付清了' }, 400)
   const list = (await db.prepare("SELECT * FROM advances WHERE type='out' AND party=? AND COALESCE(used,0) < amount ORDER BY created_at, id").bind(p.supplier).all()).results
   if (!list.length) return c.json({ error: `${p.supplier} 没有可用的预付款` }, 400)
-  let left = body.amount ? Math.min(num(body.amount), unpaid) : unpaid
+  // 第 71 轮 A27：抵扣金额走 parseMoneyInput（以前 num('1万') → 0 → 一分没抵还回 ok）
+  let advWant = null
+  if (body.amount !== undefined && body.amount !== '') {
+    advWant = parseMoneyInput(body.amount)
+    if (advWant === null) return c.json({ error: '抵扣金额没看懂，填数字就行（比如 10000 或 1万）', code: 'bad_amount' }, 400)
+  }
+  let left = advWant !== null ? Math.min(advWant, unpaid) : unpaid
   if (left <= 0) return c.json({ error: '金额无效' }, 400)
   // 同预收抵扣：改单 + 扣预付 + 记流水一个 batch，后两条带「paid 必须等于老值 + 本次抵扣额」的闸门
   const plan = []
@@ -9154,8 +9217,11 @@ app.post('/loans', async (c) => {
   if (!_lb.date && _lb.created_at) _lb.date = _lb.created_at
   const { staff, amount, remark, account_id, date, client_id } = _lb
   const nm = String(staff || '').trim()
-  const a = num(amount)
+  // 第 71 轮 A33：借支金额走 parseMoneyInput
+  const aRaw = parseMoneyInput(amount)
   if (!nm) return c.json({ error: '员工姓名必填' }, 400)
+  if (aRaw === null) return c.json({ error: '金额没看懂，填数字就行（比如 500 或 5百）', code: 'bad_amount' }, 400)
+  const a = aRaw
   if (a <= 0) return c.json({ error: '金额必须大于 0' }, 400)
   const db = c.env.DB
   const cidL = String(client_id || '')
@@ -9232,7 +9298,14 @@ app.post('/loans/:id/return', async (c) => {
   if (!l) return c.json({ error: '借支记录不存在' }, 404)
   const remain = round2(num(l.amount) - num(l.used) - num(l.returned))
   if (remain <= 0) return c.json({ error: '这笔借支已经结清了' }, 400)
-  let a = num(amount) > 0 ? round2(num(amount)) : remain
+  // 第 71 轮 A34（重点）：以前 num('3千') → 0 → 「不是正数」→ 直接按 remain 全额结清。
+  // 用户说「还 3 千」，账上把这笔借支整个销掉了，还不报错。现在认不出就 400。
+  let a = remain
+  if (amount !== undefined && amount !== null && amount !== '') {
+    const retRaw = parseMoneyInput(amount)
+    if (retRaw === null) return c.json({ error: '退款金额没看懂，填数字就行（比如 3000 或 3千）', code: 'bad_amount' }, 400)
+    if (retRaw > 0) a = round2(retRaw)
+  }
   if (a > remain) a = remain
   const acc = num(account_id) || num(l.account_id) || (await defaultAccountId(db))
   const dd = normDate(date)
@@ -12937,25 +13010,10 @@ app.post('/onboarding/dismiss', async (c) => {
 // 第 16 轮 B1：金额写法放宽 —— 「8,000」「1.2万」「5千」「3万2」都认。
 // 以前这里只认 [\d.]，于是「张老板 8,000」整行被静默丢掉：老板以为填进去了，账上一分没有。
 // 现在认不出来的行不再扔，收进 bad 里由调用方告诉用户「这几行没看懂」。
-const parseOpenAmt = (raw) => {
-  let t = String(raw == null ? '' : raw).trim().replace(/[¥￥]/g, '').replace(/(元|块钱|块)$/g, '').trim()
-  if (!t) return null
-  const wan = t.match(/^(\d+(?:\.\d+)?)\s*万\s*(\d{0,4})$/)
-  if (wan) {
-    const v = Number(wan[1]) * 10000 + (wan[2] ? Number(wan[2]) : 0)
-    return Number.isFinite(v) ? round2(v) : null
-  }
-  const qian = t.match(/^(\d+(?:\.\d+)?)\s*千$/)
-  if (qian) {
-    const v = Number(qian[1]) * 1000
-    return Number.isFinite(v) ? round2(v) : null
-  }
-  // 千分位逗号只在「后面正好三位数字」时才当分隔符；其余逗号按分隔符删掉
-  const s2 = t.replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(/[,，\s]/g, '')
-  if (!/^-?\d+(\.\d+)?$/.test(s2)) return null
-  const v = Number(s2)
-  return Number.isFinite(v) ? round2(v) : null
-}
+// 第 71 轮 A1：这里原来是**第四套**金额解析器（和 num / numStrict / parseOpenAmt 各写一遍），
+// 而且「3万5」会被算成 30005（万后面直接相加，没按位补零）。现在统一委托给 backend/money.js：
+// 全仓只有那一处认识「万/千/千分位/元」，改一处到处生效，也不会再出现两个接口对同一句话给出两种金额。
+const parseOpenAmt = (raw) => parseMoneyInput(raw)
 // 返回 { list, bad }：bad 是「看出来有单位也有金额、但金额没看懂」的行，让前端明说，别静默吞
 const parseOpeningText = (raw) => {
   const list = []
@@ -14245,8 +14303,13 @@ app.post('/quotes', async (c) => {
   const b = await c.req.json().catch(() => ({}))
   const party = String(b.party || '').trim()
   if (!party) return c.json({ error: '要写清楚报给谁' }, 400)
-  const cost = round2(num(b.cost))
-  let price = round2(num(b.price))
+  // 第 71 轮 A9：新建报价的单价/成本走 parseMoneyInput。
+  const qcRaw = b.cost === undefined || b.cost === '' ? 0 : parseMoneyInput(b.cost)
+  if (qcRaw === null) return c.json({ error: '成本没看懂，填数字就行', code: 'bad_amount' }, 400)
+  const qpRaw = b.price === undefined || b.price === '' ? 0 : parseMoneyInput(b.price)
+  if (qpRaw === null) return c.json({ error: '单价没看懂，填数字就行（比如 12.5 或 1.2万）', code: 'bad_amount' }, 400)
+  const cost = round2(qcRaw)
+  let price = round2(qpRaw)
   const margin = num(b.margin)
   if (price <= 0 && cost > 0) price = qPrice(cost, margin || 15)
   if (price <= 0) return c.json({ error: '单价要大于 0（填成本 + 想赚多少也行）' }, 400)
@@ -14306,8 +14369,14 @@ app.patch('/quotes/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}))
   const rc4 = revConflict(r, b.rev, '这份报价')
   if (rc4) return c.json(rc4, 409)
-  const price = b.price === undefined ? round2(num(r.price)) : round2(num(b.price))
-  const cost = b.cost === undefined ? round2(num(r.cost)) : round2(num(b.cost))
+  // 第 71 轮 A6：报价的单价/成本走 parseMoneyInput（'1.2万' 这类写法报价时最常打）。
+  // 以前 num('1.2万') → 0，报出去的价格是 0，客户看到「0 元」，老板还以为自己填了。
+  const qPrice = b.price === undefined ? round2(num(r.price)) : parseMoneyInput(b.price)
+  if (qPrice === null) return c.json({ error: '单价没看懂，填数字就行（比如 12.5 或 1.2万）', code: 'bad_amount' }, 400)
+  const qCost = b.cost === undefined ? round2(num(r.cost)) : parseMoneyInput(b.cost)
+  if (qCost === null) return c.json({ error: '成本没看懂，填数字就行', code: 'bad_amount' }, 400)
+  const price = round2(qPrice)
+  const cost = round2(qCost)
   const rq = await db.prepare('UPDATE quotes SET party=?,item=?,qty=?,price=?,cost=?,margin=?,note=?,valid_days=?,rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
     .bind(b.party === undefined ? r.party : String(b.party).trim(), b.item === undefined ? r.item : String(b.item).slice(0, 60),
       b.qty === undefined ? num(r.qty) || 1 : (num(b.qty) || 1), price, cost, qMargin(price, cost),
@@ -14468,8 +14537,11 @@ app.post('/orders', async (c) => {
   // 第 10 轮 E1/E4：金额写进账本前先按「分」规整（以前 price 直接 num(price) 写进去，
   // 1234.567 会存成 1234.567，合计时浮点尾差就出来了）；认不出（非数字/超 1e12）直接 400 拒绝，
   // 不能再像以前那样静默记成 0 元。
-  const priceNum = numStrict(price)
-  if (!customerN || priceNum === null || priceNum <= 0) return c.json({ error: '客户和金额必填（金额要是正常数字）' }, 400)
+  // 第 71 轮 A29：开单单价走 parseMoneyInput（'1.5万' 这种写法以前 numStrict 认不出 → 无 code 的 400）
+  const priceNum = parseMoneyInput(price)
+  if (!customerN) return c.json({ error: '客户必填' }, 400)
+  if (priceNum === null) return c.json({ error: '金额没看懂，填数字就行（比如 15000 或 1.5万）', code: 'bad_amount' }, 400)
+  if (priceNum <= 0) return c.json({ error: '金额要大于 0' }, 400)
   const priceR = round2(priceNum)
   const badD = badDate(date) || badDate(due_date) || badDate(deliver_date)
   if (badD) return c.json({ error: badDateMsg(badD), code: 'bad_date' }, 400)
@@ -14482,7 +14554,7 @@ app.post('/orders', async (c) => {
     body.confirm_dup
       ? null
       : db.prepare("SELECT id, created_at FROM orders WHERE customer=? AND price=? AND created_at >= ? ORDER BY id DESC LIMIT 1")
-         .bind(customerN, num(price), new Date(Date.now() + TZ_MS - 120000).toISOString()).first(),
+         .bind(customerN, round2(priceNum), new Date(Date.now() + TZ_MS - 120000).toISOString()).first(),
     isMonthLocked(db, created.slice(0, 7))
   ])
   if (seenR) return c.json({ ok: true, dup_ok: true })
@@ -14655,7 +14727,11 @@ app.post('/orders/:id/receive', async (c) => {
   // 锁「这笔收款是哪个月的」，不是「这张单是哪个月的」——跨月收上月的尾款是最常见的事
   const payMonth = payLockMonth(date)
   if (await isMonthLocked(db, payMonth)) return c.json({ error: `${payMonth} 已结账锁定，先解锁再记这笔收款` }, 403)
-  const a = num(amount)
+  // 第 71 轮 A20：收款金额走 parseMoneyInput。以前 num('3千') → 0，
+  // 非 settle 时回「金额无效」让人反复重填；settle 时更糟 —— 直接按 0 元结清。
+  const aRaw = parseMoneyInput(amount)
+  if (aRaw === null) return c.json({ error: '收款金额没看懂，填数字就行（比如 3000 或 3,000）', code: 'bad_amount' }, 400)
+  const a = aRaw
   // 实报实销：实际收到的钱跟当初记的常常不一样。
   //   · 多收 → 不拦，多出来的记成这家的预收（下次开单可以直接抵）
   //   · 少收 + settle → 差额记一条「尾差抹零」核销，这单算结清（钱没进来，不进现金流）
@@ -14699,19 +14775,26 @@ app.post('/orders/:id/receive', async (c) => {
   // 以前是「先改单提交、再单独写流水」：第二条一失败（超时/连接断）→ 单据显示已收，账上没有这笔钱，
   // 现金余额、月收入全少一笔，用户只看到 500。流水现在**写在改单前面、条件与改单完全一致**，
   // 守卫不过就一起不生效，不存在「单据变了流水没写」的中间态。
+  // 第 71 轮 A25：开票税额、额外税点走 parseMoneyInput（'8千' 以前会变成 0 税额，发票上税额是空的）
+  const rcTaxRaw = body.tax === undefined || body.tax === '' ? 0 : parseMoneyInput(body.tax)
+  if (rcTaxRaw === null) { await opRelease(db, cid, 'receive'); return c.json({ error: '开票税额没看懂，填数字就行', code: 'bad_amount' }, 400) }
+  const rtxRaw = body.tax_extra === undefined || body.tax_extra === '' ? 0 : parseMoneyInput(body.tax_extra)
+  if (rtxRaw === null) { await opRelease(db, cid, 'receive'); return c.json({ error: '额外税点没看懂，填数字就行', code: 'bad_amount' }, 400) }
+  const rcTax = Math.max(0, rcTaxRaw)
+  const rtxExtra = Math.max(0, rtxRaw)
   const stR = []
   const atR = {}
   if (takeIn > 0) {
     atR.pay = stR.length
     stR.push(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, remark, account_id, cash, created_at, inv_state, inv_no, tax) SELECT 'in','order',?,?,?,?,1,?,?,?,? WHERE (SELECT COALESCE(paid,0)+COALESCE(written_off,0)+? FROM orders WHERE id=?) <= (SELECT price FROM orders WHERE id=?) + 0.005")
-      .bind(id, takeIn, `收 ${o.customer} ${o.item_name}`, acc, d0, inv, invNo, Math.max(0, num(body.tax)), takeIn, id, id))
+      .bind(id, takeIn, `收 ${o.customer} ${o.item_name}`, acc, d0, inv, invNo, rcTax, takeIn, id, id))
     atR.payUpd = stR.length
     stR.push(db.prepare('UPDATE orders SET paid=paid+?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(paid,0) + COALESCE(written_off,0) + ? <= price + 0.005')
       .bind(takeIn, id, takeIn))
   }
   // 开票才收的税点：货款照冲这张单，税点单独记一笔（不冲 paid）。
   // 用户的做法：货款 1000，不开票就收 1000；开票还是 1000，另外收税点，可能是 100。
-  const taxExtra = Math.max(0, num(body.tax_extra))
+  const taxExtra = rtxExtra
   if (taxExtra > 0) {
     stR.push(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, inv_state, inv_no, tax) VALUES ('in','tax_ar',?,?,?,?,?,1,?,?,?,?)")
       .bind(id, taxExtra, '税金', `收 ${o.customer} 税点（开票另收）`, acc, d0, inv || 'yes', invNo, taxExtra))
@@ -14772,8 +14855,11 @@ app.post('/receive-batch', async (c) => {
   if (!(await opClaim(db, cidR, 'receive-batch'))) return c.json({ ok: true, dup_ok: true })
   const acc = num(account_id) || (await defaultAccountId(db))
   const name = String(customer || '').trim()
-  let left = num(amount)
+  // 第 71 轮 A35：整户收款金额走 parseMoneyInput
+  const rcBatchRaw = parseMoneyInput(amount)
   if (!name) { await opRelease(db, cidR, 'receive-batch'); return c.json({ error: '请填客户名称' }, 400) }
+  if (rcBatchRaw === null) { await opRelease(db, cidR, 'receive-batch'); return c.json({ error: '金额没看懂，填数字就行（比如 5000 或 5千）', code: 'bad_amount' }, 400) }
+  let left = rcBatchRaw
   if (left <= 0) { await opRelease(db, cidR, 'receive-batch'); return c.json({ error: '金额无效' }, 400) }
   const { results: list } = await db.prepare(
     // 第 30 轮：整户收款按**归一化**名字匹配。以前是 customer=? 精确比，
@@ -14893,8 +14979,11 @@ app.post('/pay-batch', async (c) => {
   if (!(await opClaim(db, cidP, 'pay-batch'))) return c.json({ ok: true, dup_ok: true })
   const acc = num(account_id) || (await defaultAccountId(db))
   const name = String(supplier || '').trim()
-  let left = num(amount)
+  // 第 71 轮 A36：整户付款金额走 parseMoneyInput
+  const pyBatchRaw = parseMoneyInput(amount)
   if (!name) { await opRelease(db, cidP, 'pay-batch'); return c.json({ error: '请填供应商名称' }, 400) }
+  if (pyBatchRaw === null) { await opRelease(db, cidP, 'pay-batch'); return c.json({ error: '金额没看懂，填数字就行（比如 5000 或 5千）', code: 'bad_amount' }, 400) }
+  let left = pyBatchRaw
   if (left <= 0) { await opRelease(db, cidP, 'pay-batch'); return c.json({ error: '金额无效' }, 400) }
   const { results: list } = await db.prepare(
     `SELECT * FROM payables WHERE ${PKEY('supplier')}=? AND COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005 ORDER BY created_at, id`
@@ -15113,11 +15202,17 @@ app.post('/payables/:id/pay', async (c) => {
   // 同上：锁的是这笔付款的月份，不是应付单开在哪个月
   const payMonth = payLockMonth(date)
   if (await isMonthLocked(db, payMonth)) return c.json({ error: `${payMonth} 已结账锁定，先解锁再记这笔付款` }, 403)
-  const a = num(amount)
   // 第 10 轮 B2：付款路径以前只有 opSeen（先查后写），两个请求同时到都能查不到 → 都执行 → 付两次。
   // 现在改成「先占坑再干活」：占到坑的那个才往下走，另一个直接当重复。
   if (cid && !(await opClaim(db, cid, 'pay'))) return c.json({ ok: true, dup_ok: true })
+  // 注意：payRelease 必须定义在所有「可能提前 return」之前 ——
+  // 第 71 轮 A21 曾经把金额校验放在它上面，空金额时调一个还没初始化的 const，
+  // 直接 ReferenceError → 500。这类 TDZ 错误 5xx 一扫就过（它不是业务错），只能靠 check.mjs 钉住。
   const payRelease = async () => { if (cid) await opRelease(db, cid, 'pay') }
+  // 第 71 轮 A21：付款金额走 parseMoneyInput（同收款，理由一致）。
+  const aRaw = parseMoneyInput(amount)
+  if (aRaw === null) { await payRelease(); return c.json({ error: '付款金额没看懂，填数字就行（比如 3000 或 3,000）', code: 'bad_amount' }, 400) }
+  const a = aRaw
   // 同收款：多付记成这家的预付，少付想结清就 settle（差额记尾差核销）
   const settle = !!body.settle
   // 第 12 轮 B4：同收款，settle 模式下负数不再被放过（否则返回 ok 但账上没动）
@@ -15152,18 +15247,25 @@ app.post('/payables/:id/pay', async (c) => {
   // 第 12 轮 B4：同收款，settle 的「实付 + 尾差核销」不能超过还欠的
   if (settle && a > 0 && round2(a + woAdd) > leftPay + 0.005) { await payRelease(); return c.json({ error: '结清金额不能超过还欠的' }, 400) }
   // 同收款：付款、税点、多付转预付、尾差核销攒进一个 batch，流水写在改单前面且条件一致
+  // 第 71 轮 A26：进项税额、额外税点走 parseMoneyInput（同收款）
+  const pyTaxRaw = body.tax === undefined || body.tax === '' ? 0 : parseMoneyInput(body.tax)
+  if (pyTaxRaw === null) { await payRelease(); return c.json({ error: '进项税额没看懂，填数字就行', code: 'bad_amount' }, 400) }
+  const ptxRaw = body.tax_extra === undefined || body.tax_extra === '' ? 0 : parseMoneyInput(body.tax_extra)
+  if (ptxRaw === null) { await payRelease(); return c.json({ error: '额外税点没看懂，填数字就行', code: 'bad_amount' }, 400) }
+  const pyTax = Math.max(0, pyTaxRaw)
+  const ptxExtra = Math.max(0, ptxRaw)
   const stP = []
   const atP = {}
   if (paidOut > 0) {
     atP.pay = stP.length
     stP.push(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, inv_state, inv_no, tax) SELECT 'out','payable',?,?,?,?,?,1,?,?,?,? WHERE (SELECT COALESCE(paid,0)+COALESCE(written_off,0)+? FROM payables WHERE id=?) <= (SELECT amount FROM payables WHERE id=?) + 0.005")
-      .bind(id, paidOut, p.category || '', `付 ${p.supplier} ${p.remark}`, accP, dP, invP, invNoP, Math.max(0, num(body.tax)), paidOut, id, id))
+      .bind(id, paidOut, p.category || '', `付 ${p.supplier} ${p.remark}`, accP, dP, invP, invNoP, pyTax, paidOut, id, id))
     atP.payUpd = stP.length
     stP.push(db.prepare('UPDATE payables SET paid=paid+?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(paid,0) + COALESCE(written_off,0) + ? <= amount + 0.005')
       .bind(paidOut, id, paidOut))
   }
   // 开票才付的税点（同应收：货款付 1000，税点另外付）
-  const taxExtraP = Math.max(0, num(body.tax_extra))
+  const taxExtraP = ptxExtra
   if (taxExtraP > 0) {
     stP.push(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at, inv_state, inv_no, tax) VALUES ('out','tax_ap',?,?,?,?,?,1,?,?,?,?)")
       .bind(id, taxExtraP, '税金', `付 ${p.supplier} 税点（开票另付）`, accP, dP, invP || 'yes', invNoP, taxExtraP))
@@ -18392,7 +18494,10 @@ app.post('/statement-ack', async (c) => {
   const cid = 'ack:' + party + '#' + type + '#' + month + '#' + ack + '#' + day
   if (await opSeen(db, cid, 'statement-ack')) return c.json({ ok: true, dup_ok: true, ack, text: '这条已经确认过了，不用再点了' })
   if (!(await opClaim(db, cid, 'statement-ack'))) return c.json({ ok: true, dup_ok: true, ack, text: '这条已经确认过了，不用再点了' })
-  const amt = round2(num(b.amount))
+  // 第 71 轮 A4：客户自己填「差多少」也走 parseMoneyInput，认不出就当没填（amt=0），
+  // 不能像以前那样把「3千」静默算成 0 再写进备忘录说「差 0 元」。
+  const amtParsed = b.amount === undefined || b.amount === '' ? 0 : parseMoneyInput(b.amount)
+  const amt = amtParsed === null ? 0 : round2(amtParsed)
   const note = String(b.note || '').slice(0, 120)
   if (ack === 'note' && !note) return c.json({ error: '写一句要说的话（比如「下周五付」）', code: 'no_note' }, 400)
   const memo = ack === 'ok' ? '对方确认：对得上'
@@ -19205,8 +19310,12 @@ app.post('/target', async (c) => {
   const b = await c.req.json().catch(() => ({}))
   const m = (b.month || c.req.query('month') || now().slice(0, 7))
   if (!RE_YM.test(m)) return c.json({ error: '月份写错了：要写成 2026-11 这种（月份只能是 01–12）' }, 400)
-  const r = round2(num(b.receive))
-  const o = round2(num(b.order_add))
+  // 第 71 轮 A23：月目标走 parseMoneyInput（'30万' 是最自然的写法）。
+  const tR = b.receive === undefined || b.receive === '' ? 0 : parseMoneyInput(b.receive)
+  const tO = b.order_add === undefined || b.order_add === '' ? 0 : parseMoneyInput(b.order_add)
+  if (tR === null || tO === null) return c.json({ error: '目标没看懂，填数字就行（比如 300000 或 30万）', code: 'bad_amount' }, 400)
+  const r = round2(tR)
+  const o = round2(tO)
   if (r < 0 || o < 0) return c.json({ error: '目标不能是负数' }, 400)
   if (r === 0 && o === 0) {
     await db.prepare('DELETE FROM targets WHERE month=?').bind(m).run()
@@ -22511,8 +22620,12 @@ app.patch('/ledger/:id', async (c) => {
   // 改用「值级乐观锁」：WHERE 里带上原值，别人先改了 changes 就是 0 → 409。
   // 调用方可以显式传 expect_amount（页面上显示的那个数），这样「打开页面 → 别人改了 → 我保存」
   // 也能被挡住；不传就退回「请求刚读到的值」，至少能挡住同一瞬间的并发改。
-  const expAmt = body.expect_amount !== undefined && body.expect_amount !== null && body.expect_amount !== ''
-    ? num(body.expect_amount) : num(l.amount)
+  // 第 71 轮 A12：乐观锁的「你看到的是多少」也走 parseMoneyInput。
+  // 以前 num('8,000') 这种带逗号的客户端值会被算成 0，于是每次都误判「刚被别人改过」→ 409。
+  const expAmtRaw = body.expect_amount !== undefined && body.expect_amount !== null && body.expect_amount !== ''
+    ? parseMoneyInput(body.expect_amount) : num(l.amount)
+  if (expAmtRaw === null) return c.json({ error: 'expect_amount 没看懂（应为数字）', code: 'bad_amount' }, 400)
+  const expAmt = expAmtRaw
   if (Math.abs(expAmt - num(l.amount)) > 0.005) {
     return c.json({ error: '这条流水刚被别人改过（现在是 ' + moneyT(round2(num(l.amount))) + '），刷新再看一眼', code: 'conflict' }, 409)
   }
@@ -24892,10 +25005,19 @@ app.post('/invoice-from-order', async (c) => {
   const rate = Math.max(0, Math.min(0.3, body.rate === undefined ? 0.13 : num(body.rate)))
   const invoiced = round2(num((await db.prepare("SELECT COALESCE(SUM(amount),0) a FROM invoices WHERE type='out' AND order_id=?").bind(oid).first()).a))
   const maxTodo = round2(Math.min(num(o.paid), num(o.price)) - invoiced)
-  const amount = body.amount === undefined ? maxTodo : round2(num(body.amount))
+  // 第 71 轮 A11：开票金额走 parseMoneyInput。
+  let amount = maxTodo
+  if (body.amount !== undefined && body.amount !== '') {
+    const want = parseMoneyInput(body.amount)
+    if (want === null) return c.json({ error: '金额没看懂，填数字就行（比如 8000 或 8,000）', code: 'bad_amount' }, 400)
+    amount = round2(want)
+  }
   if (amount <= 0) return c.json({ error: '金额得大于 0' }, 400)
   if (amount > maxTodo + 0.005) return c.json({ error: `这张单最多还能开 ${numT(maxTodo)} 元（已收 ${round2(num(o.paid))}、已开 ${invoiced}）` }, 400)
-  const tax = body.tax === undefined ? round2(amount * rate / (1 + rate)) : round2(num(body.tax))
+  // 第 71 轮 A24：开票税额走 parseMoneyInput（认不出就 400，不能悄悄按 0 开票）。
+  const itaxRaw2 = body.tax === undefined || body.tax === '' ? null : parseMoneyInput(body.tax)
+  if (body.tax !== undefined && body.tax !== '' && itaxRaw2 === null) return c.json({ error: '税额没看懂，填数字就行', code: 'bad_amount' }, 400)
+  const tax = itaxRaw2 === null ? round2(amount * rate / (1 + rate)) : round2(itaxRaw2)
   const d = toIsoDate(body.date) || now().slice(0, 10)
   const no = String(body.no || '').trim()
   await db.prepare('INSERT INTO invoices (type, no, party, amount, tax, date, remark, order_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
@@ -24923,15 +25045,20 @@ app.post('/invoices', async (c) => {
   const t = type === 'in' ? 'in' : 'out'
   const pt = String(party || '').trim()
   if (!pt) return c.json({ error: t === 'out' ? '客户名称必填' : '供应商名称必填' }, 400)
-  if (num(amount) <= 0) return c.json({ error: '金额必须大于 0' }, 400)
+  // 第 71 轮 A30：开票金额/税额走 parseMoneyInput（'8千' 以前 num→0，直接被「金额必须大于 0」挡掉）
+  const invAmt = parseMoneyInput(amount)
+  if (invAmt === null) return c.json({ error: '金额没看懂，填数字就行（比如 8000 或 8千）', code: 'bad_amount' }, 400)
+  if (invAmt <= 0) return c.json({ error: '金额必须大于 0' }, 400)
+  const invTaxWant = tax === undefined || tax === '' ? 0 : parseMoneyInput(tax)
+  if (invTaxWant === null) return c.json({ error: '税额没看懂，填数字就行', code: 'bad_amount' }, 400)
   const db = c.env.DB
   // 日期填错不能悄悄落今天（和 /orders、/expenses 一个口径）
   const badDI = badDate(date)
   if (badDI) return c.json({ error: badDateMsg(badDI), code: 'bad_date' }, 400)
   const d = toIsoDate(date) || now().slice(0, 10)
   await db.prepare('INSERT INTO invoices (type, no, party, amount, tax, date, remark, order_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-    .bind(t, String(no || '').trim(), pt, num(amount), num(tax), d, String(remark || ''), num(order_id) || 0, now()).run()
-  await logAudit(db, t === 'out' ? '开发票' : '收发票', pt, `${pt} ${moneyT(num(amount))}`)
+    .bind(t, String(no || '').trim(), pt, round2(invAmt), round2(invTaxWant), d, String(remark || ''), num(order_id) || 0, now()).run()
+  await logAudit(db, t === 'out' ? '开发票' : '收发票', pt, `${pt} ${moneyT(invAmt)}`)
   return c.json({ ok: true })
 })
 
@@ -24943,11 +25070,17 @@ app.patch('/invoices/:id', async (c) => {
   if (!iv) return c.json({ error: '发票不存在' }, 404)
   const rc5 = revConflict(iv, body.rev, '这张发票')
   if (rc5) return c.json(rc5, 409)
+  // 第 71 轮 A5：改发票金额走 parseMoneyInput。以前 num('8千') → 0，
+  // 于是「把这张发票改成 8 千」静默变成「改成 0 元」，应收回款全被抹平。
+  const ivAmt = body.amount === undefined ? num(iv.amount) : parseMoneyInput(body.amount)
+  if (ivAmt === null) return c.json({ error: '发票金额没看懂，填数字就行（比如 8000 或 8,000）', code: 'bad_amount' }, 400)
+  const ivTax = body.tax === undefined ? num(iv.tax) : parseMoneyInput(body.tax)
+  if (ivTax === null) return c.json({ error: '税额没看懂，填数字就行', code: 'bad_amount' }, 400)
   const ri = await db.prepare('UPDATE invoices SET no=?, party=?, amount=?, tax=?, date=?, remark=?, rev=COALESCE(rev,0)+1 WHERE id=? AND COALESCE(rev,0)=?')
     .bind(body.no !== undefined ? String(body.no) : iv.no,
       body.party !== undefined ? String(body.party).trim() || iv.party : iv.party,
-      body.amount !== undefined ? num(body.amount) : num(iv.amount),
-      body.tax !== undefined ? num(body.tax) : num(iv.tax),
+      ivAmt,
+      ivTax,
       body.date !== undefined ? (toIsoDate(body.date) || iv.date) : iv.date,
       body.remark !== undefined ? String(body.remark) : iv.remark, id, num(iv.rev)).run()
   if (!changesOf(ri)) return c.json({ error: '这张发票刚被别人改过，请刷新后再改', code: 'conflict' }, 409)
@@ -25154,7 +25287,10 @@ app.post('/assets/:id/dispose', async (c) => {
   const a = await db.prepare('SELECT * FROM assets WHERE id=?').bind(id).first()
   if (!a) { await adRelease(); return c.json({ error: '这台设备没找到（可能已经删了）' }, 404) }
   if (a.disposed_at) { await adRelease(); return c.json({ error: `这台已经在 ${String(a.disposed_at).slice(0, 10)} 处置过了` }, 400) }
-  const amount = round2(num(b.amount))
+  // 第 71 轮 A22：处置收款走 parseMoneyInput（'1.2万' 卖台旧设备）。
+  const dpRaw = parseMoneyInput(b.amount)
+  if (dpRaw === null) { await adRelease(); return c.json({ error: '卖了多少钱没看懂，填数字就行（报废就填 0）', code: 'bad_amount' }, 400) }
+  const amount = round2(dpRaw)
   if (!(amount >= 0)) { await adRelease(); return c.json({ error: '卖了多少钱要填（报废就填 0）' }, 400) }
   // 第 13 轮 D5：以前 toIsoDate 认不出就 `|| now()` —— 手输的怪日期静默变成今天，
   // 处置损益记进错月份（摊销停在错的月份）。现在认不出就 400，让用户看清楚。
@@ -25917,7 +26053,13 @@ app.post('/orders/:id/writeoff', async (c) => {
   if (!o) return c.json({ error: '订单不存在' }, 404)
   const unpaid = round2(num(o.price) - num(o.paid) - num(o.written_off))
   if (unpaid <= 0) return c.json({ error: '这张单已经没有未结金额了' }, 400)
-  const a = amount ? round2(Math.min(num(amount), unpaid)) : unpaid
+  // 第 71 轮 A37：核销金额走 parseMoneyInput（认不出不能当成「按全额核销」）
+  let woWant = null
+  if (amount !== undefined && amount !== null && amount !== '') {
+    woWant = parseMoneyInput(amount)
+    if (woWant === null) return c.json({ error: '核销金额没看懂，填数字就行（比如 800 或 8百）', code: 'bad_amount' }, 400)
+  }
+  const a = woWant !== null ? round2(Math.min(woWant, unpaid)) : unpaid
   if (a <= 0) return c.json({ error: '核销金额无效' }, 400)
   // 核销也要看两个月份：这张单是哪个月的，以及「这次核销」记在哪个月（writeoffs.created_at 用的是今天）。
   // 以前只查单据月份，于是 11 月结完账还能往 11 月追加核销，跟归档快照对不上。
@@ -25947,7 +26089,13 @@ app.post('/payables/:id/writeoff', async (c) => {
   if (!p) return c.json({ error: '应付单不存在' }, 404)
   const unpaid = round2(num(p.amount) - num(p.paid) - num(p.written_off))
   if (unpaid <= 0) return c.json({ error: '这笔已经没有未结金额了' }, 400)
-  const a = amount ? round2(Math.min(num(amount), unpaid)) : unpaid
+  // 第 71 轮 A38：核销金额走 parseMoneyInput（同应收核销）
+  let woWant2 = null
+  if (amount !== undefined && amount !== null && amount !== '') {
+    woWant2 = parseMoneyInput(amount)
+    if (woWant2 === null) return c.json({ error: '核销金额没看懂，填数字就行（比如 800 或 8百）', code: 'bad_amount' }, 400)
+  }
+  const a = woWant2 !== null ? round2(Math.min(woWant2, unpaid)) : unpaid
   if (a <= 0) return c.json({ error: '核销金额无效' }, 400)
   const wmNow2 = now().slice(0, 7)
   const lockOf2 = async (m) => (await isMonthLocked(db, m)) ? m : ''
@@ -26012,9 +26160,12 @@ app.post('/transfer', async (c) => {
   if (await opSeen(db, cidT, "transfer")) return c.json({ ok: true, dup_ok: true })
   const f = num(from)
   const t = num(to)
-  const a = num(amount)
+  // 第 71 轮 A39：转账金额走 parseMoneyInput（/transfers 已经改了，/transfer 是老接口，漏了）
+  const aRawT = parseMoneyInput(amount)
   if (!f || !t) return c.json({ error: '请选择转出和转入账户' }, 400)
   if (f === t) return c.json({ error: '转出和转入不能是同一个账户' }, 400)
+  if (aRawT === null) return c.json({ error: '金额没看懂，填数字就行（比如 3000 或 3千）', code: 'bad_amount' }, 400)
+  const a = aRawT
   if (a <= 0) return c.json({ error: '金额必须大于 0' }, 400)
   const af = await db.prepare('SELECT * FROM accounts WHERE id=?').bind(f).first()
   const at = await db.prepare('SELECT * FROM accounts WHERE id=?').bind(t).first()
@@ -26054,9 +26205,13 @@ app.post('/transfers', async (c) => {
   const db = c.env.DB
   const cidT2 = String(b.client_id || '')
   if (await opSeen(db, cidT2, "transfers")) return c.json({ ok: true, dup_ok: true })
-  const f = num(b.from || b.from_acc), t = num(b.to || b.to_acc), a = num(b.amount)
+  const f = num(b.from || b.from_acc), t = num(b.to || b.to_acc)
+  // 第 71 轮 A2：金额走 parseMoneyInput。「3千」以前被 num() 解析成 0，
+  // 用户看到的却是「金额必须大于 0」—— 明明填了钱，系统说没填，怎么改都过不去。
+  const a = parseMoneyInput(b.amount)
   if (!f || !t) return c.json({ error: '请选择转出和转入账户' }, 400)
   if (f === t) return c.json({ error: '转出和转入不能是同一个账户' }, 400)
+  if (a === null) return c.json({ error: '金额没看懂，填数字就行（比如 3000 或 3,000）', code: 'bad_amount' }, 400)
   if (a <= 0) return c.json({ error: '金额必须大于 0' }, 400)
   const af = await db.prepare('SELECT * FROM accounts WHERE id=?').bind(f).first()
   const at = await db.prepare('SELECT * FROM accounts WHERE id=?').bind(t).first()
