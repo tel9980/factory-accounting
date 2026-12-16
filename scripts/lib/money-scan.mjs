@@ -99,3 +99,33 @@ export function scanContractMoney(src, routes) {
   }
   return bad
 }
+
+// ── 第 71 轮 P1-5：小程序端的「静默给 0」入口 ──
+// 后端和网页端都有门禁了，但小程序 frontend/pages/index/index.js 里还有一套：
+// `this.amtOf(值, 0)` 认不出就返回默认值 0 —— 和 backend 的 num() 是同一个毛病，
+// 只是换了个名字藏在 3 万行的 Page 对象里。它不在 backend/index.js 里，
+// 所以上面两个扫描器一个都扫不到。
+//
+// 判据：amtOf 的入参变量名里带钱味儿（amount/amt/price/cost/principal/total/
+// balance/receive/opening/limit/tax/fee/money），就算「用户填的金额被静默兜底」。
+// 数量（qty）、天数（days / min_days）、月数这类不该命中 —— 它们认不出给 0 是对的。
+// 正解是 amountOrToast(值, '标签', 默认)：认不出弹「XX格式不对」并中断提交。
+const MINI_MONEYISH = /(amount|amt|price|cost|principal|total|balance|receive|opening|limit|tax|fee|money|salary|wage)/i
+
+export function scanMiniprogramMoney(src) {
+  const bad = []
+  const re = /this\.amtOf\(\s*(this\.data\.([A-Za-z0-9_]+)|[A-Za-z_$][\w$]*(?:\.[A-Za-z0-9_]+)?)/g
+  let m
+  while ((m = re.exec(src))) {
+    const name = m[2] || m[1]
+    const leaf = String(name).split('.').pop()
+    if (!MINI_MONEYISH.test(leaf)) continue
+    // 取所在行做去重描述
+    const line = src.slice(0, m.index).split('\n').length
+    bad.push({ line, expr: m[1].replace(/\s+/g, '') })
+  }
+  // 同一变量在多个地方用，只报一次（按变量名去重），但给出第一个行号
+  const seen = new Map()
+  for (const b of bad) if (!seen.has(b.expr)) seen.set(b.expr, b)
+  return [...seen.values()]
+}

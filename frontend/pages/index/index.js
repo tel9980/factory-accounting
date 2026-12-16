@@ -5620,8 +5620,11 @@ Page({
   onTgtReceive(e) { this.setData({ tgt_receive: e.detail.value }) },
   onTgtOrder(e) { this.setData({ tgt_order: e.detail.value }) },
   saveTarget() {
-    const r = this.amtOf(this.data.tgt_receive, 0)
-    const o = this.amtOf(this.data.tgt_order, 0)
+    // 第 71 轮 P1-5：月目标是金额，认不出别静默给 0（会把已设的目标改没）。
+    const r = this.amountOrToast(this.data.tgt_receive, '收款目标', 0)
+    if (r === null) return
+    const o = this.amountOrToast(this.data.tgt_order, '开单目标', 0)
+    if (o === null) return
     if (!(r >= 0) || !(o >= 0)) return wx.showToast({ title: '填数字', icon: 'none' })
     this.req({
       url: API_BASE + '/target', method: 'POST', data: { receive: r, order_add: o },
@@ -7886,7 +7889,8 @@ Page({
   addDebt() {
     const d = this.data
     if (!d.d_lender) return wx.showToast({ title: '写一下跟谁借的', icon: 'none' })
-    const dPrin = this.amtOf(d.d_principal, 0)
+    const dPrin = this.amountOrToast(d.d_principal, '本金', 0)
+    if (dPrin === null) return
     if (!(dPrin > 0)) return wx.showToast({ title: '本金要大于 0（比如 50000 或 5万）', icon: 'none' })
     const kinds = ['bank', 'person', 'other']
     const pays = ['interest', 'equal', 'end']
@@ -8004,7 +8008,8 @@ Page({
   onPPStart(e) { this.setData({ pp_start: e.detail.value }) },
   addPrepaid() {
     const d = this.data
-    const ppTotal = this.amtOf(d.pp_total, 0)
+    const ppTotal = this.amountOrToast(d.pp_total, '总金额', 0)
+    if (ppTotal === null) return
     if (!(ppTotal > 0)) return wx.showToast({ title: '总金额要大于 0（比如 36000 或 3.6万）', icon: 'none' })
     // 月数 0 = 押金这类不摊的（钱付了但不算成本，退租时收回），所以只拦负数
     const ppM = this.amountOrToast(d.pp_months, '摊几个月', 1)
@@ -9556,13 +9561,18 @@ Page({
   addInvoice() {
     const d = this.data
     if (!String(d.inv_party || '').trim()) return wx.showToast({ title: d.inv_type === 'out' ? '填客户名称' : '填供应商名称', icon: 'none' })
-    const invAmt = this.amtOf(d.inv_amount, 0)
+    // 第 71 轮 P1-5：amtOf 认不出会静默给 0（「1.2万3千」→ 0 → 只笼统提示「填开票金额」）。
+    // 改成 amountOrToast：认不出就明说「开票金额格式不对」，别让老板以为是没填。
+    const invAmt = this.amountOrToast(d.inv_amount, '开票金额', 0)
+    if (invAmt === null) return
     if (!(invAmt > 0)) return wx.showToast({ title: '填开票金额（比如 12000 或 1.2万）', icon: 'none' })
+    const invTax = this.amountOrToast(d.inv_tax, '税额', 0)
+    if (invTax === null) return
     // 开票日期是纯文本框：非法日期直接拦住（后端 /invoices 解析失败会静默记成今天）。
     const invDate = checkDate(d.inv_date); if (!invDate.ok) return
     this.req({
       url: API_BASE + '/invoices', method: 'POST',
-      data: { type: d.inv_type, no: d.inv_no, party: d.inv_party, amount: invAmt, tax: this.amtOf(d.inv_tax, 0), date: invDate.value, remark: d.inv_remark },
+      data: { type: d.inv_type, no: d.inv_no, party: d.inv_party, amount: invAmt, tax: invTax, date: invDate.value, remark: d.inv_remark },
       success: (res) => {
         if (res.data && res.data.ok) {
           this.setData({ inv_no: '', inv_party: '', inv_amount: '', inv_tax: '', inv_date: '', inv_remark: '' })
@@ -9764,10 +9774,13 @@ Page({
     const d = this.data
     const body = {
       party: String(d.fr_party || '').trim(), item: String(d.fr_item || '').trim(),
-      price: this.amtOf(d.fr_price, 0), unit: String(d.fr_unit || '件').trim(), note: String(d.fr_note || '').trim()
+      price: 0, unit: String(d.fr_unit || '件').trim(), note: String(d.fr_note || '').trim()
     }
     if (!body.party) return wx.showToast({ title: '填客户名', icon: 'none' })
-    if (body.price <= 0) return wx.showToast({ title: '框架价要大于 0', icon: 'none' })
+    const frPrice = this.amountOrToast(d.fr_price, '框架价', 0)
+    if (frPrice === null) return
+    if (!(frPrice > 0)) return wx.showToast({ title: '框架价要大于 0', icon: 'none' })
+    body.price = frPrice
     this.req({ url: API_BASE + '/frame-prices', method: 'POST', data: body, success: (r) => {
       const x = r.data || {}
       if (!x.ok) return wx.showModal({ title: '没加上', content: x.error || '', showCancel: false })
@@ -9802,9 +9815,14 @@ Page({
     const d = this.data
     const body = {
       party: String(d.os_party || '').trim(), item: String(d.os_item || '').trim(),
-      qty: this.amtOf(d.os_qty, 0), price: this.amtOf(d.os_price, 0), due_date: String(d.os_due || '').trim()
+      qty: 0, price: 0, due_date: String(d.os_due || '').trim()
     }
     if (!body.party) return wx.showToast({ title: '填外协给谁', icon: 'none' })
+    const osQty = this.amountOrToast(d.os_qty, '外协数量', 0)
+    if (osQty === null) return
+    const osPrice = this.amountOrToast(d.os_price, '外协单价', 0)
+    if (osPrice === null) return
+    body.qty = osQty; body.price = osPrice
     this.req({ url: API_BASE + '/outsource', method: 'POST', data: body, success: (r) => {
       const x = r.data || {}
       if (!x.ok) return wx.showModal({ title: '没记上', content: x.error || '', showCancel: false })
@@ -9906,14 +9924,19 @@ Page({
       kind: d.rw_kind || 'rework',
       party: String(d.rw_party || '').trim(),
       item: String(d.rw_item || '').trim(),
-      qty: this.amtOf(d.rw_qty, 0),
-      cost: this.amtOf(d.rw_cost, 0),
+      qty: 0,
+      cost: 0,
       reason: String(d.rw_reason || '').trim(),
       fault: faults[Number(d.rw_fault_idx) || 0],
       fix: String(d.rw_fix || '').trim(),
       date: dayOf()
     }
     if (!body.party && !body.reason) return wx.showToast({ title: '填客户或写一句问题', icon: 'none' })
+    const rwQty = this.amountOrToast(d.rw_qty, '返工数量', 0)
+    if (rwQty === null) return
+    const rwCost = this.amountOrToast(d.rw_cost, '返工成本', 0)
+    if (rwCost === null) return
+    body.qty = rwQty; body.cost = rwCost
     this.req({ url: API_BASE + '/rework', method: 'POST', data: body, success: (r) => {
       const x = r.data || {}
       if (!x.ok) return wx.showModal({ title: '没记上', content: x.error || '', showCancel: false })
@@ -10034,8 +10057,9 @@ Page({
     const d = this.data
     const mm = d.pw_month || dayOf().slice(0, 7)
     const workers = String(d.wd_workers || '').split(/[，,、\s]+/).map((x) => x.trim()).filter(Boolean)
-    const amount = this.amtOf(d.wd_amount, 0)
     if (!workers.length) return wx.showToast({ title: '扣谁？填个名字', icon: 'none' })
+    const amount = this.amountOrToast(d.wd_amount, '每人扣多少', 0)
+    if (amount === null) return
     if (!(amount > 0)) return wx.showToast({ title: '每人扣多少', icon: 'none' })
     this.req({ url: API_BASE + '/wage-deducts', method: 'POST', once: 'addWd',
       data: { month: mm, workers, amount, kind: d.wd_kind, remark: d.wd_remark || '' },
@@ -10102,7 +10126,8 @@ Page({
   addAsset() {
     const d = this.data
     if (!String(d.asset_name || '').trim()) return wx.showToast({ title: '填设备名称', icon: 'none' })
-    const assetCost = this.amtOf(d.asset_cost, 0)
+    const assetCost = this.amountOrToast(d.asset_cost, '设备原值', 0)
+    if (assetCost === null) return
     if (!(assetCost > 0)) return wx.showToast({ title: '填设备原值（比如 58000 或 5.8万）', icon: 'none' })
     // 买入日期：非法日期直接拦住（后端 /assets 解析失败会静默落今天）。
     const assetBuy = checkDate(d.asset_buy); if (!assetBuy.ok) return
@@ -10603,7 +10628,8 @@ Page({
     if (tr_from < 0 || tr_to < 0) return wx.showToast({ title: '先选转出和转入账户', icon: 'none' })
     if (tr_from === tr_to) return wx.showToast({ title: '两边不能是同一个账户', icon: 'none' })
     // 第 11 轮 C4：以前 Number('1,200') = NaN → 0，拦不住也不提示格式，用户只看到「金额不对」。
-    const a = this.amtOf(tr_amount, 0)
+    const a = this.amountOrToast(tr_amount, '转账金额', 0)
+    if (a === null) return
     if (!(a > 0)) return wx.showToast({ title: '转账金额不对（比如 1200 或 1,200）', icon: 'error', duration: 2000 })
     // 第 17 轮 C2：转账以前不带日期，补记「上个月从现金存进银行」会记到今天。
     const trD = checkDate(this.data.tr_date)

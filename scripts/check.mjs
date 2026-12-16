@@ -1540,9 +1540,9 @@ for (const [f, name] of [['backend/desk_client.js', 'DESK_JS'], ['backend/pc_cli
 // 第 71 轮：干净库跑闭环时发现「3千」被 num() 解析成 0，接口回 ok、账上记 0 元。
 // 这类错不报错、不崩，只是数字悄悄变 0 —— 最贵也最难查。
 // 规则只有一份：scripts/lib/money-scan.mjs（check 和 test-money-input 都用它）。
-console.log('\n[5.10] 金额输入统一走 parseMoneyInput（不许 num() 静默变 0）')
+console.log('\n[5.10] 金额输入统一走 parseMoneyInput（不许 num() 静默变 0，含小程序）')
 {
-  const { scanLenientMoney, scanContractMoney } = await import('./lib/money-scan.mjs')
+  const { scanLenientMoney, scanContractMoney, scanMiniprogramMoney } = await import('./lib/money-scan.mjs')
   const { FIELD_CONTRACT } = await import('../backend/field-contract.js')
   const moneyBad = scanLenientMoney(beSrc)
   say(moneyBad.length === 0,
@@ -1555,6 +1555,17 @@ console.log('\n[5.10] 金额输入统一走 parseMoneyInput（不许 num() 静�
   say(contractBad.length === 0,
     '按字段契约核了一遍：收了金额字段的写接口都用严格解析（不靠变量名猜）',
     `这些路由按字段契约收了金额字段，但没用 parseMoneyInput / numStrict：${contractBad.map((x) => x.route + '（' + x.why + '）').join('；')}`)
+  // 第 71 轮 P1-5：小程序那套 amtOf 也不许再当金额入口（认不出静默给 0，和老 num() 同病）。
+  // 它不在这两个文件里，前面两条扫描器都扫不到 —— 单独一条。
+  const miniBad = scanMiniprogramMoney(fs.readFileSync(FE, 'utf8'))
+  say(miniBad.length === 0,
+    '小程序里收金额的地方不再用 amtOf 静默兜 0（改用 amountOrToast 当场拦）',
+    `小程序 frontend/pages/index/index.js 这些地方还在 this.amtOf(金额, 0)，认不出会静默记 0：${miniBad.map((x) => '第 ' + x.line + ' 行 ' + x.expr).join('；')}。改成 this.amountOrToast(值, '标签', 默认) 并判 null 中断`)
+  // 扫描器自证：喂一段故意写错的，必须抓得到（否则门禁是个哑巴）。
+  const miniProbe = scanMiniprogramMoney('const a = this.amtOf(d.inv_amount, 0)')
+  say(miniProbe.length === 1,
+    '小程序金额扫描器自证：故意写错能被抓出',
+    '扫描器抓不出 this.amtOf(d.inv_amount, 0) —— 门禁失效，先修 scripts/lib/money-scan.mjs')
 }
 
 // ── 收尾 ──
