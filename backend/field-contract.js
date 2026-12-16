@@ -123,6 +123,7 @@ export const FIELD_CONTRACT = {
         "client_id",
         "created_at",
         "date",
+        "direction",
         "party",
         "remark",
         "type"
@@ -705,8 +706,6 @@ export const FIELD_CONTRACT = {
     },
     "POST /modules": {
       "fields": [
-        "books",
-        "key",
         "off",
         "reset"
       ]

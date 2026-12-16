@@ -33,7 +33,7 @@ const send = async (method, p, raw) => {
   const r = await fetch(BASE + p, { method, headers: H, body: raw })
   let d = null
   try { d = await r.json() } catch (e) { d = null }
-  return { status: r.status, d }
+  return { status: r.status, d, headers: r.headers }
 }
 const call = (method, p, body) => send(method, p, body === undefined ? undefined : JSON.stringify(body))
 
@@ -46,14 +46,24 @@ const NULL_BODY_PATHS = [
 
 const run = async () => {
   // ── 1. body 是 JSON 字面量 null ──
-  console.log('\n[1] body = null（JSON 字面量，不是空串）不能 500')
+  // 第 73 轮补强：以前这里只断言「不 5xx」，结果 /seal、/batch 这类「没有必填字段」的路由
+  // 收 body=null 照样回 200（参数一个都没收到，调用方以为生效了）—— 断言形同虚设。
+  // 现在必须 4xx：要么路由自己判的（缺字段），要么中间件顶成 400 bad_body。
+  console.log('\n[1] body = null（JSON 字面量，不是空串）必须 4xx，不能 200 也不能 500')
   const nullBad = []
   for (const p of NULL_BODY_PATHS) {
     const r = await send('POST', p, 'null')
-    if (r.status >= 500) nullBad.push(`${p} → ${r.status}`)
+    if (r.status < 400 || r.status >= 500) nullBad.push(`${p} → ${r.status}`)
   }
-  eq(`${NULL_BODY_PATHS.length} 条无参写路由 body=null 的 5xx 条数`, nullBad.length, 0)
+  eq(`${NULL_BODY_PATHS.length} 条无参写路由 body=null 的「非 4xx」条数`, nullBad.length, 0)
   if (nullBad.length) for (const b of nullBad) no('  ' + b)
+
+  // 没有必填字段的路由（本来会 200）必须由中间件顶成 400 bad_body，且带上收尾头
+  for (const p of ['/seal', '/batch']) {
+    const r = await send('POST', p, 'null')
+    eq(`${p} body=null → 400 bad_body`, [r.status, r.d && r.d.code], [400, 'bad_body'])
+    eq(`${p} body=null 仍然走完中间件（有 Server-Timing）`, !!r.headers.get('server-timing'), true)
+  }
 
   // /seal 没有任何必填字段，body=null 会真的把账本封存（这是它的正常行为，不是 bug），
   // 但这之后的写接口全部 423，后面的用例就没法跑了 —— 先解封。

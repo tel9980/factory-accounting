@@ -9,6 +9,64 @@
 
 import fs from 'node:fs'
 
+// 去掉 // 与 /* */ 注释，字符串 / 模板串 / 正则里的内容原样保留。
+// 为什么非去不可：路由切片只以「下一条写路由」为边界，夹在中间的注释和 GET 处理函数都会被算进
+// 上一条写路由里。于是注释里随手写的 `body.xxx` 就成了这条路由「认」的字段 ——
+// POST /wx-test 本来一个字都不读，契约里却被塞进一个 "xxx"，gen --check 也是这么红的。
+export function stripComments(src) {
+  const n = src.length
+  let out = ''
+  let i = 0
+  const prevMeaningful = () => {
+    for (let k = out.length - 1; k >= 0; k--) {
+      if (!/\s/.test(out[k])) return out[k]
+    }
+    return ''
+  }
+  while (i < n) {
+    const ch = src[i]
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const q = ch
+      out += ch; i++
+      while (i < n) {
+        const c2 = src[i]
+        if (c2 === '\\') { out += c2; i++; if (i < n) { out += src[i]; i++ } continue }
+        out += c2; i++
+        if (c2 === q) break
+        if (c2 === '\n' && q !== '`') break // 没闭合的引号，别把后面整段都当字符串
+      }
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') out += '\n'; i++ }
+      i += 2
+      continue
+    }
+    // 正则字面量：上一处有效字符是 ( , = : [ ! & | ? { } ; 或开头时，/ 开的是正则不是除号
+    if (ch === '/' && /[([{,=:;!&|?{}]|^$/.test(prevMeaningful())) {
+      out += ch; i++
+      let inClass = false
+      while (i < n) {
+        const c2 = src[i]
+        if (c2 === '\\') { out += c2; i++; if (i < n) { out += src[i]; i++ } continue }
+        if (c2 === '[') inClass = true
+        else if (c2 === ']') inClass = false
+        out += c2; i++
+        if (c2 === '/' && !inClass) break
+        if (c2 === '\n') break // 没闭合，当普通字符算了
+      }
+      continue
+    }
+    out += ch; i++
+  }
+  return out
+}
+
 // 路由片段：从 app.post('/x' 切到下一条 app.xxx 之前。
 // 只按顶层 app. 切会漏掉 app.route() 里挂的子路由，本仓没用 app.route，先不管。
 export function scanRoutes(src) {
@@ -29,6 +87,11 @@ function bodyVars(code) {
   let m
   const a = /const\s+([A-Za-z_$][\w$]*)\s*=\s*await\s+c\.req\.json\(\)/g
   while ((m = a.exec(code))) vars.add(m[1])
+  // 第 73 轮补：第 72 轮把全仓 c.req.json() 统一换成了 readBody(c)（149 处），
+  // 这个扫描器没跟上 —— 结果所有路由都被标成 *（整段收 body 不校验），
+  // field-contract.js 跟代码对不上、gen --check 一直红。两种写法都要认。
+  const b = /const\s+([A-Za-z_$][\w$]*)\s*=\s*await\s+readBody\(c\)/g
+  while ((m = b.exec(code))) vars.add(m[1])
   return vars
 }
 
@@ -76,6 +139,9 @@ export function routeFields(route, fns) {
   // 最常见的写法：const { a, b } = await c.req.json().catch(() => ({})) —— 没有中间变量
   const inline = /const\s*\{([^}]+)\}\s*=\s*await\s+c\.req\.json\(\)/g
   while ((m = inline.exec(route.code))) destructured(m[1], out)
+  // 第 73 轮补：同上，内联解构也有 readBody 版 `const { x, y } = await readBody(c)`
+  const inlineRb = /const\s*\{([^}]+)\}\s*=\s*await\s+readBody\(c\)/g
+  while ((m = inlineRb.exec(route.code))) destructured(m[1], out)
   for (const v of bodyVars(route.code)) {
     const d = new RegExp('const\\s*\\{([^}]+)\\}\\s*=\\s*' + esc(v) + '\\b', 'g')
     while ((m = d.exec(route.code))) destructured(m[1], out)
@@ -144,8 +210,12 @@ export function scanCalls(files) {
 export const normPath = (p) => String(p).replace(/\/:[^/]+/g, '/:x').replace(/\?.*$/, '')
 
 export function buildIndex(src) {
-  const fns = namedFunctions(src)
-  const routes = scanRoutes(src)
+  // 先去注释再切路由：切片的边界只看写方法，注释和夹在中间的 GET 都会被算进上一条写路由，
+  // 不去注释就会出现「注释里的 body.xxx 变成路由字段」这种假阳性。
+  // 行号会变，但这里只用它做字段判断，不报行号。
+  const clean = stripComments(src)
+  const fns = namedFunctions(clean)
+  const routes = scanRoutes(clean)
   const map = new Map()
   for (const r of routes) {
     // 契约的键用**源码里的真实路径**（/orders/:id），守卫在运行时拿 c.req.routePath 直接查，

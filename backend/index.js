@@ -101,6 +101,38 @@ async function logSlow(c, ms) {
 
 app.use('*', async (c, next) => {
   const t0 = Date.now()
+  // 第 73 轮 P2-3：请求体是「能解析但不是对象」的 JSON（null / 123 / "abc" / true）→ 400。
+  //
+  // 这一判必须在 next() **之前**做。中间件在 Hono 里是包在路由外面的，路由先跑完
+  // 再轮到这里的收尾代码 —— 事后把 2xx 顶成 400，副作用早就写进库了：实测 /seal 收
+  // body=null 先回 400 bad_body，但账本确实被封存了，用户看到报错、库里却是封的，
+  // 比原来「静默成功」更难查。所以这里提前把 body 读出来验一遍（Hono 会把 text 缓存
+  // 在 request 上，下游 readBody 再读不重复消耗流）。大包（上传分片 / 整包恢复）跳过，
+  // 它们本来就不是「无字段的写请求」，不在这里拦。
+  const meth = String(c.req.method || '').toUpperCase()
+  if (meth === 'POST' || meth === 'PATCH' || meth === 'PUT' || meth === 'DELETE') {
+    let badBodyHit = ''
+    try {
+      const cl = Number(c.req.header('content-length') || 0)
+      if (!(cl > 1048576)) {
+        const txt = await c.req.text()
+        if (txt && txt.trim()) {
+          let v
+          try { v = JSON.parse(txt) } catch (e) { v = undefined }  // 不是 JSON：交给 readBody 当 {} 处理
+          if (v !== undefined && (v === null || typeof v !== 'object')) {
+            badBodyHit = typeof v + ':' + String(JSON.stringify(v)).slice(0, 24)
+          }
+        }
+      }
+    } catch (e) { /* 读不出来就当没这回事，别因为预检失败把正常请求挡了 */ }
+    if (badBodyHit) {
+      return c.json({
+        ok: false, code: 'bad_body',
+        error: '请求格式不对：要发一个 JSON 对象（形如 {"字段": 值}），现在发的不是对象。',
+        got: badBodyHit
+      }, 400, { 'Server-Timing': 'app;dur=' + (Date.now() - t0) })
+    }
+  }
   try {
     await next()
   } catch (e) {
@@ -114,18 +146,6 @@ app.use('*', async (c, next) => {
     try { invalidateKey(c.env.DB) } catch (e) {}
     // 第 10 轮 I5：记完一笔单，月利润缓存必须立刻作废（否则首页还显示旧利润）
     try { invalidatePL(c.env.DB) } catch (e) {}
-  }
-  // 第 73 轮 P2-3：请求体是「能解析但不是对象」的 JSON（null / 123 / "abc" / true）。
-  // readBody 打了标记，这里把 2xx 顶成 400 —— 不改 readBody 的签名，也不用改 149 处调用。
-  // 只在「本来会成功」的时候顶：已经是 4xx/5xx 的（路由自己判了缺失字段）保持原样。
-  let badBodyHit = ''
-  try { badBodyHit = c.get('badBody') || '' } catch (e) {}
-  if (badBodyHit && c.res && c.res.status >= 200 && c.res.status < 300) {
-    return c.json({
-      ok: false, code: 'bad_body',
-      error: '请求格式不对：要发一个 JSON 对象（形如 {"字段": 值}），现在发的不是对象。',
-      got: badBodyHit
-    }, 400)
   }
   const st = c.res ? c.res.status : 200
   // 500 时把「哪条统计失败了」一起记下来（noteFail 收集的），不然日志里只剩一个 500 没有原因
@@ -8593,11 +8613,8 @@ const readBody = async (c) => {
   try { v = await c.req.json() } catch (e) { return {} }
   if (v === null || typeof v !== 'object') {
     // 第 73 轮 P2-3：能解析成 JSON、但不是对象（null / 数字 / 字符串 / 布尔）。
-    // 以前一律当 {} ——「没有必填字段」的那些路由（/seal、/unseal、/restore 之类）
-    // 会照常回 ok，调用方以为自己的参数生效了，其实一个都没收到。
-    // 这里不直接 400（readBody 只返回对象，改签名要动 149 处），而是在上下文里打个标记，
-    // 由中间件把「成功」顶成 400 bad_body。下面接着返回 {}，路由照常能跑完不会 500。
-    try { c.set('badBody', typeof v + ':' + String(JSON.stringify(v)).slice(0, 24)) } catch (e) {}
+    // 真正的拦截在 app.use('*') 里、next() 之前就做了（那里才能拦住副作用），
+    // 这里只是兜底：正常请求到不了这个分支。
     return {}
   }
   return v
