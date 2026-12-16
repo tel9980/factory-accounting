@@ -71,11 +71,14 @@ const snap = async () => {
   const D = dash.d || {}
   const sheet = (r, name) => (((r.d && r.d.sheets) || []).find((x) => x.name === name) || {}).rows || []
   const bal = sheet(trial, '余额类科目')
-  const bOf = (label) => r2(((bal.find((r) => String(r[0]) === label) || [])[1]))
+  // 第 74 轮：净资产那两行改叫「净资产（= 资产 − 负债）」，后面还跟着口径说明 ——
+  // 按前缀找，别写死全名，否则以后改个括号就又红一片。
+  const pickRow = (list, label) => (list || []).find((r) => String(r[0]) === label) || (list || []).find((r) => String(r[0]).startsWith(label)) || []
+  const bOf = (label) => r2(pickRow(bal, label)[1])
   const accSum = r2(bal.filter((r) => /^账户·/.test(String(r[0]))).reduce((a, r) => a + n0(r[1]), 0))
   const my = (sheet(trial, '本年逐月') || []).find((r) => String(r[0]) === MONTH) || []
   const ov = sheet(monthly, '总览')
-  const ovOf = (label) => r2(((ov.find((r) => String(r[0]) === label) || [])[1]))
+  const ovOf = (label) => r2(pickRow(ov, label)[1])
   const yrSheets = (yearly.d && yearly.d.sheets) || []
   const yrRows = (yrSheets[0] && yrSheets[0].rows) || []
   const yrMonth = yrRows.find((r) => String(r[0]) === MONTH) || []
@@ -121,8 +124,23 @@ const snap = async () => {
       byAccIn: r2(((T.by_account) || []).reduce((a, x) => a + n0(x.tax_in), 0)),
       byAccOut: r2(((T.by_account) || []).reduce((a, x) => a + n0(x.tax_out), 0))
     },
-    trial: { ar: bOf('应收未收'), ap: bOf('应付未付'), debt: bOf('借款余额'), advIn: bOf('预收（客户先付的，还欠他货）'), advOut: bOf('预付（先付给供应商的）'), nw: bOf('净资产'), accSum, monthIn: r2(my[1]), monthOut: r2(my[2]) },
-    mo: { inc: ovOf('收款（经营，不含转账和税点）'), out: ovOf('付款/支出（经营，不含转账和税点）'), cash: ovOf('手头现金'), ar: ovOf('应收未收'), ap: ovOf('应付未付'), debt: ovOf('借款余额'), advIn: ovOf('预收（客户先付的，从家底里减）'), advOut: ovOf('预付（先付供应商的，加到家里）'), nw: ovOf('净资产') },
+    trial: {
+      ar: bOf('应收未收'), ap: bOf('应付未付'), debt: bOf('借款余额'),
+      advIn: bOf('预收（客户先付的，还欠他货）'), advOut: bOf('预付（先付给供应商的）'),
+      nw: bOf('净资产'), assets: bOf('资产合计'), liab: bOf('负债合计'),
+      // 四项非现金资产：待摊余额 / 固定资产净值 / 存货 / 员工借支
+      nwExtra: r2(bOf('待摊费用') + bOf('固定资产净值') + bOf('存货') + bOf('员工借支')),
+      nwCash: r2(accSum + bOf('应收未收') - bOf('应付未付') - bOf('借款余额') - bOf('预收（客户先付的，还欠他货）') + bOf('预付（先付给供应商的）')),
+      accSum, monthIn: r2(my[1]), monthOut: r2(my[2])
+    },
+    mo: {
+      inc: ovOf('收款（经营，不含转账和税点）'), out: ovOf('付款/支出（经营，不含转账和税点）'),
+      cash: ovOf('手头现金'), ar: ovOf('应收未收'), ap: ovOf('应付未付'), debt: ovOf('借款余额'),
+      advIn: ovOf('预收（客户先付的，从家底里减）'), advOut: ovOf('预付（先付供应商的，加到家里）'),
+      nw: ovOf('净资产'), assets: ovOf('资产合计'), liab: ovOf('负债合计'),
+      nwExtra: r2(ovOf('待摊费用') + ovOf('固定资产净值') + ovOf('存货') + ovOf('员工借支')),
+      nwCash: r2(ovOf('手头现金') + ovOf('应收未收') - ovOf('应付未付') - ovOf('借款余额') - ovOf('预收（客户先付的，从家底里减）') + ovOf('预付（先付供应商的，加到家里）'))
+    },
     yr: { inc: r2(yrMonth[5]), out: r2(yrMonth[6]) },
     arListSum: r2(list.reduce((a, x) => a + Math.max(0, n0(x.unpaid)), 0))
   }
@@ -261,8 +279,15 @@ const run = async () => {
 
   console.log('\n【三】资产负债表自己得平')
   near('报表页 check = 资产 − 负债 − 权益', 0, after.rv.check)
-  near('科目余额表：净资产 = 账户合计 + 应收 − 应付 − 借款 − 预收 + 预付', after.trial.nw, r2(after.trial.accSum + after.trial.ar - after.trial.ap - after.trial.debt - after.trial.advIn + after.trial.advOut))
-  near('月报包：净资产 = 手头现金 + 应收 − 应付 − 借款 − 预收 + 预付', after.mo.nw, r2(after.mo.cash + after.mo.ar - after.mo.ap - after.mo.debt - after.mo.advIn + after.mo.advOut))
+  // 第 74 轮：净资产从「现金 + 应收 − 应付 − 借款 − 预收 + 预付」升级成完整资产负债表口径，
+  // 把设备净值、存货、待摊余额、员工借支也算进资产，权益用「资产 − 负债」倒挤。
+  // 所以这里不再断言「净资产 = 那六项」——要断的是「新口径 = 那六项 + 四项非现金资产」，
+  // 以及「资产合计 − 负债合计 = 净资产」（这才是资产负债表该有的恒等式）。
+  const xtraSum = r2(after.trial.nwExtra)
+  near('科目余额表：净资产 = 六项老口径 + 设备/存货/待摊/借支', after.trial.nw, r2(after.trial.nwCash + xtraSum))
+  near('月报包：净资产 = 六项老口径 + 设备/存货/待摊/借支', after.mo.nw, r2(after.mo.nwCash + xtraSum))
+  near('科目余额表：资产合计 − 负债合计 = 净资产', after.trial.nw, r2(after.trial.assets - after.trial.liab))
+  near('月报包：资产合计 − 负债合计 = 净资产', after.mo.nw, r2(after.mo.assets - after.mo.liab))
 
   console.log('\n【四】历史月份不许随今天变、演示口令不许导存档')
   // 上个月的科目余额表：只到 28 号，与今天记的账无关

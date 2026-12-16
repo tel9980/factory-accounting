@@ -15,6 +15,9 @@
 // 只用 Node 内置模块（CI 的 check job 里没装依赖）。
 import fs from 'node:fs'
 import path from 'node:path'
+// 家底的四项「非现金资产」不算两遍：算法只有一份，在 backend/networth.js。
+// 以前这个脚本自己抄了一遍折旧/摊销/存货公式，跟后端各写各的 —— 改一处忘一处就又能差出十几万。
+import { netWorthOf, extraPartsFrom } from '../backend/networth.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PKG = path.join(ROOT, 'docs/演示账套/模拟账套-2026-04至11.json')
@@ -157,7 +160,25 @@ const debt = sum(rows('debts'), (d) => {
 })
 const advIn = sum(rows('advances').filter((a) => a.type === 'in'), (a) => Number(a.amount) - Number(a.used || 0))
 const advOut = sum(rows('advances').filter((a) => a.type === 'out'), (a) => Number(a.amount) - Number(a.used || 0))
-const nw = r2(cash + ar - ap - debt - advIn + advOut)
+// 第 74 轮起家底是**完整资产负债表**口径：把设备、存货、待摊、借支也算进资产，权益用「资产 − 负债」倒挤。
+// 演示包的截止日是 2026-11-30（最后一笔账 11 月），所以四项都按这个月取。
+const DEMO_ASOF = '2026-11-30'
+const xtra = extraPartsFrom({
+  assets: rows('assets'),
+  prepaids: rows('prepaids'),
+  material_moves: rows('material_moves'),
+  loans: rows('loans'),
+}, DEMO_ASOF)
+const bs = netWorthOf({
+  cash, ar, ap, debt,
+  adv_in: advIn, adv_out: advOut,
+  prepaid_left: xtra.prepaid_left,
+  fixed_net: xtra.fixed_net,
+  material_value: xtra.material_value,
+  loan_open: xtra.loan_open,
+})
+const nwCash = r2(cash + ar - ap - debt - advIn + advOut)
+const nw = bs.equity
 const yearChecks = [
   ['全年净利', totals.profit, -296212.22],
   ['全年接单额', totals.add, 817740],
@@ -172,16 +193,23 @@ const yearChecks = [
   ['借款余额', debt, 250000],
   ['预收余额', advIn, 10917],
   ['预付余额', advOut, 28348],
-  ['净资产', nw, 32218.50],
+  ['待摊余额', xtra.prepaid_left, 20000],
+  ['固定资产净值', xtra.fixed_net, 495225.03],
+  ['存货估值', xtra.material_value, 45840],
+  ['员工借支未还', xtra.loan_open, 10000],
+  ['资产合计', bs.assets, 921212.03],
+  ['负债合计', bs.liab, 317928.50],
+  ['净资产（资产 − 负债）', nw, 603283.53],
+  ['老口径（现金+应收−应付−借款−预收+预付）', nwCash, 32218.50],
 ]
 let bad5 = 0
 for (const [k, got, exp] of yearChecks) {
   if (Math.abs(r2(got) - r2(exp)) > 0.011) { fail(`${k}：文件里算出来 ${got}，文档写 ${exp}`); bad5++ }
 }
-if (!bad5) ok(`${yearChecks.length} 项年度结论全部一致（净利 −296,212.22 / 现金 163,224.50 / 净资产 32,218.50）`)
+if (!bad5) ok(`${yearChecks.length} 项年度结论全部一致（净利 −296,212.22 / 现金 163,224.50 / 资产 921,212.03 / 净资产 603,283.53）`)
 
 console.log('\n[6] 文档里确实印着这些数（改了文件就得改文档）')
-const mustShow = ['817,740', '516,933', '439,786', '154,441.22', '−296,212.22', '163,224.50', '158,574.50', '57,011.50', '32,218.50', '7,303', '4,511', '10,917', '28,348', '96,390', '108,045']
+const mustShow = ['817,740', '516,933', '439,786', '154,441.22', '−296,212.22', '163,224.50', '158,574.50', '57,011.50', '7,303', '4,511', '10,917', '28,348', '96,390', '108,045', '921,212.03', '317,928.50', '603,283.53', '495,225.03', '45,840', '20,000', '10,000']
 const missing = mustShow.filter((x) => !doc.includes(x))
 if (missing.length) fail(`文档里找不到：${missing.join('、')} —— 文件变了还是文档变了？两边对齐再提交`)
 else ok(`${mustShow.length} 个关键数字都能在文档里找到`)

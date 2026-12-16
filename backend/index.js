@@ -9,6 +9,9 @@ import { FIELD_CONTRACT } from './field-contract.js'
 // 「3千」「1.2万」在没走 parseOpenAmt 的接口里会变成 0 元。钱相关的输入一律走 parseMoneyInput。
 import { parseMoneyInput, round2Money } from './money.js'
 import { ENUMS, pickEnum, badEnumRes } from './enum-contract.js'
+// 第 74 轮：净资产（家底）算法收敛成唯一入口。这个仓里以前同时活着五套净资产公式，
+// 每套各漏几项、彼此差几万（实测 /kpi 和首页差 1.7 万），报表那张纸甚至资产 ≠ 负债+权益。
+import { netWorthOf, netWorthCashOf, netOfAssetAt, prepaidLeftFrom, fixedNetFrom, materialValueFrom, loanOpenFrom, extraPartsFrom } from './networth.js'
 // 第 30 轮：网页端补页面（老板屏/月度体检/结账前/客户确认/客户×月）+ 404 + PWA + 静态资源分片。
 // 单独放 web.js：index.js 已经 2.7 万行，塞进来只会让每次改动的回归成本更高。
 import { registerWeb, browserPathIsUnknown, WEB_VER } from './web.js'
@@ -4445,7 +4448,9 @@ async function handoverData(db, env) {
     `应付未付：${num(apF && apF.cnt)} 笔，共 ${moneyT(apAmt)}${apF && apF.oldest && daysSince(apF.oldest) > 0 ? '（最久一笔 ' + daysSince(apF.oldest) + ' 天前）' : ''}`,
     `手头现金：${moneyT(cashTotal)}` + (accList.length ? '（' + accList.map((a) => `${a.name} ${moneyT(round2(num(a.balance)))}`).join('、') + '）' : ''),
     `借款（要还的）：${moneyT(round2(num(nw.debt)))}　预收款还没抵：${moneyT(adv.in)}　预付款还没到货：${moneyT(adv.out)}　员工借支没清：${moneyT(round2(num(loanF && loanF.amt)))}`,
-    `净资产（现金 + 应收 − 应付 − 借款）：${moneyT(round2(num(nw.net)))}`,
+    `净资产（资产 − 负债，含设备、存货、待摊、借支）：${moneyT(round2(num(nw.net)))}`,
+    `　其中压在不动的资产上（设备净值 + 存货 + 待摊 + 借支）：${moneyT(round2(num(nw.fixed_net) + num(nw.material_value) + num(nw.prepaid_left) + num(nw.loan_open)))}`,
+    `　手头能周转的（现金 + 应收 − 应付 − 借款 − 预收 + 预付）：${moneyT(round2(num(nw.net_cash)))}`,
     `已开发票：${num(invF && invF.cnt)} 张，共 ${moneyT(round2(num(invF && invF.amt)))}（发票只做台账，不影响收支与利润）`
   ] })
   const arTopR = (arTop && arTop.results) || []
@@ -5654,6 +5659,14 @@ const monthSnapshot = async (db, mm) => {
   const advInEnd = round2(num(advEndQ && advEndQ.in))
   const advOutEnd = round2(num(advEndQ && advEndQ.out))
   const cash = round2(opening + cashFlow)
+  // 第 74 轮（口径）：家底从「现金+应收−应付−借款−预收+预付」升级为完整资产负债表。
+  // 多出来的四项（待摊/固定资产/存货/借支）按月各查一遍太慢，走 extraPartsSeries 一次读表。
+  const xtra = (await extraPartsSeries(db, [mm])) || new Map()
+  const xp = xtra.get(mm) || { prepaid_left: 0, fixed_net: 0, material_value: 0, loan_open: 0 }
+  const bsSnap = netWorthOf({
+    cash, ar: arLeft, ap: apLeft, debt: num(debtB), adv_in: advInEnd, adv_out: advOutEnd,
+    prepaid_left: xp.prepaid_left, fixed_net: xp.fixed_net, material_value: xp.material_value, loan_open: xp.loan_open
+  })
   return {
     month: mm, period_end: end,
     income: cashIn, outcome: cashOut, net_cash: round2(cashIn - cashOut),
@@ -5665,7 +5678,11 @@ const monthSnapshot = async (db, mm) => {
     basis: 'accrual',
     cash_balance: cash, ar_left: arLeft, ap_left: apLeft, debt_left: round2(num(debtB)),
     adv_in_left: advInEnd, adv_out_left: advOutEnd,
-    net_worth: round2(cash + arLeft - apLeft - num(debtB) - advInEnd + advOutEnd)
+    // net_worth 保老口径（现金 + 应收 − 应付 − 借款 − 预收 + 预付），前端与老断言不动；
+    // 完整口径另给 net_worth_full / assets_total / liab_total，报表页与月报用这三个。
+    net_worth: netWorthCashOf({ cash, ar: arLeft, ap: apLeft, debt: num(debtB), adv_in: advInEnd, adv_out: advOutEnd }),
+    net_worth_full: bsSnap.equity, assets_total: bsSnap.assets, liab_total: bsSnap.liab,
+    bs_parts: bsSnap.parts
   }
 }
 
@@ -6180,6 +6197,29 @@ app.get('/report-print', async (c) => {
   // 那条回归断言（scripts/test-ledger.mjs P4）误报。
   const accRows = accList.map((a) => `<tr><td style="padding-left:20px">${escHtml(String(a.name || ''))}</td><td class="n">${money(a.balance)}</td></tr>`).join('')
   const accTotal = round2(accList.reduce((s2, a) => s2 + num(a.balance), 0))
+  // 第 74 轮（真 bug）：这张纸以前资产侧只写「现金 + 应收」、负债侧只写「应付 + 借款」，
+  // 预收预付两边都没有 —— 于是「资产合计」永远不等于「负债与权益合计」，客户拿着这张纸
+  // 一加就发现差几万。现在两侧都用完整口径，权益用「资产 − 负债」倒挤，纸面天生平。
+  // 待摊/固定资产/存货/借支这四项以前在这张纸上根本不存在，老板看不到车间那台车床。
+  const bs = await balanceSheetAt(db, snap.period_end, {
+    cash: snap.cash_balance, ar: snap.ar_left, ap: snap.ap_left,
+    debt: snap.debt_left, adv_in: snap.adv_in_left, adv_out: snap.adv_out_left
+  }).catch((e) => { noteFail(e, '报表页·资产负债表'); return null })
+  const bsP = (bs && bs.parts) || {}
+  const bsAssets = bs ? bs.assets : round2(num(snap.cash_balance) + num(snap.ar_left))
+  const bsLiab = bs ? bs.liab : round2(num(snap.ap_left) + num(snap.debt_left))
+  const bsEquity = bs ? bs.equity : num(snap.net_worth)
+  // 资产侧：不是零才印，免得一页纸上全是 0.00 的行把真数挤走
+  const bsAssetRows = [
+    ['预付账款（先付给供应商的）', bsP.adv_out],
+    ['待摊费用（还没摊完的租金、押金）', bsP.prepaid_left],
+    ['固定资产净值（设备按折旧后的账面）', bsP.fixed_net],
+    ['存货（仓里材料按最近进价估算）', bsP.material_value],
+    ['员工借支（借出去还没还的）', bsP.loan_open]
+  ].filter((r) => num(r[1]) > 0.004).map((r) => `<tr><td>${r[0]}</td><td class="n">${money(r[1])}</td></tr>`).join('')
+  const bsLiabRows = num(bsP.adv_in) > 0.004
+    ? `<tr><td>预收账款（客户先付的，还欠他货）</td><td class="n">${money(bsP.adv_in)}</td></tr>` : ''
+  const bsNote = bs ? '' : '<div class="sub" style="color:#c00">⚠️ 这次有几项资产没取到（不是真没有），下面只按现金和应收在算。</div>'
   const pageBody = `
 <h1>${(head && head.title) || '经营报表'}</h1>
 <div class="sub">报表期间：${mm}（截至 ${snap.period_end}）　单位：元${snap.archived ? '　<b>· 按 ' + mm + ' 月结快照出表</b>' : ''}</div>
@@ -6209,15 +6249,17 @@ ${(num(snap.writeoff_gain) || yWoGain) ? `<tr><td>　豁免应付（少付供应
 ${accRows}
 ${accList.length ? `<tr><td style="padding-left:20px">其中各账户合计（应等于上面的「货币资金」）</td><td class="n">${money(accTotal)}</td></tr>` : ''}
 <tr><td>应收账款（别人欠我）</td><td class="n">${money(snap.ar_left)}</td></tr>
-<tr class="total"><td>资产合计</td><td class="n">${money(round2(snap.cash_balance + snap.ar_left))}</td></tr>
-</table>
+${bsAssetRows}
+<tr class="total"><td>资产合计</td><td class="n">${money(bsAssets)}</td></tr>
+</table>${bsNote}
 <table>
 <thead><tr><th>负债与所有者权益</th><th class="n">金额</th></tr></thead>
 <tr><td>应付账款（我欠供应商）</td><td class="n">${money(snap.ap_left)}</td></tr>
 <tr><td>借款余额</td><td class="n">${money(snap.debt_left)}</td></tr>
-<tr class="total"><td>负债合计</td><td class="n">${money(round2(snap.ap_left + snap.debt_left))}</td></tr>
-<tr><td>所有者权益（净资产）</td><td class="n ${snap.net_worth >= 0 ? 'green' : 'red'}">${money(snap.net_worth)}</td></tr>
-<tr class="total"><td>负债与权益合计</td><td class="n">${money(round2(snap.ap_left + snap.debt_left + snap.net_worth))}</td></tr>
+${bsLiabRows}
+<tr class="total"><td>负债合计</td><td class="n">${money(bsLiab)}</td></tr>
+<tr><td>所有者权益（净资产，= 资产 − 负债）</td><td class="n ${bsEquity >= 0 ? 'green' : 'red'}">${money(bsEquity)}</td></tr>
+<tr class="total"><td>负债与权益合计</td><td class="n">${money(round2(bsLiab + bsEquity))}</td></tr>
 </table>
 
 <h2>三、本月现金收支</h2>
@@ -11274,7 +11316,7 @@ const GLOSSARY = [
   { k: 'accrue', t: '预提利息', s: '利息还没付，但已经欠着了', d: '借款每月产生利息，即使你还没付款，也先算进当月成本，付款时才动现金。', tip: '不预提的话，利润会虚高。', go: 'stat:asset' },
   { k: 'cash', t: '现金 / 手头现金', s: '账户里现在真有的钱', d: '现金、银行卡、微信、支付宝几个账户加起来。每笔收付款都挂到某个账户，账户余额才准。', tip: '老流水没挂账户的，系统归到第一个账户。', go: 'stat:flows' },
   { k: 'flow', t: '流水', s: '每一笔钱的进出', d: '流水页能看到日期、方向、金额、分类、账户和对应单据；删流水会把单据的已收已付调回去。', tip: '内部转账（银行卡转微信）也记流水，但不算收支。', go: 'stat:flows' },
-  { k: 'networth', t: '净资产 / 家底', s: '把欠的扣掉，你到底有多少', d: '算法：现金 + 应收 − 应付 − 借款 − 预收 + 预付。预收是客户先打来的钱（我们还欠他货，算负债），预付是我们先付给供应商的钱（算资产）。押金、员工借支不计入（押金要退回、借支会报销冲掉），它们单独列出来。', tip: '每月底自动存一份存档，改老单据也不会带偏历史曲线。', go: 'stat:asset' },
+  { k: 'networth', t: '净资产 / 家底', s: '整个厂到底值多少钱', d: '这是一张真正的资产负债表：资产 = 现金 + 应收 + 预付 + 待摊余额 + 固定资产净值 + 存货 + 员工借支；负债 = 应付 + 借款 + 预收；净资产 = 资产 − 负债。买东西、进材料、摊租金、借支给员工，都会体现在家底里，不再是「只有卡上的钱加别人欠你的」。想只看手头能周转多少，看「现金口径」。', tip: '每月底自动存一份存档，改老单据也不会带偏历史曲线。', go: 'stat:asset' },
   { k: 'aging', t: '账龄', s: '这笔欠款欠了多久', d: '按 0–30 / 31–60 / 61–90 / 90 天以上分档，还会估一个「可能收不回来的比例」。', tip: '90 天以上的，建议先要一部分。', go: 'stat:asset' },
   { k: 'credit', t: '信用额度', s: '这家客户最多能欠多少', d: '在单位页设一个上限，开单超过时只提醒不拦（提示他超了多少）。', tip: '对老拖款的客户很有用。', go: 'stat:contact' },
   { k: 'lock', t: '月结锁定 / 结账', s: '这个月定了，别再改', d: '结账后这个月的单据不能新增、修改、删除，避免对完账又被改乱。', tip: '结错了可以「解锁（删归档）」，但归档快照会一起没了。', go: 'stat:report' },
@@ -11886,6 +11928,11 @@ app.get('/dashboard', async (c) => {
   // 统计算出错时以前只把数字当 0、照常回 200，error_log 里一条都没有 —— 页面上「这个月赚了 0」和
   // 「真没赚钱」长得一模一样。这里把降级的块名落一条日志（同一个 isolate 10 分钟最多一条，免得刷屏）。
   await noteQuiet(db, c.env.BOOK)
+  // 第 74 轮：家底用完整资产负债表口径（资产 − 负债 倒挤），不再自己写一遍六项加减。
+  const bsDash = hideProfit ? null : await balanceSheetAt(db, '', {
+    cash: cashBal, ar: num(ar.total), ap: num(ap.total), debt: debts.total_principal,
+    adv_in: num(advDash.in), adv_out: num(advDash.out)
+  }).catch((e) => { noteFail(e, '首页·家底'); return null })
   return c.json({
     role,
     hide_profit: hideProfit,
@@ -11930,7 +11977,14 @@ app.get('/dashboard', async (c) => {
     due_soon_count: cntDue,
     due_soon: dueSoon.results.map((r) => ({ ...r, unpaid: round2(r.price - r.paid - num(r.written_off)), due_short: (r.due_date || '').slice(0, 10) })),
     debt_total: hideProfit ? null : debts.total_principal,
-    net_worth: hideProfit ? null : round2(cashBal + num(ar.total) - num(ap.total) - debts.total_principal - advDash.in + advDash.out),
+    // 第 74 轮（口径）：首页家底也升级成完整资产负债表（设备/存货/待摊/借支都算），
+    // 与 /kpi、月报、报表页、年报同一个数。hideProfit 时仍然整个不给（员工看不到家底）。
+    net_worth: hideProfit ? null : (bsDash ? bsDash.equity : round2(cashBal + num(ar.total) - num(ap.total) - debts.total_principal - advDash.in + advDash.out)),
+    net_worth_full: hideProfit ? null : (bsDash ? bsDash.equity : null),
+    net_worth_cash: hideProfit ? null : round2(cashBal + num(ar.total) - num(ap.total) - debts.total_principal - advDash.in + advDash.out),
+    assets_total: hideProfit ? null : (bsDash ? bsDash.assets : null),
+    liab_total: hideProfit ? null : (bsDash ? bsDash.liab : null),
+    bs_parts: hideProfit ? null : (bsDash ? bsDash.parts : null),
     adv_in_left: hideProfit ? null : advDash.in,
     adv_out_left: hideProfit ? null : advDash.out,
     debt_month_interest: hideProfit ? null : debts.month_interest,
@@ -19307,7 +19361,16 @@ async function monthSum(db, m) {
   const advRev = await advLeftAt(db, monthEndOf(String(m || '').slice(0, 7)) || (String(m || '').slice(0, 7) + '-28')).catch((e) => { noteFail(e, '经营体检·预收预付'); return { in: 0, out: 0 } })
   const advInR = round2(num(advRev.in)), advOutR = round2(num(advRev.out))
   const incOp = num(agg.inc_op), outOp = num(agg.out_op)
-  return { m, inc: round2(inc), out: round2(out), inc_op: round2(incOp), out_op: round2(outOp), cash_net: round2(incOp - outOp), orderAdd: round2(orderAdd), orderCost: round2(orderCost), payableAdd: round2(payableAdd), expCash: round2(expCash), dep: round2(dep), amort: round2(amort), accrual: round2(accrual), gross, net, writeoff: wo, writeoff_ap: woAp, basis: 'accrual', arLeft: round2(arLeft), apLeft: round2(apLeft), debtLeft, cash, accounts: accs, adv_in: advInR, adv_out: advOutR, equity: round2(cash + arLeft - apLeft - debtLeft - advInR + advOutR) }
+  // 第 74 轮（口径）：月报包/Excel 的「净资产」也升级成完整资产负债表 —— 设备、存货、
+  // 待摊余额、员工借支都算进去。以前这里只算六项，导出的 Excel 跟首页对不上，
+  // 老板拿两份表一比就怀疑系统在乱算。
+  const bsMs = await balanceSheetAt(db, monthEndOf(String(m || '').slice(0, 7)) || (String(m || '').slice(0, 7) + '-28'), {
+    cash, ar: arLeft, ap: apLeft, debt: debtLeft, adv_in: advInR, adv_out: advOutR
+  }).catch((e) => { noteFail(e, '月度汇总·家底'); return null })
+  return { m, inc: round2(inc), out: round2(out), inc_op: round2(incOp), out_op: round2(outOp), cash_net: round2(incOp - outOp), orderAdd: round2(orderAdd), orderCost: round2(orderCost), payableAdd: round2(payableAdd), expCash: round2(expCash), dep: round2(dep), amort: round2(amort), accrual: round2(accrual), gross, net, writeoff: wo, writeoff_ap: woAp, basis: 'accrual', arLeft: round2(arLeft), apLeft: round2(apLeft), debtLeft, cash, accounts: accs, adv_in: advInR, adv_out: advOutR,
+    equity: bsMs ? bsMs.equity : round2(cash + arLeft - apLeft - debtLeft - advInR + advOutR),
+    equity_cash: round2(cash + arLeft - apLeft - debtLeft - advInR + advOutR),
+    assets_total: bsMs ? bsMs.assets : null, liab_total: bsMs ? bsMs.liab : null, bs_parts: bsMs ? bsMs.parts : null }
 }
 
 async function packSheets(db, m) {
@@ -19320,7 +19383,13 @@ async function packSheets(db, m) {
     ...(num(s.writeoff_ap) ? [['豁免应付（少付供应商的钱，算收益）', num(s.writeoff_ap)]] : []), ['净利（权责）', s.net],
     [], ['应收未收', s.arLeft], ['应付未付', s.apLeft], ['借款余额', s.debtLeft], ['手头现金', s.cash],
     ...(num(s.adv_in) ? [['预收（客户先付的，从家底里减）', num(s.adv_in)]] : []), ...(num(s.adv_out) ? [['预付（先付供应商的，加到家里）', num(s.adv_out)]] : []),
-    ['净资产', s.equity]
+    ...((s.bs_parts && num(s.bs_parts.prepaid_left) > 0.004) ? [['待摊费用（没摊完的）', num(s.bs_parts.prepaid_left)]] : []),
+    ...((s.bs_parts && num(s.bs_parts.fixed_net) > 0.004) ? [['固定资产净值（设备折旧后）', num(s.bs_parts.fixed_net)]] : []),
+    ...((s.bs_parts && num(s.bs_parts.material_value) > 0.004) ? [['存货（仓里材料）', num(s.bs_parts.material_value)]] : []),
+    ...((s.bs_parts && num(s.bs_parts.loan_open) > 0.004) ? [['员工借支（借出去没还的）', num(s.bs_parts.loan_open)]] : []),
+    ['资产合计', s.assets_total != null ? s.assets_total : round2(s.cash + s.arLeft + num(s.adv_out))],
+    ['负债合计', s.liab_total != null ? s.liab_total : round2(s.apLeft + s.debtLeft + num(s.adv_in))],
+    ['净资产（= 资产 − 负债）', s.equity]
   ] })
   sheets.push({ name: '利润表', rows: [
     ['项目', '本月', '说明'], ['接单额（加工费）', s.orderAdd, '本月开单金额'], ['材料·外协成本', s.orderCost, '单据上填的成本'], ['毛利', s.gross, '接单 − 成本'],
@@ -19333,11 +19402,20 @@ async function packSheets(db, m) {
   s.accounts.forEach((a) => bsRows.push(['　' + a.name, a.balance]))
   bsRows.push(['应收未收', s.arLeft])
   if (num(s.adv_out)) bsRows.push(['预付（先付供应商的）', num(s.adv_out)])
-  bsRows.push(['资产合计', round2(s.cash + s.arLeft + num(s.adv_out))], [])
+  // 第 74 轮：设备/存货/待摊/借支也进这张 Excel —— 以前月报包里「资产合计」
+  // 只是「现金 + 应收账款」，老板拿 Excel 和实际家当一比就发现差十几万。
+  const bsp = s.bs_parts || {}
+  if (num(bsp.prepaid_left) > 0.004) bsRows.push(['待摊费用（没摊完的租金、押金）', num(bsp.prepaid_left)])
+  if (num(bsp.fixed_net) > 0.004) bsRows.push(['固定资产净值（设备折旧后的账面）', num(bsp.fixed_net)])
+  if (num(bsp.material_value) > 0.004) bsRows.push(['存货（仓里材料按进价估）', num(bsp.material_value)])
+  if (num(bsp.loan_open) > 0.004) bsRows.push(['员工借支（借出去还没还的）', num(bsp.loan_open)])
+  const bsAssetsTotal = s.assets_total != null ? s.assets_total : round2(s.cash + s.arLeft + num(s.adv_out))
+  const bsLiabTotal = s.liab_total != null ? s.liab_total : round2(s.apLeft + s.debtLeft + num(s.adv_in))
+  bsRows.push(['资产合计', bsAssetsTotal], [])
   bsRows.push(['负债', '金额'], ['应付未付', s.apLeft], ['借款余额', s.debtLeft])
   if (num(s.adv_in)) bsRows.push(['预收（客户先付的）', num(s.adv_in)])
-  bsRows.push(['负债合计', round2(s.apLeft + s.debtLeft + num(s.adv_in))], [])
-  bsRows.push(['所有者权益', s.equity], ['负债 + 权益', round2(s.apLeft + s.debtLeft + num(s.adv_in) + s.equity)])
+  bsRows.push(['负债合计', bsLiabTotal], [])
+  bsRows.push(['所有者权益（= 资产 − 负债）', s.equity], ['负债 + 权益', round2(bsLiabTotal + s.equity)])
   sheets.push({ name: '资产负债表', rows: bsRows })
   // 只取「本月的单」+「以前开单还没结清的」：以前是整表 `SELECT *` 一把捞，
   // 三年的单都塞进一张 Excel，导出慢、页签大，而且大部分行跟这个月没关系。
@@ -19677,7 +19755,131 @@ async function advLeftAt(db, ymd) {
   }
   return { in: round2(inLeft), out: round2(outLeft) }
 }
+// ── 第 74 轮：其余几项资产账户 ──
+// 上面 cash/ar/ap/debt/adv 这五样早就有人算了，可老板问「我这个厂到底值多少钱」时，
+// 车间里那台 18 万的车床、仓里 96 张钢板、账上还摊着的押金、借给员工的 4000 块，
+// 一分钱都不算。于是「净资产」只是「你账上有多少现金加别人欠你的」。
+// 下面四个函数补齐：待摊余额、固定资产净值、存货估值、员工借支未还。
 
+// 折旧 / 摊销 / 存货 / 借支的算法现在只有一份，在 networth.js（monthsBetweenYM / netOfAssetAt /
+// prepaidLeftFrom / materialValueFrom / loanOpenFrom）。这里不再留副本 —— 以前同一个公式在本文件、
+// extraPartsSeries 内联、scripts/check-demo-pack.mjs 各写一遍，三份都能悄悄漂移。
+// 下面几个 *At 函数只负责「按截止日期把行读出来，交给 networth.js 算」。
+
+// 待摊费用余额（含押金）：已付出去、还没摊成成本/还能收回来的钱。
+// 口径与 /prepaids 页面一致（prepaidView 的 remain = total − 已摊），按截止月份重算，
+// 这样历史月份的家底也能复现 —— 直接读 prepaids.active 的话，摊完的老账会凭空消失。
+// 四项「额外」资产按月取值：待摊余额、固定资产净值、存货、员工借支。
+// 一次把三张表读进内存，再按月算 —— 36 个月 × 4 项如果按月各查一遍，就是 144 条 SQL（首页会卡到几秒）。
+async function extraPartsSeries(db, months) {
+  const ms = (months && months.length) ? months : monthList(12)
+  const [asR, ppR, mmR, lnR] = await Promise.all([
+    db.prepare('SELECT * FROM assets').all().catch((e) => { noteFail(e, '固定资产'); return { results: [] } }),
+    db.prepare('SELECT * FROM prepaids').all().catch((e) => { noteFail(e, '待摊'); return { results: [] } }),
+    db.prepare("SELECT material, kind, COALESCE(date, created_at) AS dt, COALESCE(qty,0) AS qty, COALESCE(amount,0) AS amount, COALESCE(price,0) AS price FROM material_moves").all().catch((e) => { noteFail(e, '存货'); return { results: [] } }),
+    db.prepare('SELECT * FROM loans').all().catch((e) => { noteFail(e, '员工借支'); return { results: [] } })
+  ])
+  const asRows = asR.results || [], ppRows = ppR.results || [], mvRows = mmR.results || [], lnRows = lnR.results || []
+  const out = new Map()
+  for (const m of ms) {
+    const d = m + '-31'
+    // 四项算法全部在 networth.js（纯函数、无数据库依赖），这里只负责「把已经读出来的行按月喂进去」。
+    // 以前这段是第二份实现（第三份在 check-demo-pack 里），改一处忘一处就又能差出十几万。
+    out.set(m, extraPartsFrom({ assets: asRows, prepaids: ppRows, material_moves: mvRows, loans: lnRows }, m + '-31'))
+  }
+  return out
+}
+
+async function prepaidLeftAt(db, ymd) {
+  const d = String(ymd || '').slice(0, 10) || DEBT_FOREVER
+  const up = uptoMonth(d.slice(0, 7))
+  const rows = (await db.prepare('SELECT * FROM prepaids WHERE substr(start_date,1,7) <= ?').bind(up).all()
+    .catch((e) => { noteFail(e, '待摊余额'); return { results: [] } })).results || []
+  // 算法在 networth.js 里（prepaidLeftFrom），这里只负责把行读出来。
+  // 以前这里是第二份摊销公式，跟页面 /prepaids 那份各写各的 —— 第 74 轮收敛成一份。
+  return prepaidLeftFrom(rows, d)
+}
+
+// 固定资产净值（不含已处置的）：与 /assets 用同一套 assetCalc 直线法。
+// 截止到某个月时，折旧只算到那个月（历史月份的家底才不会被今天的折旧带偏）。
+async function fixedNetAt(db, ymd) {
+  const d = String(ymd || '').slice(0, 10) || DEBT_FOREVER
+  const rows = (await db.prepare('SELECT * FROM assets').all()
+    .catch((e) => { noteFail(e, '固定资产'); return { results: [] } })).results || []
+  return fixedNetFrom(rows, d)
+}
+
+// 存货估值：累计进货数量 − 累计出货数量，再乘一个单价。
+// 单价的口径：有「最近一次进货价」就用它（和 /materials 的 last_price 同一套），
+// 没有就用全部进货的加权平均（金额 ÷ 数量）。数量为负的不算（超卖按 0 计）。
+async function materialValueAt(db, ymd) {
+  // 算法在 networth.js 的 materialValueFrom（与演示账套核对脚本共用同一份）。
+  // 这里只把动过料的记录读出来；按月算（家底本身就是月粒度），不按某一天截断。
+  const d = String(ymd || '').slice(0, 10) || DEBT_FOREVER
+  const rows = (await db.prepare(
+    "SELECT material, kind, COALESCE(date, created_at) AS dt, COALESCE(qty,0) AS qty, COALESCE(amount,0) AS amount, COALESCE(price,0) AS price FROM material_moves WHERE substr(COALESCE(date, created_at),1,10) <= ?"
+  ).bind(d).all().catch((e) => { noteFail(e, '存货'); return { results: [] } })).results || []
+  return materialValueFrom(rows, d)
+}
+
+// 员工借支还没还的。注意 loans 表只有「今天的累计 used/returned」，没有历史列，
+// 所以算历史月份时只能拿今天的累计数 —— 已知近似，写进文档，不假装精确。
+async function loanOpenAt(db, ymd) {
+  // 算法在 networth.js 的 loanOpenFrom（与演示账套核对脚本共用）。
+  const d = String(ymd || '').slice(0, 10) || DEBT_FOREVER
+  const rows = (await db.prepare('SELECT * FROM loans WHERE substr(created_at,1,10) <= ?').bind(d).all()
+    .catch((e) => { noteFail(e, '员工借支'); return { results: [] } })).results || []
+  return loanOpenFrom(rows, d)
+}
+
+// 家底（净资产）的唯一取数入口：把十项资产负债一次取齐，交给 networth.js 算。
+// ymd 传空串 = 截至今天/账本全部（与 asOfEff 同一套「未来日期算全部」的规矩）。
+// 返回 {assets, liab, equity, parts} —— equity 是「资产 − 负债」倒挤出来的，天生平。
+//
+// 第 74 轮要点：现金/应收/应付/借款/预收预付这五项，调用方往往已经算出来了（/kpi、/dashboard、
+// netSeries 都各有一份），传进来就别再查一遍 —— 少 5 条 SQL，也避免两处口径漂移。
+// pre 里给的字段优先于自己查，其余（待摊/固定资产/存货/借支）照查。
+async function balanceSheetAt(db, ymd, pre) {
+  const d = String(ymd || '').slice(0, 10)
+  // 应收/应付/借款/预收用 DEBT_FOREVER 表示「到现在为止全部」是对的（它们本身就是累计到那天）；
+  // 但待摊、固定资产、存货、借支是「那天账面上还剩多少」，给它们传 9999-12-31 会被算成
+  // 「已经全摊完 / 全折旧完」—— 于是家底里设备只剩残值（实测 26400 vs 真实的 490580）。
+  // 所以「算到现在」这种调用（ymd 为空）一律换成今天。
+  const eff = d || DEBT_FOREVER
+  const asOf = d || todayIso()
+  const pre0 = pre || {}
+  const has = (k) => pre0[k] !== undefined && pre0[k] !== null
+  // 第 74 轮性能：待摊/固定资产/存货/借支这四项要读四张表。如果调用方已经把行读好了
+  // （/kpi 那种「一批并发查完再算」的路由），就别再自己查 —— 否则这一处会多出 1 波数据库往返，
+  // 波数门禁（scripts/test-query-waves.mjs）会把 /kpi 从 1 趟判成 2 趟。
+  const xr = pre0.xrows || null
+  const xp = xr ? extraPartsFrom(xr, asOf) : null
+  const [cash0, ar0, ap0, debt0, adv0, prepaidLeft, fixedNet, matVal, loanOpen] = await Promise.all([
+    has('cash') ? num(pre0.cash) : cashAtEnd(db, d ? d.slice(0, 7) : now().slice(0, 7)),
+    has('ar') ? { t: num(pre0.ar) } : arApLeftAt(db, eff, 'ar'),
+    has('ap') ? { t: num(pre0.ap) } : arApLeftAt(db, eff, 'ap'),
+    has('debt') ? num(pre0.debt) : debtLeftAt(db, eff),
+    // 预收/预付两项都传进来了就别查了 —— 前面 Promise.all 已经结束（inflight=0），
+    // 这一条会自己变成新的一波往返。第 74 轮 /kpi 的波数门禁就是被它从 1 趟顶成 2 趟的。
+    (has('adv_in') && has('adv_out')) ? { in: num(pre0.adv_in), out: num(pre0.adv_out) } : advLeftAt(db, eff),
+    xp ? xp.prepaid_left : prepaidLeftAt(db, asOf),
+    xp ? xp.fixed_net : fixedNetAt(db, asOf),
+    xp ? xp.material_value : materialValueAt(db, asOf),
+    xp ? xp.loan_open : loanOpenAt(db, asOf)
+  ])
+  return netWorthOf({
+    cash: cash0,
+    ar: num(ar0 && ar0.t),
+    ap: num(ap0 && ap0.t),
+    debt: debt0,
+    adv_in: has('adv_in') ? num(pre0.adv_in) : num(adv0 && adv0.in),
+    adv_out: has('adv_out') ? num(pre0.adv_out) : num(adv0 && adv0.out),
+    prepaid_left: prepaidLeft,
+    fixed_net: fixedNet,
+    material_value: matVal,
+    loan_open: loanOpen
+  })
+}
 // 截至某一天还欠多少应收（ar）/ 应付（ap），连带按单位拆开。
 // 口径：那天之前开出的单的金额 − 那天之前真收到/付出去的钱（ledger，cash=1）− 那天之前核销掉的；
 // 每张单各自截到 0（一张单多收了钱，不能拿去抵另一个客户的欠款）。
@@ -19817,12 +20019,27 @@ async function archiveSheets(db, kind, q) {
     const apTot = round2(apAt.t)
     const advY = await advLeftAt(db, y + '-12-31').catch((e) => { noteFail(e, '年报·预收预付'); return { in: 0, out: 0 } })
     advY.in = round2(num(advY.in)); advY.out = round2(num(advY.out))
+    // 第 74 轮（口径）：年末净资产也升级成完整资产负债表口径（设备/存货/待摊/借支都算），
+    // 与首页、月报、报表页同一个数；否则「年底到底值多少钱」在四个地方四个答案。
+    const bsYear = await balanceSheetAt(db, y + '-12-31', {
+      cash: round2(num(cashRow && cashRow.t)), ar: arTot, ap: apTot, debt: round2(num(debtLeft)),
+      adv_in: advY.in, adv_out: advY.out
+    }).catch((e) => { noteFail(e, '年报·家底'); return null })
+    const bsY = (bsYear && bsYear.parts) || null
     sheets.push({ name: '年末余额', rows: [
       [y + '-12-31 那天的余额', ''], ['应收未收合计', arTot], ['涉及客户数', arAt.rows.length],
       ['应付未付合计', apTot], ['涉及供应商数', apAt.rows.length],
       ['累计现金结余（含账户期初）', round2(num(cashRow && cashRow.t))], ['借款余额', round2(num(debtLeft))],
       ['客户先付的（预收，还欠他货）', advY.in], ['先付给供应商的（预付）', advY.out],
-      ['净资产（现金+应收−应付−借款−预收+预付）', round2(num(cashRow && cashRow.t) + arTot - apTot - num(debtLeft) - advY.in + advY.out)]
+      ...(bsY ? [
+        [], ['—— 不计入现金、但确实值钱的（设备/存货/待摊/借支）——', ''],
+        ['待摊费用余额（租金、押金没摊完的）', bsY.prepaid_left],
+        ['固定资产净值（设备折旧后的账面）', bsY.fixed_net],
+        ['存货估值（仓里材料按进价估）', bsY.material_value],
+        ['员工借支未还', bsY.loan_open],
+        ['资产合计', bsYear.assets], ['负债合计', bsYear.liab]
+      ] : []),
+      ['净资产（= 资产 − 负债）', bsY ? bsYear.equity : round2(num(cashRow && cashRow.t) + arTot - apTot - num(debtLeft) - advY.in + advY.out)]
     ] })
     sheets.push({ name: '年末应收（按客户）', rows: [['客户', '笔数', '未收金额']].concat(arAt.rows.map((r) => [r.party, r.n, r.t])).concat([[], ['合计', '', arTot]]) })
     sheets.push({ name: '年末应付（按供应商）', rows: [['供应商', '笔数', '未付金额']].concat(apAt.rows.map((r) => [r.party, r.n, r.t])).concat([[], ['合计', '', apTot]]) })
@@ -19944,6 +20161,15 @@ async function archiveSheets(db, kind, q) {
     advLeftAt(db, to).catch((e) => { noteFail(e, '科目余额表·预收预付'); return { in: 0, out: 0 } })
   ])
   const advB = { in: round2(num(advB0.in)), out: round2(num(advB0.out)) }
+  // 第 74 轮（口径）：这张表的「净资产」以前只算现金+应收−应付−借款−预收+预付，
+  // 固定资产、存货、待摊余额、员工借支一样都没进 —— 跟「余额类科目」这个名字也不符。
+  // 现在跟首页、月报、报表页同一份算法（balanceSheetAt），并把这四项单独列成行，
+  // 让老板一眼看到「净资产里那十几万是车间里的设备，不是银行卡上的钱」。
+  const bsTrial = await balanceSheetAt(db, to, {
+    cash: round2((accs || []).reduce((x, a) => x + num(a.balance), 0)),
+    ar: arS.t, ap: apS.t, debt: debtLeft, adv_in: advB.in, adv_out: advB.out
+  }).catch((e) => { noteFail(e, '科目余额表·家底'); return null })
+  const bsT = (bsTrial && bsTrial.parts) || null
   sheets.push({ name: '余额类科目', rows: [
     ['科目', '余额', '笔数', '说明'],
     ['应收未收', round2(arS.t), arS.n, '截至 ' + to + ' 还没收回来的'],
@@ -19952,7 +20178,15 @@ async function archiveSheets(db, kind, q) {
     ['借款余额', round2(debtLeft), '', '还欠银行/私人的（本金 − 已还本金）'],
     ['预收（客户先付的，还欠他货）', advB.in, '', '还没用掉的那部分，算负债'],
     ['预付（先付给供应商的）', advB.out, '', '还没花掉的那部分，算资产'],
-    ['净资产', round2((accs || []).reduce((x, a) => x + num(a.balance), 0) + arS.t - apS.t - debtLeft - advB.in + advB.out), '', '现金 + 应收 − 应付 − 借款 − 预收 + 预付（不含押金、借支）'],
+    ...(bsT ? [
+      ['待摊费用（还没摊完的租金、押金）', bsT.prepaid_left, '', '钱已经付出去了，但按月份一点点摊进成本，摊完才归零'],
+      ['固定资产净值（设备折旧后的账面）', bsT.fixed_net, '', '买设备的钱早付了，现在剩的账面价值'],
+      ['存货（仓里材料按最近进价估）', bsT.material_value, '', '进出库台账算出来的，不是付出去的钱'],
+      ['员工借支（借出去还没还的）', bsT.loan_open, '', '借给员工的钱，还没还/没报销冲掉的'],
+      ['资产合计', bsTrial.assets, '', '现金 + 应收 + 预付 + 待摊 + 固定资产 + 存货 + 借支'],
+      ['负债合计', bsTrial.liab, '', '应付 + 借款 + 预收'],
+      ['净资产（= 资产 − 负债）', bsTrial.equity, '', '以前只算「现金 + 应收 − 应付 − 借款 − 预收 + 预付」，不含设备、存货、待摊、借支']
+    ] : [['净资产', round2((accs || []).reduce((x, a) => x + num(a.balance), 0) + arS.t - apS.t - debtLeft - advB.in + advB.out), '', '现金 + 应收 − 应付 − 借款 − 预收 + 预付（这次有几项资产没取到，只算这六项）']]),
     ...(accFail ? [['⚠️ 注意', '', '', '这次账户余额没查出来（不是真没现金），上面各账户余额和「净资产」偏小，别拿这份去对账']] : [])
   ] })
   // 这一张原来把内部转账和代收代付的税点也算进「收款/付款」，跟上面的科目余额表能对上、
@@ -20029,16 +20263,25 @@ app.get('/report-view', async (c) => {
     { label: '本月实际付款', value: -s.out },
     { label: '净利（收付实现制·收 − 付）', value: round2(s.inc - s.out), strong: true, tone: round2(s.inc - s.out) >= 0 ? 'ok' : 'bad' }
   ]
+  // 第 74 轮（口径）：报表页的资产负债表也补齐 —— 待摊余额、固定资产净值、存货、员工借支
+  // 以前全都不在这张表里，于是「资产合计」只等于「你卡上的钱 + 别人欠你的」，
+  // 买了 18 万的车床、仓里压着 9 万材料，资产合计一分不动。
+  const bsP = s.bs_parts || {}
   const bs = {
     assets: [{ label: '货币资金', value: s.cash }].concat(s.accounts.map((a) => ({ label: '　' + a.name, value: a.balance, sub: true })))
       .concat([{ label: '应收未收', value: s.arLeft }])
       .concat(num(s.adv_out) ? [{ label: '预付（先付供应商的）', value: num(s.adv_out) }] : [])
-      .concat([{ label: '资产合计', value: round2(s.cash + s.arLeft + num(s.adv_out)), strong: true }]),
+      .concat(num(bsP.prepaid_left) > 0.004 ? [{ label: '待摊费用（没摊完的租金、押金）', value: num(bsP.prepaid_left) }] : [])
+      .concat(num(bsP.fixed_net) > 0.004 ? [{ label: '固定资产净值（设备折旧后）', value: num(bsP.fixed_net) }] : [])
+      .concat(num(bsP.material_value) > 0.004 ? [{ label: '存货（仓里材料按进价估）', value: num(bsP.material_value) }] : [])
+      .concat(num(bsP.loan_open) > 0.004 ? [{ label: '员工借支（借出去没还的）', value: num(bsP.loan_open) }] : [])
+      .concat([{ label: '资产合计', value: s.assets_total != null ? s.assets_total : round2(s.cash + s.arLeft + num(s.adv_out)), strong: true }]),
     liabilities: [{ label: '应付未付', value: s.apLeft }, { label: '借款余额', value: s.debtLeft }]
       .concat(num(s.adv_in) ? [{ label: '预收（客户先付的）', value: num(s.adv_in) }] : [])
-      .concat([{ label: '负债合计', value: round2(s.apLeft + s.debtLeft + num(s.adv_in)), strong: true }]),
+      .concat([{ label: '负债合计', value: s.liab_total != null ? s.liab_total : round2(s.apLeft + s.debtLeft + num(s.adv_in)), strong: true }]),
     equity: s.equity,
-    check: round2(s.apLeft + s.debtLeft + num(s.adv_in) + s.equity - (s.cash + s.arLeft + num(s.adv_out)))
+    equity_cash: s.equity_cash,
+    check: round2((s.liab_total != null ? s.liab_total : round2(s.apLeft + s.debtLeft + num(s.adv_in))) + s.equity - (s.assets_total != null ? s.assets_total : round2(s.cash + s.arLeft + num(s.adv_out))))
   }
   // 空账（一笔数据都没有）：不能给「这个月账看着挺稳」这种误导，直接说还没有数据。
   const empty = s.orderAdd === 0 && s.orderCost === 0 && s.expCash === 0 && s.inc === 0 && s.out === 0 && s.arLeft === 0 && s.apLeft === 0 && s.cash === 0 && s.debtLeft === 0
@@ -24651,6 +24894,10 @@ async function netSeries(db, months, failBox) {
     else advOut[k] = num(advOut[k]) + left
   }
   const keys = Array.from(new Set(Object.keys(lMap).concat(Object.keys(oMap), Object.keys(pMap), Object.keys(advIn), Object.keys(advOut))))
+  // 第 74 轮（口径）：家底要算固定资产、存货、待摊余额、员工借支。按月各查一遍是 4×36 条 SQL，
+  // 改成一次读表、内存里按月份推（extraPartsSeries）。失败时这些项当 0 —— 不会算错方向，
+  // 只是家底偏小；netSeries 的调用方（/networth、/kpi 曲线）都会标注「有几项没取到」。
+  const xtra = await extraPartsSeries(db, monthList(n)).catch((e) => { noteFail(e, '家底·额外资产'); return new Map() })
   const out = []
   const curM = now().slice(0, 7)
   for (const m of monthList(n)) {
@@ -24670,7 +24917,19 @@ async function netSeries(db, months, failBox) {
     const debt = debtAtEnd(m)
     const advInL = round2(Math.max(ain, 0))
     const advOutL = round2(Math.max(aout, 0))
-    out.push({ m, cash, ar, ap, debt, adv_in: advInL, adv_out: advOutL, net: round2(cash + ar - ap - debt - advInL + advOutL) })
+    const xp = xtra.get(m) || { prepaid_left: 0, fixed_net: 0, material_value: 0, loan_open: 0 }
+    const bsM = netWorthOf({
+      cash, ar, ap, debt, adv_in: advInL, adv_out: advOutL,
+      prepaid_left: xp.prepaid_left, fixed_net: xp.fixed_net, material_value: xp.material_value, loan_open: xp.loan_open
+    })
+    // net 保持完整口径（首页/报表页/年报都用它）；net_cash 是老的六项口径，
+    // 既留给老断言对账，也让老板能看出「多少钱压在设备和存货上」。
+    out.push({
+      m, cash, ar, ap, debt, adv_in: advInL, adv_out: advOutL,
+      net: bsM.equity, net_cash: round2(cash + ar - ap - debt - advInL + advOutL),
+      assets: bsM.assets, liab: bsM.liab,
+      prepaid_left: xp.prepaid_left, fixed_net: xp.fixed_net, material_value: xp.material_value, loan_open: xp.loan_open
+    })
   }
   return out
 }
@@ -24678,7 +24937,8 @@ async function netSeries(db, months, failBox) {
 async function netNow(db) {
   const arr = await netSeries(db, 1)
   const r = arr[arr.length - 1] || { cash: 0, ar: 0, ap: 0, debt: 0, adv_in: 0, adv_out: 0, net: 0 }
-  return { month: now().slice(0, 7), cash: r.cash, ar: r.ar, ap: r.ap, debt: r.debt, adv_in: num(r.adv_in), adv_out: num(r.adv_out), net: r.net }
+  return { month: now().slice(0, 7), cash: r.cash, ar: r.ar, ap: r.ap, debt: r.debt, adv_in: num(r.adv_in), adv_out: num(r.adv_out), net: r.net, net_cash: num(r.net_cash), assets: num(r.assets), liab: num(r.liab),
+    prepaid_left: num(r.prepaid_left), fixed_net: num(r.fixed_net), material_value: num(r.material_value), loan_open: num(r.loan_open) }
 }
 // 存一份家底快照：以后改了老单据，已存的历史数不会被带偏
 async function snapNet(db, m, note) {
@@ -24699,7 +24959,11 @@ async function snapNet(db, m, note) {
     await db.prepare('INSERT INTO net_snapshots (month, cash, ar, ap, debt, net, note, created_at) VALUES (?,?,?,?,?,?,?,?)')
       .bind(mm, hit.cash, hit.ar, hit.ap, hit.debt, hit.net, String(note || '').slice(0, 60), now()).run()
   }
-  return { ok: true, month: mm, cash: hit.cash, ar: hit.ar, ap: hit.ap, debt: hit.debt, net: hit.net }
+  // 注意：net_snapshots 只有 cash/ar/ap/debt/net 五列（第 74 轮没动 schema）。
+  // 所以「存档 vs 现算」的对照只比这五项 + net；设备/存货/待摊/借支在返回体里另给，
+  // 但不入库 —— 它们是「回填式台账」，不是每月流水，真要比可以拿 /networth 现算。
+  return { ok: true, month: mm, cash: hit.cash, ar: hit.ar, ap: hit.ap, debt: hit.debt, net: hit.net,
+    fixed_net: num(hit.fixed_net), material_value: num(hit.material_value), prepaid_left: num(hit.prepaid_left), loan_open: num(hit.loan_open) }
 }
 // 第 24 轮 B3：/desk 的「最近记的几笔」与「今天收了」只要一两条查询，
 // 以前却整页去拉 /dashboard（19 条 SQL、约 2.5 万行，含 plOf 的 13 个标量子查询）。
@@ -24813,7 +25077,7 @@ app.get('/month-report', async (c) => {
   // 一条 SQL / 一个汇总函数都不互相依赖，全部一起发。
   // 以前 14 条串行，月度归档在 2000 单量级要 800ms+，这里省掉大头。
   const advEnd = monthEndOf(m) || (m + '-28')
-  const [inc, out, oAdd, pAdd, catsR, head, _hn, cash, ar, ap, debt, advQ, pl, rr] = await Promise.all([
+  const [inc, out, oAdd, pAdd, catsR, head, _hn, cash, ar, ap, debt, advQ, pl, rr, xQ] = await Promise.all([
     db.prepare(`SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND direction='in' AND month=?`).bind(m).first(),
     db.prepare(`SELECT COALESCE(SUM(amount),0) t FROM ledger WHERE cash=1 AND ${CASH_EXCLUDE} AND direction='out' AND month=?`).bind(m).first(),
     db.prepare("SELECT COALESCE(SUM(price),0) t FROM orders WHERE month=?").bind(m).first(),
@@ -24832,7 +25096,10 @@ app.get('/month-report', async (c) => {
     // 第 23 轮 A8：这份归档也是永久的，预收预付算不出来就整份别生成，别按 0 写死。
     advLeftAt(db, advEnd),
     monthPL(db, m),
-    reconRate(db, m)
+    reconRate(db, m),
+    // 第 74 轮（口径）：这份归档是永久快照，家底必须是完整口径 —— 设备、存货、待摊余额、
+    // 借支都算进去。单独取一次（按月算四项），失败就别按 0 写死。
+    extraPartsSeries(db, [String(m).slice(0, 7)])
   ])
   const cats = (catsR.results || [])
   const advIn = round2(num(advQ.in))
@@ -24863,7 +25130,20 @@ app.get('/month-report', async (c) => {
   if (debt > 0) lines.push(`还欠借款：${moneyT(debt)}`)
   if (advIn > 0) lines.push(`客户先付的（预收，还欠他货）：${moneyT(advIn)}`)
   if (advOut > 0) lines.push(`先付给供应商的（预付）：${moneyT(advOut)}`)
-  lines.push(`净资产：${moneyT(round2(cash + ar - ap - debt - advIn + advOut))}`)
+  // 第 74 轮：家底 = 资产 − 负债（完整口径）。老口径（现金 + 应收 − 应付 − 借款 − 预收 + 预付）
+  // 另给 net_worth_cash，方便老板对照「手头能周转的」和「整个厂值多少」。
+  const xpMr = (xQ && xQ.get && xQ.get(String(m).slice(0, 7))) || { prepaid_left: 0, fixed_net: 0, material_value: 0, loan_open: 0 }
+  const bsMr = netWorthOf({
+    cash, ar, ap, debt, adv_in: advIn, adv_out: advOut,
+    prepaid_left: xpMr.prepaid_left, fixed_net: xpMr.fixed_net, material_value: xpMr.material_value, loan_open: xpMr.loan_open
+  })
+  if (xpMr.fixed_net > 0) lines.push(`固定资产（设备折旧后的账面）：${moneyT(xpMr.fixed_net)}`)
+  if (xpMr.material_value > 0) lines.push(`存货（仓里材料按进价估）：${moneyT(xpMr.material_value)}`)
+  if (xpMr.prepaid_left > 0) lines.push(`待摊费用（没摊完的租金、押金）：${moneyT(xpMr.prepaid_left)}`)
+  if (xpMr.loan_open > 0) lines.push(`员工借支（借出去没还的）：${moneyT(xpMr.loan_open)}`)
+  lines.push(`资产合计：${moneyT(bsMr.assets)}`)
+  lines.push(`负债合计：${moneyT(bsMr.liab)}`)
+  lines.push(`净资产（= 资产 − 负债）：${moneyT(bsMr.equity)}`)
   return c.json({
     month: m, cash_in: round2(num(inc.t)), cash_out: round2(num(out.t)), net: round2(num(inc.t) - num(out.t)),
     order_add: round2(num(oAdd.t)), payable_add: round2(num(pAdd.t)), mat_cost: pl.mat, profit: pl.profit,
@@ -24872,7 +25152,10 @@ app.get('/month-report', async (c) => {
     cats: cats.map((r) => ({ c: r.c, t: round2(num(r.t)) })),
     recon: { total: rr.total, done: rr.done, rate: rr.rate, disputed: rr.disputed, none: rr.none },
     cash, ar, ap, debt_left: debt, adv_in: advIn, adv_out: advOut,
-    net_worth: round2(cash + ar - ap - debt - advIn + advOut), title: (head && head.title) || '', text: lines.join('\n')
+    net_worth: bsMr.equity, net_worth_cash: round2(cash + ar - ap - debt - advIn + advOut),
+    assets_total: bsMr.assets, liab_total: bsMr.liab, bs_parts: bsMr.parts,
+    fixed_net: xpMr.fixed_net, material_value: xpMr.material_value, prepaid_left: xpMr.prepaid_left, loan_open: xpMr.loan_open,
+    title: (head && head.title) || '', text: lines.join('\n')
   })
 })
 
@@ -24945,6 +25228,8 @@ app.get('/kpi', async (c) => {
     (SELECT ${SUM_MONEY('amount - COALESCE(paid,0) -  COALESCE(written_off,0)')} FROM payables WHERE COALESCE(paid,0) + COALESCE(written_off,0) < amount - 0.005) AS ap_open,
     (SELECT ${SUM_MONEY('principal')} FROM debts WHERE status='open') AS debt_open,
     (SELECT ${SUM_MONEY('amount')} FROM debt_repays WHERE kind='principal') AS debt_repaid,
+    (SELECT ${SUM_MONEY('MAX(amount - COALESCE(used,0),0)')} FROM advances WHERE type='in') AS adv_in_left,
+    (SELECT ${SUM_MONEY('MAX(amount - COALESCE(used,0),0)')} FROM advances WHERE type='out') AS adv_out_left,
     (SELECT ${SUM_MONEY('price - COALESCE(written_off,0)')} FROM orders WHERE month<=?) AS ar_end_a,
     (SELECT ${SUM_MONEY('amount')} FROM ledger WHERE direction='in' AND ref_type='order' AND month<=?) AS ar_end_b,
     (SELECT ${SUM_MONEY("CASE WHEN ref_type='amort' THEN amount ELSE 0 END")} FROM ledger WHERE ref_type='amort' AND month=?) AS am,
@@ -24981,9 +25266,16 @@ app.get('/kpi', async (c) => {
     // 全部现金流入（含贷款、借款、别家转入），于是「最大客户占比」根本不是占比 ——
     // 有时候能算出 100% 以上。现在两边都按「本月开单额」，分子分母同源。
     db.prepare("SELECT customer c, " + SUM_MONEY('price') + " t FROM orders WHERE substr(created_at,1,7)=? GROUP BY customer ORDER BY t DESC").bind(m).all(),
-    accountBalances(db)
+    accountBalances(db),
+    // 第 74 轮：家底那四项非现金资产（待摊 / 固定资产 / 存货 / 借支）要读四张表。
+    // 以前是在下面 await balanceSheetAt(...) 里另起一波 —— 于是 /kpi 变成 2 趟数据库往返。
+    // 现在并进这一批，波数还是 1 趟，算交给 networth.js 的纯函数（extraPartsFrom）。
+    db.prepare('SELECT * FROM assets').all(),
+    db.prepare('SELECT * FROM prepaids').all(),
+    db.prepare('SELECT material, kind, COALESCE(date, created_at) AS dt, COALESCE(qty,0) AS qty, COALESCE(amount,0) AS amount, COALESCE(price,0) AS price FROM material_moves').all(),
+    db.prepare('SELECT * FROM loans').all()
   ].map((x) => x.catch((e) => { noteFail(e); return null }))
-  const [aggR, oTR, pTR, lTR, wTR, paidR, byCustR, accs] = await Promise.all(jobs)
+  const [aggR, oTR, pTR, lTR, wTR, paidR, byCustR, accs, asMR, ppMR, mvMR, lnMR] = await Promise.all(jobs)
   const agg = aggR || {}
   const rowsOf = (r) => (r && r.results) || []
   const oMap = {}, pMap = {}, lMap = {}
@@ -25043,7 +25335,24 @@ app.get('/kpi', async (c) => {
   const apOpen = num(agg.ap_open)
   const debtOpen = num(agg.debt_open)
   const debtRepaid = num(agg.debt_repaid)
-  const nw = round2(cashNow + arOpen - apOpen - Math.max(debtOpen - debtRepaid, 0))
+  // 第 74 轮（口径）：以前家底 = 现金 + 应收 − 应付 − 借款，连预收预付都没算，更没算固定资产、
+  // 存货、待摊余额、员工借支 —— 老板问「这厂值多少钱」，答案只是「现金 + 别人欠你的」。
+  // 现在统一走 balanceSheetAt（与首页、月报、年报、报表页同一份算法）：
+  // 资产 = 现金 + 应收 + 预付 + 待摊 + 固定资产净值 + 存货 + 借支未还；
+  // 负债 = 应付 + 借款 + 预收；权益 = 资产 − 负债（倒挤，天生平）。
+  // net_worth = 完整口径（资产负债表倒挤）；net_worth_cash = 老的现金口径，留着给「手头能周转多少」用。
+  const debtLeft = round2(Math.max(debtOpen - debtRepaid, 0))
+  const net_worth_cash = netWorthCashOf({ cash: cashNow, ar: arOpen, ap: apOpen, debt: debtLeft, adv_in: num(agg.adv_in_left), adv_out: num(agg.adv_out_left) })
+  const bs = await balanceSheetAt(db, '', {
+    cash: cashNow, ar: arOpen, ap: apOpen, debt: debtLeft,
+    // 预收/预付也别让 balanceSheetAt 再查一遍 —— 它会成为第二波往返（这条路由的上限是 1 趟）。
+    adv_in: num(agg.adv_in_left), adv_out: num(agg.adv_out_left),
+    xrows: {
+      assets: rowsOf(asMR), prepaids: rowsOf(ppMR),
+      material_moves: rowsOf(mvMR), loans: rowsOf(lnMR)
+    }
+  }).catch((e) => { noteFail(e, '家底'); return null })
+  const nw = bs ? bs.equity : round2(cashNow + arOpen - apOpen - debtLeft)
   // 第 23 轮 B2：SQL 已经把平均天数算好了（见上面的 jobs）
   const paidAgg = rowsOf(paidR)[0] || {}
   const avg_days = round2(num(paidAgg.avg_days))
@@ -25066,7 +25375,9 @@ app.get('/kpi', async (c) => {
     top_customer: topCust ? topCust.c : '', conc_pct: conc,
     cost_total: costTotal, expense_ratio: expenseRatio, break_even: breakEven,
     writeoff: wArM, writeoff_ap: wApM,
-    amort: adj.amort, dep: adj.dep, accrue_int: adj.accrue_int, net_worth: nw, trend
+    amort: adj.amort, dep: adj.dep, accrue_int: adj.accrue_int, net_worth: nw, net_worth_cash,
+    assets_total: bs ? bs.assets : null, liab_total: bs ? bs.liab : null,
+    bs_parts: bs ? bs.parts : null, trend
   })
 })
 
