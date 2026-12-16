@@ -67,3 +67,35 @@ export function scanLenientMoney(src) {
   }
   return bad
 }
+
+// ── 第 71 轮 P1-1：按「字段契约」查，而不是靠变量名猜 ──
+// 上面 scanLenientMoney 只能抓 `num(body.amount)` 这种「变量名正好是 body」的写法；
+// 一旦作者写成 `const { amount } = await c.req.json()` 再 `num(amount)`，就漏了。
+// 契约层检查不看变量名，只看「这条路由收了个金额字段，代码里到底有没有走严格解析」。
+// 判据：路由代码里出现 parseMoneyInput / parseOpenAmt 任何一个即算合格。
+// 第 71 轮 P1-3 起 **不再把 numStrict 算合格**：它虽然不会静默变 0（认不出返 null），
+// 但**不认「5万」「3千」这种写法** —— 而它自己配的错误提示恰恰写着「比如 5000 或 5万」，
+// 老板照着提示填反而 400。金额入口只留 parseMoneyInput。（numStrict 现在只用于
+// 税率、年限这类非金额数字。）
+// 字段全是 '*' 的（导入 / 恢复 / 迁移这类整段 body 交给通用函数的）跳过，它们不逐字段解析。
+export function scanContractMoney(src, routes) {
+  const seg = new Map()
+  for (const r of writeRoutes(src)) seg.set(r.method + ' ' + r.path, r.code)
+  const bad = []
+  for (const [key, v] of Object.entries(routes || {})) {
+    const fields = v && v.fields ? v.fields : []
+    if (!fields.length || fields.includes('*')) continue
+    if (!fields.some((f) => MONEY_FIELDS.has(String(f).toLowerCase()))) continue
+    const code = seg.get(key)
+    if (code == null) { bad.push({ route: key, why: '字段契约里有这条路由，源码里没找到（契约过期？跑 gen-field-contract.mjs）' }); continue }
+    if (/parseMoneyInput|parseOpenAmt/.test(code)) continue
+    // 契约的字段清单是按「下一条写路由」切段生成的，会把紧跟其后的模块级 helper 代码算进来，
+    // 于是 /import-all 这种路由身上挂着别人用过的 total/unpaid。这里再收一道：
+    // 金额字段必须真的在**这段路由代码**里出现过，否则是契约污染，不算问题。
+    const used = fields.filter((f) => MONEY_FIELDS.has(String(f).toLowerCase()) &&
+      new RegExp('(\\.|[{,\\s])' + f + '\\b').test(code))
+    if (!used.length) continue
+    bad.push({ route: key, why: '收了金额字段 ' + used.join('/') + ' 但没用 parseMoneyInput，认不出会静默变 0 或被拒' })
+  }
+  return bad
+}

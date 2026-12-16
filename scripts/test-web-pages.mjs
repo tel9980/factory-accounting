@@ -747,6 +747,15 @@ console.log('\n[10] 电脑端：能记一笔、带账套号、批量去重')
   const ce = await fetch(BASE + '/client-err', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'curl/8' }, body: JSON.stringify({ msg: 'selftest', page: 'test' }) })
   eq('页面错误上报接口能用', ce.status, 200)
 
+  // 第 71 轮 P1-2：后端回 bad_amount 时，客户端要把光标停回金额框，而不是只弹一句话。
+  // 这条断言是钉「能力真的被运到页面上」—— 后端改好了、客户端没接住，等于没改。
+  const djs = await page('/static/desk.js')
+  isTrue('/static/desk.js 会记住最后碰过的金额框', djs.text.includes('LAST_AMT'))
+  isTrue('/static/desk.js 有 focusBad（bad_amount 时聚焦输入框）', djs.text.includes('function focusBad'))
+  isTrue('/static/desk.js 认识的错误码不再拼英文码', djs.text.includes('FRIENDLY'))
+  const dhtml = (await page('/desk')).text
+  isTrue('/desk 页里的 W 认识 bad_amount', dhtml.includes('bad_amount'))
+
   // D2：/pc 导入预览转义
   const pcx = await page('/pc')
   isTrue('/pc 导入预览有转义（单元格里的 < 不会执行）', pcx.text.includes('function el2('))

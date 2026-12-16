@@ -29,7 +29,7 @@ const fmt = (n) => {
 import { DESK_JS } from './desk_client.js'
 import { PC_JS } from './pc_client.js'
 
-const WEB_VER = '30.8.22'
+const WEB_VER = '30.8.23'
 
 const W_CSS = `
 :root{--bg:#f4f6f8;--card:#fff;--ink:#1f2329;--dim:#6b7280;--line:#e3e6ea;--brand:#2563eb;--ok:#0f9d58;--warn:#d97706;--bad:#dc2626;--soft:#f8fafc}
@@ -166,6 +166,24 @@ const W_JS = `
       return new Promise(function(res){setTimeout(res,600)}).then(function(){return W.retry(fn,n-1)});
     });
   };
+  // 第 71 轮 P1-2 补：统一把后端返回的 code 挂到 Error 上。
+  // 以前只有部分分支挂了 code，非 JSON 的失败（网关 502 的 HTML）直接变成「JSON 解析异常」，
+  // 前端就永远翻译不出 bad_amount 这种具体原因。
+  W._err=function(r,j,extra){
+    var e=new Error((j&&j.error)||('HTTP '+r.status));
+    e.code=(j&&j.code)||''; e.status=r.status;
+    if(extra) for(var k in extra) e[k]=extra[k];
+    return e;
+  };
+  // 失败响应统一出 Error：是 JSON 就带上 code，不是 JSON 也给出 status（别让它变成解析异常）。
+  W._fail=function(r){
+    return r.text().catch(function(){return ''}).then(function(t){
+      var j=null; try{j=JSON.parse(t)}catch(x){}
+      if(j) return W._err(r,j);
+      var e=new Error('HTTP '+r.status+'：'+String(t||'').slice(0,160)); e.status=r.status; e.code='';
+      return e;
+    });
+  };
   W.api=function(p){
     var h={'x-access-key':W.key()};var b=W.book();if(b)h['x-book']=b;
     return W.retry(function(){return W.req(p,{headers:h})}).then(function(r){
@@ -182,7 +200,7 @@ const W_JS = `
           var e=new Error(msg);
           e.auth=(r.status===401);e.code=j.code;e.staff=staff;throw e});
       }
-      if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+'：'+t.slice(0,160))});
+      if(!r.ok)return W._fail(r).then(function(e){throw e});
       return r.json();
     });
   };
@@ -190,17 +208,45 @@ const W_JS = `
     var h={'x-access-key':W.key(),'content-type':'application/json'};var b=W.book();if(b)h['x-book']=b;
     return W.req(p,{method:'POST',headers:h,body:JSON.stringify(body||{})}).then(function(r){
       if(r.status===401||r.status===403)return r.json().catch(function(){return {}}).then(function(j){
-        var e=new Error(j.error||('HTTP '+r.status));e.auth=true;throw e});
-      return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
+        var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;e.status=r.status;throw e});
+      return W._send(r);
     });
   };
   W.patch=function(p,body){
     var h={'x-access-key':W.key(),'content-type':'application/json'};var b=W.book();if(b)h['x-book']=b;
     return W.req(p,{method:'PATCH',headers:h,body:JSON.stringify(body||{})}).then(function(r){
       if(r.status===401||r.status===403)return r.json().catch(function(){return {}}).then(function(j){
-        var e=new Error(j.error||('HTTP '+r.status));e.auth=true;throw e});
-      return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j});
+        var e=new Error(j.error||('HTTP '+r.status));e.auth=true;e.code=j.code;e.status=r.status;throw e});
+      return W._send(r);
     });
+  };
+  // POST / PATCH 共用：先把 body 当文本读，是 JSON 就解析；失败时绝不抛「JSON 解析异常」，
+  // 而是给出带 status/code 的错 —— 老板的提示条上才能写人话。
+  W._send=function(r){
+    return r.text().then(function(t){
+      var j=null; try{j=JSON.parse(t)}catch(x){}
+      if(!r.ok){ if(j) return Promise.reject(W._err(r,j)); var e=new Error('HTTP '+r.status+'：'+String(t||'').slice(0,160)); e.status=r.status; throw e }
+      if(!j){ var e2=new Error('服务返回的不是 JSON（HTTP '+r.status+'）'); e2.status=r.status; throw e2 }
+      return j
+    })
+  };
+  // 第 71 轮 P1-2：后端把金额认不出的原因说清楚了（code:'bad_amount'），
+  // 但以前前端一律弹「HTTP 400：{...}」，老板看到的是一串英文和括号。
+  // 这里把已知 code 翻成人话，并把光标停回出问题的那个输入框 —— 后端的好意得真到用户眼前。
+  W.explain=function(e,sel){
+    var code=(e&&e.code)||'';
+    var msg=(e&&e.message)||'';
+    if(code==='bad_amount'){
+      // 后端给的原文就是「金额没看懂，填数字就行（比如 3000 或 3,000）」
+      if(sel)try{var el=document.querySelector(sel);if(el){el.focus();if(el.select)el.select()}}catch(x){}
+      return msg||'金额没看懂，填数字就行（比如 3000 或 3,000）';
+    }
+    if(code==='bad_opening')  return msg||'期初要填正常数字（比如 5000 或 0）';
+    if(code==='bad_tax')      return msg||'税率要填 0 到 100 之间的数字（13 表示 13%）';
+    if(code==='has_flow')     return msg||'这个账户已经记过账了，期初不能再改；要补差额请记一笔「调整」';
+    if(code==='month_locked') return msg||'这个月已经结账锁定了，先解锁再改';
+    if(code==='dup_soon')     return (msg||'刚刚记过一笔一样的')+' —— 确实又记一笔就改一下金额或等两分钟';
+    return msg||('没成功（' + (e&&e.status||'') + '）');
   };
   // 第 45 轮：年度结算页一次要 5 个接口，厂里弱网下就是 5 个来回。
   // 后端早有 /batch 一次转发多条 GET（小程序在用），这里接上；失败就退回逐个发，不影响可用性。

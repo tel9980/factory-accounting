@@ -32,6 +32,13 @@ process.on('unhandledRejection', (e) => {
   console.error('\n[未处理的 Promise 拒绝] 服务继续跑：' + String((e && (e.stack || e.message)) || e) + '\n')
 })
 
+// 第 71 轮 P2-2：本地跑（双击 exe / 自己起服务）默认打开「开发期误用报警」，
+// 让 num() 收到「3千」这种写法时在控制台 warn 一句，开发时自己就看见。
+// Docker 里 Dockerfile 写了 NODE_ENV=production，这里不打开，线上没有多余日志。
+if (!process.env.NODE_ENV || process.env.NODE_ENV !== 'production') {
+  if (process.env.LOCAL_DEV == null) process.env.LOCAL_DEV = '1'
+}
+
 // 版本号：打 exe / 镜像时由构建脚本用 esbuild --define 写死（__FA_VERSION__），
 // 直跑或容器里也可以用环境变量覆盖。
 const APP_VERSION = process.env.FACTORY_VERSION || (typeof __FA_VERSION__ !== 'undefined' ? __FA_VERSION__ : 'local')

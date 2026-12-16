@@ -126,6 +126,10 @@ jobs:
       # 并要求截断时必须回 rows_total/truncated（不许静默少给）。纯读文件。
       - name: 上限常量与截断回报自检
         run: node scripts/check-caps.mjs
+      # 三套金额解析器（后端 parseMoneyInput / 手机 numOf / 电脑 pcNum）同一张真值表。
+      # 第 71 轮踩过：同一个「1.2万」手机上判「看不懂」、后端却认。纯读文件。
+      - name: 金额解析三方一致（后端 / 手机 / 电脑）
+        run: node scripts/test-money-parse.mjs
 
   smoke:
     name: 起本地服务，GET 全打一遍 + 写接口按业务顺序跑一遍

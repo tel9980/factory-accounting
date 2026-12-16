@@ -290,6 +290,101 @@ async function run() {
     })
   }
 
+  // ── 15. 改单：改金额/成本/税额也要认「1.2万」「3千」 ──
+  // 第 71 轮 P1-3：这三处以前是 num(price, o.price) / num(cost) / taxOf(...,body.tax_amt,...)，
+  // 填「1.2万」认不出就**悄悄用回原值**（或把成本清零），接口还回 ok。
+  {
+    const cu = TAG + '客户改单'
+    const od = await post('/orders', { customer: cu, item_name: TAG + '货改', price: 10000, date: TODAY, client_id: TAG + '-o4' })
+    const rows = rowsOf((await get('/ar?status=all&limit=300')).d)
+    const oid = (rows.find((x) => String(x.customer || '') === cu) || {}).id
+    if (!oid) no('改单测试：没拿到应收 id', od.d)
+    else {
+      const priceRead = async () => {
+        const row = rowsOf((await get('/ar?status=all&limit=300')).d).find((x) => num2(x.id) === num2(oid))
+        return row ? row.price : 0
+      }
+      const pr = await patch(`/orders/${oid}`, { price: '1.2万' })
+      await expectMoney('改单金额 1.2万', pr, { want: 12000, readBack: priceRead })
+      const prBad = await patch(`/orders/${oid}`, { price: 'abc' })
+      yes('改单金额填 abc 明确 400 且不改数', prBad.s === 400 && prBad.d && prBad.d.code === 'bad_amount' && r2(await priceRead()) === 12000, prBad.d)
+      const costRead = async () => {
+        const row = rowsOf((await get('/ar?status=all&limit=300')).d).find((x) => num2(x.id) === num2(oid))
+        return row ? row.cost : 0
+      }
+      const co = await patch(`/orders/${oid}`, { cost: '3千' })
+      await expectMoney('改单成本 3千', co, { want: 3000, readBack: costRead })
+      const tx = await patch(`/orders/${oid}`, { tax_amt: '8百' })
+      await expectMoney('改单税额 8百', tx, {
+        want: 800,
+        readBack: async () => {
+          const row = rowsOf((await get('/ar?status=all&limit=300')).d).find((x) => num2(x.id) === num2(oid))
+          return row ? row.tax_amt : 0
+        }
+      })
+      const txBad = await patch(`/orders/${oid}`, { tax_amt: 'abc' })
+      yes('改单税额填 abc 明确 400', txBad.s === 400 && txBad.d && txBad.d.code === 'bad_amount', txBad.d)
+    }
+  }
+
+  // ── 16. 固定资产原值「12万」：以前 num('12万')=0 → 直接拒「原值必须大于 0」 ──
+  {
+    const as = await post('/assets', { name: TAG + '机床', cost: '12万', buy_date: TODAY })
+    await expectMoney('固定资产原值 12万', as, {
+      want: 120000,
+      readBack: async () => {
+        const row = rowsOf((await get('/assets')).d).find((x) => String(x.name || '') === TAG + '机床')
+        return row ? row.cost : 0
+      }
+    })
+    const asBad = await post('/assets', { name: TAG + '坏机床', cost: 'abc', buy_date: TODAY })
+    yes('固定资产原值填 abc 明确 400', asBad.s === 400 && asBad.d && asBad.d.code === 'bad_amount', asBad.d)
+  }
+
+  // ── 17. 固定支出「3千」/ 预算额度「8百」 ──
+  {
+    const fx = await post('/fixed', { amount: '3千', category: '维修', day: 5, remark: TAG + '固定' })
+    await expectMoney('固定支出 3千', fx, {
+      want: 3000,
+      readBack: async () => {
+        const row = rowsOf((await get('/fixed')).d).find((x) => String(x.remark || '') === TAG + '固定')
+        return row ? row.amount : 0
+      }
+    })
+    const bd = await post('/budgets', { category: '维修', amount: '8百' })
+    await expectMoney('预算额度 8百', bd, {
+      want: 800,
+      readBack: async () => {
+        const row = rowsOf((await get('/budgets')).d).find((x) => String(x.category || '') === '维修')
+        return row ? row.amount : 0
+      }
+    })
+    const fxb = await post('/fixed', { amount: 'abc', category: '维修', day: 6 })
+    yes('固定支出填 abc 明确 400', fxb.s === 400 && fxb.d && fxb.d.code === 'bad_amount', fxb.d)
+  }
+
+  // ── 18. 借款本金「5万」/ 上缴税款「1.3千」 ──
+  {
+    const db = await post('/debts', { principal: '5万', start_date: TODAY, lender: TAG + '张老板' })
+    await expectMoney('借款本金 5万', db, {
+      want: 50000,
+      readBack: async () => {
+        const dd = (await get('/debts')).d
+        const row = ((dd && dd.debts) || []).find((x) => String(x.lender || '').indexOf('张老板') >= 0)
+        return row ? row.principal : 0
+      }
+    })
+    const dbb = await post('/debts', { principal: 'abc', start_date: TODAY })
+    yes('借款本金填 abc 明确 400', dbb.s === 400 && dbb.d && dbb.d.code === 'bad_amount', dbb.d)
+    const trm = await post('/tax-remit', { amount: '1.3千', kind: 'vat', date: TODAY, client_id: TAG + '-tx1' })
+    await expectMoney('上缴税款 1.3千', trm, {
+      want: 1300,
+      readBack: async () => num2(trm.d && trm.d.amount)
+    })
+    const trmb = await post('/tax-remit', { amount: 'abc', kind: 'vat', date: TODAY, client_id: TAG + '-tx2' })
+    yes('上缴税款填 abc 明确 400', trmb.s === 400 && trmb.d && trmb.d.code === 'bad_amount', trmb.d)
+  }
+
   console.log('')
   if (bad.length) {
     console.log(`❌ 金额输入 ${bad.length} 项失败：`)

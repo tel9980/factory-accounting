@@ -186,6 +186,17 @@ const num = (v, d = 0) => {
   if (typeof v === 'number') return Number.isFinite(v) && Math.abs(v) <= 1e12 ? v : d
   const raw = String(v).replace(/[,，\s]/g, '').replace(/[￥¥元]/g, '')
   if (!raw) return d
+  // 第 71 轮 P2-2：开发期「误用报警」。num() 的前提是入参可信（库里读出来的、自己算的）；
+  // 用户手填的钱必须走 parseMoneyInput（认不出返 null，不会被当成 0）。
+  // 但总有人顺手写 num(body.amount) —— 本地开发时只要入参带「万/千/百」就 warn 一句，
+  // 让误用在开发期自己冒出来，不用等静态扫描。线上（Cloudflare）不打日志，零影响。
+  if (typeof v === 'string' && /[万千百]/.test(v)) {
+    try {
+      if (typeof process !== 'undefined' && process.env && process.env.LOCAL_DEV) {
+        console.warn('[num] 金额里带数量词，应改用 parseMoneyInput：' + JSON.stringify(v))
+      }
+    } catch (e) {}
+  }
   const n = Number(raw)
   return Number.isFinite(n) && Math.abs(n) <= 1e12 ? n : d
 }
@@ -5012,8 +5023,10 @@ app.post('/debts', async (c) => {
   const db = c.env.DB
   // 第 13 轮 D4：金额与起算日都要认得出才落库。以前认不出的日期被静默换成今天，
   // 利息起算日就错了，而且账上看不出任何异常。
-  const principalN = numStrict(b.principal)
-  if (principalN === null) return c.json({ error: '本金要是正常数字（比如 50000 或 5万）' }, 400)
+  // 第 71 轮 P1-1 收尾：这三处原来用 numStrict（认不出返 null，但**不认**「5万」这种写法，
+  // 而错误提示自己写着「比如 50000 或 5万」—— 照着提示填反而 400）。改走 parseMoneyInput。
+  const principalN = parseMoneyInput(b.principal)
+  if (principalN === null) return c.json({ error: '本金要是正常数字（比如 50000 或 5万）', code: 'bad_amount' }, 400)
   const principal = round2(principalN)
   if (!(principal > 0)) return c.json({ error: '借进来多少要大于 0' }, 400)
   const badDS = badDate(b.start_date)
@@ -8570,7 +8583,8 @@ app.patch('/accounts/:id', async (c) => {
   // 静默把期初改成 0，接口还回 ok，历史每个月的现金/家底/账户余额全跟着变，归档快照却不动。
   let openNext = num(a.opening)
   if (opening !== undefined) {
-    const ov = numStrict(opening)
+    // 第 71 轮 P1-3：用户填的期初同样走 parseMoneyInput（「5千」这种写法以前直接被拒）
+    const ov = parseMoneyInput(opening)
     if (ov === null) return c.json({ error: '期初要填正常数字（比如 5000 或 0）', code: 'bad_opening' }, 400)
     openNext = round2(ov)
     if (Math.abs(openNext - num(a.opening)) > 0.005) {
@@ -9264,7 +9278,7 @@ app.post('/loans/:id/reimburse', async (c) => {
   // 一按下去把剩下的借支全冲成成本。现在认不出直接拒；「全额」要前端显式传 remain。
   let a = remain
   if (amount !== undefined) {
-    const av = numStrict(amount)
+    const av = parseMoneyInput(amount)
     if (av === null || av <= 0) return c.json({ error: '报销金额要填正常数字（要报全额就填 ' + remain + '）', code: 'bad_amount' }, 400)
     a = round2(av)
   }
@@ -13622,7 +13636,7 @@ app.post('/tax-remit', async (c) => {
   const db = c.env.DB
   const cid = String(body.client_id || '')
   if (await opSeen(db, cid, 'tax_remit')) return c.json({ ok: true, dup_ok: true })
-  const aRaw = numStrict(body.amount)
+  const aRaw = parseMoneyInput(body.amount)
   if (aRaw === null) return c.json({ error: '金额要填正常数字（比如 1300 或 1300.50）', code: 'bad_amount' }, 400)
   const a = round2(aRaw)
   if (a <= 0) return c.json({ error: '上缴金额必须大于 0' }, 400)
@@ -15142,8 +15156,8 @@ app.post('/payables', async (c) => {
   // 第 68 轮 P2-6：供应商名字同样先归一（全角空格/首尾空格），别让同一家裂成两个
   const supplierN = nameClean(supplier)
   // 第 10 轮 E1/E4：应付金额同样先按分规整、认不出直接 400。
-  const amtNum = numStrict(amount)
-  if (!supplierN || amtNum === null || amtNum <= 0) return c.json({ error: '供应商和金额必填（金额要是正常数字）' }, 400)
+  const amtNum = parseMoneyInput(amount)
+  if (!supplierN || amtNum === null || amtNum <= 0) return c.json({ error: '供应商和金额必填（金额要是正常数字）', code: 'bad_amount' }, 400)
   const amtR = round2(amtNum)
   const badDP = badDate(date) || badDate(due_date)
   if (badDP) return c.json({ error: badDateMsg(badDP), code: 'bad_date' }, 400)
@@ -15312,8 +15326,8 @@ app.post('/expenses', async (c) => {
   // 第 23 轮 A4：category 可能被上面那段「数字 id 换名字」改写，所以这里用 let。
   let category = categoryRaw
   // 第 10 轮 E1/E4：支出金额先按分规整，认不出直接 400（以前 Excel 里的科学计数法会静默记 0 元）。
-  const expNum = numStrict(amount)
-  if (expNum === null || expNum <= 0) return c.json({ error: '金额必填（金额要是正常数字）' }, 400)
+  const expNum = parseMoneyInput(amount)
+  if (expNum === null || expNum <= 0) return c.json({ error: '金额必填（金额要是正常数字）', code: 'bad_amount' }, 400)
   const expR = round2(expNum)
   const badDE = badDate(date)
   if (badDE) return c.json({ error: badDateMsg(badDE), code: 'bad_date' }, 400)
@@ -15389,8 +15403,8 @@ app.post('/incomes', async (c) => {
   if (body.amount === undefined && body.amt !== undefined) body.amount = body.amt
   const { party, remark, account_id, tax, confirm_dup, date, client_id } = body
   const db = c.env.DB
-  const incAmt = numStrict(body.amount)
-  if (incAmt === null || incAmt <= 0) return c.json({ error: '金额必填，要是正常数字（比如 300 或 3,000）' }, 400)
+  const incAmt = parseMoneyInput(body.amount)
+  if (incAmt === null || incAmt <= 0) return c.json({ error: '金额必填，要是正常数字（比如 300 或 3,000）', code: 'bad_amount' }, 400)
   const bd = badDate(date)
   if (bd) return c.json({ error: badDateMsg(bd), code: 'bad_date' }, 400)
   // 日期不能写到一年以后（第 48 轮给单据加的同一条闸门）：写成 2091 年的那笔
@@ -15466,8 +15480,8 @@ app.post('/fixed', async (c) => {
   // 第 17 轮 A7：同文件的 POST /expenses 早就用 numStrict + round2，固定支出漏了 ——
   // 填 12.345 会原样进 fixed_expenses，再被 cron 抄进 ledger；按分口径（SUM_MONEY 走
   // ROUND(x*100) 整数累加）求和时跟明细差几分钱，月底对不上还找不到差在哪。
-  const fxAmt = numStrict(amount)
-  if (fxAmt === null || !(fxAmt > 0)) return c.json({ error: '金额要是正常数字（比如 3000 或 3,000）' }, 400)
+  const fxAmt = parseMoneyInput(amount)
+  if (fxAmt === null || !(fxAmt > 0)) return c.json({ error: '金额要是正常数字（比如 3000 或 3,000）', code: 'bad_amount' }, 400)
   if (!(d >= 1 && d <= 28)) return c.json({ error: '每月号数填 1–28' }, 400)
   const db = c.env.DB
   // 第 10 轮 D1：固定支出是每月都要记一笔的模板。本月已结账时新增它，
@@ -15583,8 +15597,8 @@ app.post('/budgets', async (c) => {
   if (!cat) return c.json({ error: '请选分类' }, 400)
   // 第 13 轮 C7：以前 num(amount) 直接落库，「1.005」这种三位小数会原样存进去，
   // 预算和实际支出的比较就永远差几分。现在认不出就 400，认得出就按分取整。
-  const amtN = numStrict(amount)
-  if (amtN === null) return c.json({ error: '额度要是正常数字（比如 3000 或 3,000）' }, 400)
+  const amtN = parseMoneyInput(amount)
+  if (amtN === null) return c.json({ error: '额度要是正常数字（比如 3000 或 3,000）', code: 'bad_amount' }, 400)
   const amtR = round2(amtN)
   if (!(amtR > 0)) return c.json({ error: '额度要大于 0' }, 400)
   const db = c.env.DB
@@ -22269,8 +22283,8 @@ app.post('/edit-requests/:id/approve', async (c) => {
     // 第 12 轮 B5：金额字段以前直接 bind 进 SET —— 改单申请里填「abc」，
     // 写进 REAL 列就是 0/NaN，后面求和全错。金额类字段先按严格数字校验。
     if (f === 'price' || f === 'amount' || f === 'cost') {
-      const vn = numStrict(ch[f])
-      if (vn === null) return c.json({ ok: false, error: `${ER_LABEL[f] || f}要填正常数字` }, 400)
+      const vn = parseMoneyInput(ch[f])
+      if (vn === null) return c.json({ ok: false, error: `${ER_LABEL[f] || f}要填正常数字`, code: 'bad_amount' }, 400)
       sets.push(f + '=?')
       binds.push(vn)
       continue
@@ -22337,14 +22351,32 @@ app.patch('/orders/:id', async (c) => {
     return c.json({ error: '这张单刚被别人改过（或被收过款），请下拉刷新后再改', code: 'conflict' }, 409)
   }
   if (await isMonthLocked(db, (o.created_at || '').slice(0, 7))) return c.json({ error: '该订单所在月份已结账锁定' }, 403)
-  const p = round2(num(price, o.price))
+  // 第 71 轮 P1-3：改单时金额/成本也是老板手填的，必须走 parseMoneyInput。
+  // 以前是 num(price, o.price)：填「1.2万」认不出就**悄悄用回原值**，界面还回
+  // 「改好了」—— 老板以为改成了 12000，其实一分没动。认不出就明确 400。
+  let p
+  if (price === undefined || price === null || price === '') {
+    p = round2(num(o.price))
+  } else {
+    const pv = parseMoneyInput(price)
+    if (pv === null) return c.json({ error: '金额要填正常数字（比如 12000、12,000.50 或 1.2万）', code: 'bad_amount' }, 400)
+    p = round2(pv)
+  }
   const floor = round2(num(o.paid) + num(o.written_off))
   if (p < floor) {
     return c.json({ error: `这张单已经收了 ${numT(round2(num(o.paid)))} 元${num(o.written_off) ? `、核销 ${numT(round2(num(o.written_off)))} 元` : ''}，金额不能改成比 ${floor} 少` }, 400)
   }
   const nd = due_date !== undefined ? (toIsoDate(due_date) || null) : (o.due_date || null)
   const op = operator !== undefined ? (String(operator).trim() || null) : (o.operator || null)
-  const nc = cost !== undefined ? round2(num(cost)) : round2(num(o.cost))
+  // 成本同理（以前的 num(cost) 认不出就是 0 —— 成本被静默清零，毛利凭空变大）
+  let nc
+  if (cost === undefined || cost === null || cost === '') {
+    nc = round2(num(o.cost))
+  } else {
+    const cv = parseMoneyInput(cost)
+    if (cv === null) return c.json({ error: '成本要填正常数字（比如 800 或 0）；不想填就留空', code: 'bad_amount' }, 400)
+    nc = round2(cv)
+  }
   // 第 48 轮：开单日期以前根本改不了 —— PATCH 白名单里没有 created_at。
   // 可手抖打成 2091、Excel 年份列错位造出来的单，哪一年的报表和结转都看不到，
   // 客户卡上却一直挂着这笔欠款，用户只能干瞪眼。所以放开改日期。
@@ -22375,8 +22407,14 @@ app.patch('/orders/:id', async (c) => {
   }
   // 税额三种来源，优先级：手填税额 > 这次改了税率/含税标记（按新税率重算）> 金额没变就留原值 > 按税率算
   const touchedTax = body.tax_amt !== undefined || body.tax_rate !== undefined || body.tax_kind !== undefined
-  const ntamt = body.tax_amt !== undefined
-    ? taxOf(ntkind, ntrate, body.tax_amt, p)
+  // 手填税额也是钱，同样严格解析（先解析一次，认不出直接拒，别让 taxOf 里的 num() 吃掉）
+  let nTaxManual = null
+  if (body.tax_amt !== undefined && body.tax_amt !== null && body.tax_amt !== '') {
+    nTaxManual = parseMoneyInput(body.tax_amt)
+    if (nTaxManual === null) return c.json({ error: '税额要填正常数字（比如 130 或 0）', code: 'bad_amount' }, 400)
+  }
+  const ntamt = nTaxManual !== null
+    ? taxOf(ntkind, ntrate, nTaxManual, p)
     : (touchedTax ? taxOf(ntkind, ntrate, 0, p)
       : (round2(num(o.tax_amt)) > 0 && p === round2(num(o.price)) ? round2(num(o.tax_amt)) : taxOf(ntkind, ntrate, 0, p)))
   const ncat = body.ar_cat !== undefined ? (arCatOf(body.ar_cat) || String(body.ar_cat || '').trim()) : String(o.ar_cat || '')
@@ -22544,7 +22582,7 @@ app.patch('/payables/:id', async (c) => {
   if (await isMonthLocked(db, (p.created_at || '').slice(0, 7))) return c.json({ error: '该应付单所在月份已结账锁定' }, 403)
   // 第 24 轮 A5：以前 num(amount, p.amount) 在认不出时回落到原值 → 800 改成「1000元整」
   // 会静默保存成 800 并回 ok:true，用户以为改成功了。
-  const aRaw = amount === undefined ? num(p.amount) : numStrict(amount)
+  const aRaw = amount === undefined ? num(p.amount) : parseMoneyInput(amount)
   if (aRaw === null) return c.json({ error: '金额要填正常数字（比如 1200 或 1200.50）', code: 'bad_amount' }, 400)
   const a = round2(aRaw)
   const floor = round2(num(p.paid) + num(p.written_off))
@@ -22605,7 +22643,7 @@ app.patch('/ledger/:id', async (c) => {
   if (!l) return c.json({ error: '支出记录不存在' }, 404)
   if (await isMonthLocked(db, (l.created_at || '').slice(0, 7))) return c.json({ error: '该支出所在月份已结账锁定' }, 403)
   // 第 24 轮 A5：同上，认不出不许静默保存原值
-  const aRaw = amount === undefined ? num(l.amount) : numStrict(amount)
+  const aRaw = amount === undefined ? num(l.amount) : parseMoneyInput(amount)
   if (aRaw === null) return c.json({ error: '金额要填正常数字（比如 800 或 800.50）', code: 'bad_amount' }, 400)
   const a = round2(aRaw)
   if (a <= 0) return c.json({ error: '金额无效' }, 400)
@@ -25149,7 +25187,11 @@ app.post('/assets', async (c) => {
   const { name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, confirm } = await c.req.json().catch(() => ({}))
   const nm = String(name || '').trim()
   if (!nm) return c.json({ error: '设备名称必填' }, 400)
-  if (num(cost) <= 0) return c.json({ error: '原值必须大于 0' }, 400)
+  // 第 71 轮 P1-3：原值走 parseMoneyInput —— 以前 num('12万') = 0 → 直接拒「原值必须大于 0」，
+  // 而老板明明填了 12 万。下面插入时也用同一个值，别一边校验一边再 num() 一遍。
+  const costN = parseMoneyInput(cost)
+  if (costN === null) return c.json({ error: '原值要填正常数字（比如 120000、120,000 或 12万）', code: 'bad_amount' }, 400)
+  if (!(costN > 0)) return c.json({ error: '原值必须大于 0', code: 'bad_amount' }, 400)
   const db = c.env.DB
   // 购入日期填错不能悄悄落今天（折旧从哪天开始提全看这个日期）
   const badDA = badDate(buy_date)
@@ -25190,9 +25232,9 @@ app.post('/assets', async (c) => {
     }
   }
   await db.prepare('INSERT INTO assets (name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, created_at) VALUES (?,?,?,?,?,?,?,?)')
-    .bind(nm, round2(num(cost)), buyD, lifeY, resR,
+    .bind(nm, round2(costN), buyD, lifeY, resR,
       Math.max(0, Math.round(num(maint_months))), toIsoDate(maint_last) || null, now()).run()
-  await logAudit(db, '新增固定资产', nm, `${nm} 原值 ${moneyT(num(cost))}`)
+  await logAudit(db, '新增固定资产', nm, `${nm} 原值 ${moneyT(round2(costN))}`)
   return c.json({ ok: true, warn: backWarn || undefined })
 })
 

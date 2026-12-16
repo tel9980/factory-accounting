@@ -67,6 +67,8 @@ jobs:
       - run: node scripts/check-demo-pack.mjs
       # 上限常量与截断回报：不许再写回裸的 Math.min(200/300/5000)，截断必须回总量
       - run: node scripts/check-caps.mjs
+      # 三套金额解析器必须给出同一张真值表（后端 / 手机 numOf / 电脑 pcNum）
+      - run: node scripts/test-money-parse.mjs
       # 第 4 本账演练要自己起 server/main.mjs（依赖 hono），必须先装后端依赖。
       - name: 装后端依赖（第 4 本账演练要起本机服务）
         run: npm ci

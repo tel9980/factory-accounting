@@ -41,6 +41,10 @@ export const OFFLINE = [
   // 「slice(0, CAP.list) 截断了却不回 rows_total/truncated」——第 68 轮统一了 8 处上限，
   // 不守门的话下一次改动又会散开。纯读文件。
   'check-caps',
+  // 三套金额解析器（后端 parseMoneyInput / 手机 numOf / 电脑 pcNum）必须给出同一张真值表。
+  // 第 71 轮踩过：同一个「1.2万」，手机上被判「看不懂」、后端却认 —— 老板以为软件坏了。
+  // 三份实现分处三个文件，谁改一份都容易忘另两份，所以拿同一张表对拍。纯读文件。
+  'test-money-parse',
 ]
 
 export const ONLINE = [

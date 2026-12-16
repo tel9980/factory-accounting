@@ -1097,24 +1097,27 @@ console.log('\n[4.29] 数字填错要报错，不许静默改成别的值（第 
 {
   const src29 = readWeb()
   const bad29 = []
+  // 第 71 轮 P1-3 起，金额入口统一是 parseMoneyInput（认「5千」「1.2万」，认不出返 null）；
+  // numStrict 只留给税率/年限这类非金额数字。所以这里两个都算「严格解析」。
+  const strictOk = (seg) => /parseMoneyInput|numStrict/.test(seg)
   // 账户期初：以前空串 → num('')=0，静默把期初改成 0 还回 ok
   const accSeg = src29.slice(src29.indexOf("app.patch('/accounts/:id'"), src29.indexOf("app.patch('/accounts/:id'") + 2600)
-  if (accSeg.indexOf('numStrict') < 0) bad29.push("PATCH /accounts/:id 没用 numStrict（期初填空会被静默改成 0）")
+  if (!strictOk(accSeg)) bad29.push("PATCH /accounts/:id 没用 parseMoneyInput（期初填空会被静默改成 0）")
   if (accSeg.indexOf('bad_opening') < 0) bad29.push('PATCH /accounts/:id 没回 bad_opening')
   if (accSeg.indexOf('has_flow') < 0) bad29.push('PATCH /accounts/:id 没拦「这个账户已经记过账」')
   if (accSeg.indexOf('month_locked') < 0) bad29.push('PATCH /accounts/:id 没看月结锁')
   // 改金额：以前 num('1000元整', 原值) 静默保存原值还回 ok
   const paySeg = src29.slice(src29.indexOf("app.patch('/payables/:id'"), src29.indexOf("app.patch('/payables/:id'") + 2200)
-  if (paySeg.indexOf('numStrict') < 0) bad29.push("PATCH /payables/:id 没用 numStrict")
+  if (!strictOk(paySeg)) bad29.push("PATCH /payables/:id 没用 parseMoneyInput")
   const lgSeg = src29.slice(src29.indexOf("app.patch('/ledger/:id'"), src29.indexOf("app.patch('/ledger/:id'") + 4000)
-  if (lgSeg.indexOf('numStrict') < 0) bad29.push("PATCH /ledger/:id 没用 numStrict")
+  if (!strictOk(lgSeg)) bad29.push("PATCH /ledger/:id 没用 parseMoneyInput")
   // 税率校验在同一个处理函数的后半段（4000 字窗口内），失败要回 bad_tax 而不是静默夹到 0~100
   // 税率在改单（orders/payables）里改，不在流水上；失败要回 bad_tax，不许静默夹到 0~100
   const odSeg = src29.slice(src29.indexOf("app.patch('/orders/:id'"), src29.indexOf("app.patch('/orders/:id'") + 6000)
   if (odSeg.indexOf('bad_tax') < 0) bad29.push('PATCH /orders/:id 的税率没有 0~100 硬校验（bad_tax）')
   // 报销：不传金额才默认全额，填错不许按全额冲
   const rbSeg = src29.slice(src29.indexOf("app.post('/loans/:id/reimburse'"), src29.indexOf("app.post('/loans/:id/reimburse'") + 2200)
-  if (rbSeg.indexOf('numStrict') < 0) bad29.push('/loans/:id/reimburse 没用 numStrict（填「三百」会按全额冲）')
+  if (!strictOk(rbSeg)) bad29.push('/loans/:id/reimburse 没用 parseMoneyInput（填「三百」会按全额冲）')
   if (rbSeg.indexOf('opClaim') < 0) bad29.push('/loans/:id/reimburse 没做幂等（连点两次冲两笔）')
   say(bad29.length === 0, '金额/期初/税率填错一律 400，不静默改值也不按全额兜底', bad29.join('；'))
 }
@@ -1539,11 +1542,19 @@ for (const [f, name] of [['backend/desk_client.js', 'DESK_JS'], ['backend/pc_cli
 // 规则只有一份：scripts/lib/money-scan.mjs（check 和 test-money-input 都用它）。
 console.log('\n[5.10] 金额输入统一走 parseMoneyInput（不许 num() 静默变 0）')
 {
-  const { scanLenientMoney } = await import('./lib/money-scan.mjs')
+  const { scanLenientMoney, scanContractMoney } = await import('./lib/money-scan.mjs')
+  const { FIELD_CONTRACT } = await import('../backend/field-contract.js')
   const moneyBad = scanLenientMoney(beSrc)
   say(moneyBad.length === 0,
     '所有收金额的写接口都走 parseMoneyInput（「3千」「1.2万」不会再变成 0）',
     `这些写接口还在用 num() 解析用户填的金额，会被静默当成 0：${moneyBad.map((x) => x.method + ' ' + x.path + ' → ' + x.fields.join(',')).join('；')}。改成 parseMoneyInput() 并判 null → 400 code:'bad_amount'`)
+  // 第 71 轮 P1-1：上面那条靠「变量名正好叫 body」来猜；作者写成
+  // `const { amount } = await c.req.json()` 再 num(amount) 就会漏。
+  // 契约检查不看变量名，只看「这条路由收了金额字段、代码里有没有严格解析」。
+  const contractBad = scanContractMoney(beSrc, FIELD_CONTRACT.routes)
+  say(contractBad.length === 0,
+    '按字段契约核了一遍：收了金额字段的写接口都用严格解析（不靠变量名猜）',
+    `这些路由按字段契约收了金额字段，但没用 parseMoneyInput / numStrict：${contractBad.map((x) => x.route + '（' + x.why + '）').join('；')}`)
 }
 
 // ── 收尾 ──
