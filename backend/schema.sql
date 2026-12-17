@@ -454,6 +454,7 @@ CREATE TABLE IF NOT EXISTS assets (
   dispose_amount REAL DEFAULT 0,  -- 卖了多少钱（报废填 0）
   maint_months INTEGER DEFAULT 0,  -- 每几个月保养一次（0=不提醒）
   maint_last TEXT,                 -- 上次保养日期
+  account_id INTEGER DEFAULT 0,    -- 买这台设备从哪个账户付的钱（0=没记付款，赊账/以前买的）
   created_at TEXT NOT NULL
 );
 
@@ -600,7 +601,9 @@ CREATE TABLE IF NOT EXISTS material_moves (
   date TEXT, month TEXT, qty REAL NOT NULL DEFAULT 0,
   price REAL DEFAULT 0, amount REAL DEFAULT 0,
   party TEXT DEFAULT '', order_id INTEGER DEFAULT 0,
-  note TEXT DEFAULT '', by TEXT DEFAULT '', created_at TEXT NOT NULL
+  note TEXT DEFAULT '', by TEXT DEFAULT '',
+  account_id INTEGER DEFAULT 0,  -- 进货从哪个账户付的钱（0=没记付款，赊账/以前买的）
+  created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mat_move_mat ON material_moves(material, month);
 CREATE INDEX IF NOT EXISTS idx_mat_move_mat_date ON material_moves(material, date);

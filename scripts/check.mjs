@@ -987,8 +987,8 @@ console.log('\n[4.24] 净利口径不许回潮（第 21 轮：模拟数据跑完
   // ① 桥接必须有一行「加回报销冲借支」
   if (!/k: 'noncash_exp'/.test(src24)) bad24.push('/cash-bridge 没有 noncash_exp 行（报销冲借支没加回来）')
   if (!/cash=0 AND ref_type IN \('expense','fixed'\)/.test(src24)) bad24.push('/cash-bridge 没查 cash=0 的 expense/fixed')
-  // ② /kpi 权责净利要减核销、加豁免
-  if (!/profitAccrual = round2\(oAdd - matCost - costTotal - wArM \+ wApM\)/.test(src24)) {
+  // ② /kpi 权责净利要减核销、加豁免（第 75 轮起还要加处置损益 disGM）
+  if (!/profitAccrual = round2\(oAdd - matCost - costTotal - wArM \+ wApM( \+ disGM)?\)/.test(src24)) {
     bad24.push('/kpi 的 profitAccrual 没把核销（−wArM + wApM）算进去')
   }
   // ③ /year-summary 段不许再用 CASH_EXP_WHERE 当成本口径
@@ -1001,9 +1001,13 @@ console.log('\n[4.24] 净利口径不许回潮（第 21 轮：模拟数据跑完
     if (seg.indexOf("' + CASH_EXP_WHERE + '") >= 0) bad24.push('/year-summary 又用 CASH_EXP_WHERE 算成本（会漏掉报销）')
     if (seg.indexOf("' + COST_EXP_WHERE + '") < 0) bad24.push('/year-summary 的成本口径没用 COST_EXP_WHERE')
   }
-  // ④ /year-customers 的年度净利 = 毛利 − 费用
-  if (!/const yearProfitAccrual = round2\(totalProfit - yearCost\)/.test(src24)) {
-    bad24.push('/year-customers 的年度净利公式又错了（应是 totalProfit - yearCost）')
+  // ④ /year-customers 的年度净利 = 毛利 − 费用 + 处置损益
+  //    （处置损益必须算进去，否则和年报差一截；2026-12 实测差 8072.69 = 两笔处置损益之和）
+  if (!/const yearProfitAccrual = round2\(totalProfit - yearCost \+ yearDisposeGain\)/.test(src24)) {
+    bad24.push('/year-customers 的年度净利公式又错了（应是 totalProfit - yearCost + yearDisposeGain）')
+  }
+  if (!/const yearDisposeGain = disposeGainBetween\(/.test(src24)) {
+    bad24.push('/year-customers 没把处置损益算进年度净利（少了 disposeGainBetween）')
   }
   // ⑤ 这套口径必须有常驻测试，并且登记进 run-all（否则等于没守）
   const tl = path.join(ROOT, 'scripts/test-ledger.mjs')

@@ -84,9 +84,11 @@ const main = async () => {
     const s = await state()
     eq('[1] 接口返回 ok', s.ok, true)
     const need = ['profit', 'adj', 'ar', 'ap', 'mat_gap', 'debt', 'adv', 'adv_out', 'adv_used',
-      'adv_used_pay', 'prepaid', 'dispose', 'other_in', 'tax', 'loan', 'other', 'wo']
+      'adv_used_pay', 'prepaid', 'dispose', 'other_in', 'tax', 'loan', 'other', 'wo',
+      // 第 75 轮加：买设备 / 买材料走的现金，不能全塞进残差，要各有一行承接
+      'asset_buy', 'material_buy']
     const miss = need.filter((k) => !(k in s.rows))
-    eq('[1] 17 类项目都在（缺的：' + (miss.join(',') || '无') + '）', 0, miss.length)
+    eq('[1] 19 类项目都在（缺的：' + (miss.join(',') || '无') + '）', 0, miss.length)
     eq('[1] 有 doc_gap（顺带核单据和流水）', typeof s.doc.ar === 'number' && typeof s.doc.ap === 'number', true)
     const g = await get('/cash-bridge?month=2099-01')
     eq('[1] 空月份残差为 0', num0((g.d || {}).residual), 0)
@@ -167,7 +169,26 @@ const main = async () => {
     assetId = num0(one && one.id)
   }
   eq('[10] 资产建好了', assetId > 0, true)
-  await step('[10] 处置卖 500', () => post('/assets/' + assetId + '/dispose', { amount: 500, date: TODAY }), { dispose: 500 })
+  // 第 75 轮：处置损益要进利润表，所以「卖设备」这笔现金不能整笔算进利润，
+  // dispose 行只承接「账面净值」那部分，差额（卖价 − 账面净值）走 profit 行。
+  // 注意：处置当月这台设备会退出折旧池，当月折旧也跟着变一点点（一个月折旧额），
+  // 所以 profit 行的变化 = 处置损益 ± 一个月折旧，用这个当容差。
+  {
+    const a0 = await state()
+    const rD = await post('/assets/' + assetId + '/dispose', { amount: 500, date: TODAY })
+    if (rD.status !== 200) no('[10] 处置成功', rD.status + ' ' + JSON.stringify(rD.d).slice(0, 120))
+    const gain = num0(rD.d && rD.d.gain)
+    const book = num0(rD.d && rD.d.book)
+    const b0 = await state()
+    near('[10] 残差一分不动', b0.residual, a0.residual, 0.01)
+    near('[10] 行 dispose = 卖价 − 损益（账面净值）', num0(b0.rows.dispose) - num0(a0.rows.dispose), round2(500 - gain), 0.01)
+    // 一个月折旧 = 原值 2000 × (1 − 残值率 5%) ÷ (5 年 × 12 个月) ≈ 31.67
+    const oneMonthDep = round2(2000 * 0.95 / (5 * 12))
+    near('[10] 行 profit = 处置损益（容差一个月折旧）', num0(b0.rows.profit) - num0(a0.rows.profit), gain, oneMonthDep + 0.05)
+    eq('[10] 账面净值与损益口径一致（卖价 − 损益 = 账面）', round2(500 - gain), round2(book))
+    const sc = await get('/selfcheck')
+    eq('[10] 处置后自检 bad=0', num0((sc.d || {}).bad), 0)
+  }
 
   console.log('\n[11] 借 5000、还 600：借款净增那一行')
   let debtId = 0

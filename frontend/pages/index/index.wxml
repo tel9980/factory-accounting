@@ -1240,6 +1240,7 @@
       <picker wx:if="{{mats_names.length}}" range="{{mats_names}}" bindchange="pickMat"><view class="picker">从已有的里面选一种 ▾</view></picker>
       <input class="inp" type="digit" placeholder="数量" value="{{mt_qty}}" bindinput="onMtQty"/>
       <input class="inp" type="digit" placeholder="{{mt_kind==0?'单价（元，可不填）':'单价（不填就按最近进价估）'}}" value="{{mt_price}}" bindinput="onMtPrice"/>
+      <picker wx:if="{{mt_kind==0}}" range="{{pay_acc_names}}" bindchange="onMtAcc"><view class="picker">这批料的钱从哪出：{{pay_acc_names[mt_acc_idx] || '不记付款来源'}} ▾</view></picker>
       <input class="inp" placeholder="日期（如 2026-11-20 或 11-20，不填就今天）" value="{{mt_date}}" bindinput="onMtDate"/>
       <view class="chips">
         <text class="chip-label">日期快键：</text>
@@ -3295,6 +3296,7 @@
       <input class="inp" placeholder="设备名称，如 数控车床" value="{{asset_name}}" bindinput="onAssetName"/>
       <input class="inp" placeholder="原值（买入价）" type="digit" value="{{asset_cost}}" bindinput="onAssetCost"/>
       <view class="amts"><view class="amtx" wx:for="{{amts_big}}" wx:key="*this" bindtap="fillAmt" data-f="asset_cost" data-v="{{item}}">{{item}}</view></view>
+      <picker range="{{pay_acc_names}}" bindchange="onAssetAcc"><view class="picker">这台设备的钱从哪出：{{pay_acc_names[asset_acc_idx] || '不记付款来源'}} ▾</view></picker>
       <input class="inp" placeholder="买入日期，如 2025-06-01" value="{{asset_buy}}" bindinput="onAssetBuy"/>
       <view class="chips">
         <text class="chip-label">日期快键：</text>

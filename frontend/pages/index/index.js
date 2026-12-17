@@ -218,6 +218,10 @@ Page({
     l_staff: '', l_amount: '', l_remark: '', loans: [], loan_staff: [], loan_open: 0,
     cur_loan: 0, cur_loan_name: '', rl_amount: '', rl_category: 0, rl_remark: '',
     cash_balance: 0, accounts: [], acc_names: [], acc_idx: 0, acc_id: 0, acc_name: '',
+    // 第 75 轮：买设备 / 买材料时选「这笔钱从哪个账户出的」。
+    // 选 0 = 不记付款来源（赊账，或者钱在开账之前就花掉了）—— 这时家底会多出这台设备 / 这批料，
+    // 而现金没少，跟利润表对不上，所以体检页会提醒补一笔。选了账户就同批记一条现金支出。
+    pay_acc_names: [], pay_acc_ids: [], asset_acc_idx: 0, asset_acc: 0, mt_acc_idx: 0, mt_acc: 0,
     // 其他收入的分类与表单（客户货款以外的钱）
     income_cats: ['废料', '租金', '补贴', '退税', '利息', '税点', '其他'], i_category: 0, i_acc: 0,
     i_amount: '', i_party: '', i_remark: '', i_date: '',
@@ -1834,8 +1838,17 @@ Page({
         const list = d.accounts || []
         let idx = Number(this.data.acc_idx) || 0
         if (idx >= list.length) idx = 0
+        // 第 75 轮：买设备 / 买材料的「付款账户」选择器，第一个选项固定是「不记付款来源」。
+        let aIdx = Number(this.data.asset_acc_idx) || 0
+        if (aIdx > list.length) aIdx = 0
+        let mIdx = Number(this.data.mt_acc_idx) || 0
+        if (mIdx > list.length) mIdx = 0
         this.setData({
           accounts: list, acc_names: list.map((a) => a.name + ' ¥' + a.balance),
+          pay_acc_names: ['不记付款来源（赊账 / 以前买的）'].concat(list.map((a) => a.name + ' ¥' + a.balance)),
+          pay_acc_ids: [0].concat(list.map((a) => a.id)),
+          asset_acc_idx: aIdx, asset_acc: aIdx > 0 ? list[aIdx - 1].id : 0,
+          mt_acc_idx: mIdx, mt_acc: mIdx > 0 ? list[mIdx - 1].id : 0,
           cash_balance: d.total_balance || 0,
           acc_idx: idx, acc_id: list.length ? list[idx].id : 0,
           acc_name: list.length ? list[idx].name : ''
@@ -9607,6 +9620,12 @@ Page({
   onAssetLife(e) { this.setData({ asset_life: e.detail.value }) },
   onAssetMaint(e) { this.setData({ asset_maint: e.detail.value }) },
   onAssetRes(e) { this.setData({ asset_res: e.detail.value }) },
+  // 第 75 轮：买设备「钱从哪个账户付的」。选第一项（0）= 不记付款来源。
+  onAssetAcc(e) {
+    const i = Number(e.detail.value) || 0
+    const ids = this.data.pay_acc_ids || []
+    this.setData({ asset_acc_idx: i, asset_acc: ids[i] || 0 })
+  },
   // 设备保养
   loadAssetMaint() {
     this.req({ url: API_BASE + '/asset-maint', success: (r) => { const d = r.data || {}; if (d.ok) this.setData({ am: d }) } })
@@ -9662,6 +9681,12 @@ Page({
   },
   onMtName(e) { this.setData({ mt_name: e.detail.value }) },
   onMtKind(e) { this.setData({ mt_kind: Number(e.currentTarget.dataset.k) }) },
+  // 第 75 轮：进货「钱从哪个账户付的」。选第一项（0）= 不记付款来源（赊账）；领用不看这一项。
+  onMtAcc(e) {
+    const i = Number(e.detail.value) || 0
+    const ids = this.data.pay_acc_ids || []
+    this.setData({ mt_acc_idx: i, mt_acc: ids[i] || 0 })
+  },
   onMtQty(e) { this.setData({ mt_qty: e.detail.value }) },
   onMtPrice(e) { this.setData({ mt_price: e.detail.value }) },
   onMtDate(e) { this.setData({ mt_date: e.detail.value }) },
@@ -9690,7 +9715,10 @@ Page({
     if (!(qty > 0)) return wx.showToast({ title: '数量要大于 0', icon: 'none' })
     // 领料/进料日期（可空=今天）：填错就拦住，别默默记成今天。
     const mtDate = checkDate(this.data.mt_date); if (!mtDate.ok) return
+    // 第 75 轮：进货如果选了付款账户，后端会同批记一条现金支出（材料进仓 + 钱出去，家底不受影响）。
+    // 领用不动现金，不带 account_id。
     const body = { material: name, kind, qty, price: this.toAmount(this.data.mt_price) || 0, date: mtDate.value, note: this.data.mt_note || '' }
+    if (kind === 'in' && this.data.mt_acc > 0) body.account_id = this.data.mt_acc
     this.req({ url: API_BASE + '/material-moves', method: 'POST', once: 'addMove', queue: true, data: body,
       success: (res) => {
         const d = res.data || {}
@@ -10142,7 +10170,7 @@ Page({
     // 第 17 轮 A5：购置日期早于本月时，折旧会从那个月一路补提 ——
     // 已经归档、已经发给人看过的历史报表会跟着变；已结账的月份还会永久少提。
     // 所以先在本机问一句（后端也留了 409 兜底，防别的客户端直接调）。
-    const body = { name: d.asset_name, cost: assetCost, buy_date: assetBuy.value, life_years: assetLife || 5, residual_rate: assetRes, maint_months: assetMaint }
+    const body = { name: d.asset_name, cost: assetCost, buy_date: assetBuy.value, life_years: assetLife || 5, residual_rate: assetRes, maint_months: assetMaint, account_id: this.data.asset_acc || 0 }
     const send = (extra) => this.req({
       url: API_BASE + '/assets', method: 'POST',
       data: Object.assign({}, body, extra || {}),

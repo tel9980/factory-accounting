@@ -112,6 +112,26 @@ export const netOfAssetAt = (a, ymd) => {
   return round2Money(Math.max(cost - acc, 0))
 }
 
+// 处置设备的损益：卖价 − 处置当天的账面净值。正数是赚（营业外收入），负数是亏。
+// 第 75 轮：以前这笔损益只体现在「家底跳变」上 —— 卖一台 1.2 万、账面 1.124 万的旧机器，
+// 家底少 6240，可利润表一分没变，于是「Δ家底 ≠ 累计净利」，老板一对账就问哪个是真的。
+// 现在把它单独算出来，各家利润公式统一加上（与折旧同一套 netOfAssetAt 口径，不另抄公式）。
+// 参数用「日期区间」而不是月份，是为了 /cash-bridge 的窗口口径也能复用。
+export const disposeGainBetween = (assetRows, fromIso, toIso) => {
+  let g = 0
+  const from = String(fromIso || '').slice(0, 10)
+  const to = String(toIso || '').slice(0, 10)
+  for (const a of (assetRows || [])) {
+    const dd = String((a && a.disposed_at) || '').slice(0, 10)
+    if (!dd) continue
+    if (from && dd < from) continue
+    if (to && dd > to) continue
+    const book = netOfAssetAt(a, dd)
+    g += round2Money(n(a && a.dispose_amount) - book)
+  }
+  return round2Money(g)
+}
+
 export const fixedNetFrom = (assetRows, ymd) => {
   const d = String(ymd || '').slice(0, 10)
   let left = 0

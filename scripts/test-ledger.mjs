@@ -73,6 +73,17 @@ const main = async () => {
   if (!accList.length) { no('/accounts 至少有一个账户', acc.status); return }
   const ACC = num0(accList[0].id)
 
+  // 本月可能已经被前面的测试（或整个演示账套导入）锁上了。这套断言要往本月写单，
+  // 所以先临时解锁、跑完再锁回去 —— 和 test-basis.mjs 的做法保持一致，
+  // 免得给别人留下「这个月能随便写」的假象。
+  const locksRaw = (await get('/month-locks')).d
+  const lockList = Array.isArray(locksRaw) ? locksRaw : (locksRaw && locksRaw.locks) || []
+  const lockedNow = lockList.some((x) => String((typeof x === 'string' ? x : x && x.month) || '') === M)
+  if (lockedNow) {
+    const ul = await call('DELETE', '/month-lock/' + M)
+    ok('本月被前面的测试锁上了，先临时解锁（跑完锁回去）', ul.status === 200)
+  }
+
   // 统一取数：五个页面的同一个数
   const snap = async () => {
     const [kpi, trend, brief, bridge, ys, yb, yc] = await Promise.all([
@@ -242,7 +253,9 @@ const main = async () => {
     const keys = ((cb.d || {}).rows || []).map((x) => x.k)
     // 这些 key 与 /cash-bridge 的 18 行一一对应（第 21 轮 A1 新增 noncash_exp）
     const must = ['profit', 'adj', 'noncash_exp', 'ar', 'ap', 'mat_gap', 'debt', 'adv', 'adv_out', 'adv_used',
-      'adv_used_pay', 'prepaid', 'dispose', 'other_in', 'tax', 'loan', 'other', 'wo']
+      'adv_used_pay', 'prepaid', 'dispose', 'other_in', 'tax', 'loan', 'other', 'wo',
+      // 第 75 轮加：买设备 / 买材料是现金流出，必须有桥接行承接（否则全落残差）
+      'asset_buy', 'material_buy']
     const missing = must.filter((k) => keys.indexOf(k) < 0)
     eq('P5 桥接行齐全（含「报销冲借支」）', missing.join(',') || '无缺', '无缺')
     // ref_type 兜底：账本里出现过的每一种 ref_type 都要有一行对应，否则只能落进残差
@@ -252,6 +265,8 @@ const main = async () => {
     const mapRef = { order: 'order', payable: 'payable', advance: 'advance', loan: 'loan', loan_return: 'loanReturn',
       prepaid: 'prepaid', expense: 'expense', fixed: 'expense', dispose: 'dispose', dep: 'expense', amort: 'expense',
       debt: 'debt', debt_int: 'debt', transfer: 'other', tax_ar: 'tax', tax_ap: 'tax',
+      // 第 75 轮补：买设备 / 买材料 也要有桥接行承接
+      asset_buy: 'asset_buy', material_buy: 'material_buy',
       // 第 58 轮补：其他收入 / 上缴税金 也要有桥接行承接（other_in 行在第 55 轮就加了，这里漏了映射）
       other_in: 'other_in', tax_remit: 'tax' }
     const unmapped = types.filter((t) => !mapRef[t])
@@ -341,6 +356,12 @@ const main = async () => {
     const uNo = await call('DELETE', '/ledger/99999999')
     eq('P6 撤不存在的流水 → 404', uNo.status, 404)
     eq('P6 404 文案是人话', /不存在/.test(String((uNo.d || {}).error || '')), true)
+  }
+
+  // 跑完把月份锁回去，恢复原状
+  if (lockedNow) {
+    const rl = await post('/month-lock', { month: M })
+    ok('跑完把本月锁回去', rl.status === 200)
   }
 
   console.log(`\n=== 口径核验：${pass} 项通过${bad.length ? '，❌ ' + bad.length + ' 项没过' : '，✅ 全过'} ===`)

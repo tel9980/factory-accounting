@@ -11,7 +11,7 @@ import { parseMoneyInput, round2Money } from './money.js'
 import { ENUMS, pickEnum, badEnumRes } from './enum-contract.js'
 // 第 74 轮：净资产（家底）算法收敛成唯一入口。这个仓里以前同时活着五套净资产公式，
 // 每套各漏几项、彼此差几万（实测 /kpi 和首页差 1.7 万），报表那张纸甚至资产 ≠ 负债+权益。
-import { netWorthOf, netWorthCashOf, netOfAssetAt, prepaidLeftFrom, fixedNetFrom, materialValueFrom, loanOpenFrom, extraPartsFrom } from './networth.js'
+import { netWorthOf, netWorthCashOf, netOfAssetAt, prepaidLeftFrom, fixedNetFrom, materialValueFrom, loanOpenFrom, extraPartsFrom, disposeGainBetween } from './networth.js'
 // 第 30 轮：网页端补页面（老板屏/月度体检/结账前/客户确认/客户×月）+ 404 + PWA + 静态资源分片。
 // 单独放 web.js：index.js 已经 2.7 万行，塞进来只会让每次改动的回归成本更高。
 import { registerWeb, browserPathIsUnknown, WEB_VER } from './web.js'
@@ -693,7 +693,11 @@ const EXTRA_COLS = {
   dunning_log: [['promise_date', 'TEXT']],
   import_log: [['batch', 'TEXT']],
   loans: [['import_batch', 'TEXT']],
-  assets: [['maint_months', 'INTEGER DEFAULT 0'], ['maint_last', 'TEXT'], ['disposed_at', 'TEXT'], ['dispose_amount', 'REAL DEFAULT 0']],
+  // 第 75 轮：assets / material_moves 补 account_id —— 以前买设备、进货只记台账不记付款，
+  // 家底凭空多出设备/存货，现金却一分没少，净资产变动 ≠ 累计净利（勾稽断裂）。
+  // 现在购入时可以选「从哪个账户付的」，选了就同批写一条现金流出；不选（赊账/以前买的）保持老行为。
+  assets: [['maint_months', 'INTEGER DEFAULT 0'], ['maint_last', 'TEXT'], ['disposed_at', 'TEXT'], ['dispose_amount', 'REAL DEFAULT 0'], ['account_id', 'INTEGER DEFAULT 0']],
+  material_moves: [['account_id', 'INTEGER DEFAULT 0']],
   net_snapshots: [['cash', 'REAL DEFAULT 0']],
   trash: [['ref_id', 'INTEGER DEFAULT 0'], ['batch', 'TEXT'], ['deleted_at', 'TEXT']],
   audit_log: [['ref_id', 'INTEGER DEFAULT 0']],
@@ -778,6 +782,17 @@ const plOf = async (db, mm, opts) => {
   args.push(...A) // cash_out
   args.push(...A) // tax_in
   args.push(...A) // tax_out
+  // 第 75 轮：处置设备的损益（卖价 − 账面净值）也要进利润表。
+  // 以前卖旧机器只写一条 dispose 收款流水（cash=1），那笔钱进了「收付实现制」的现金，
+  // 但「权责净利」里从来没算过赚/亏 —— 于是卖一台账面 1.124 万、卖 5000 的机器，
+  // 家底掉 6240、利润表一分不动，Δ家底永远对不上累计净利。
+  // 这里按同一个月（或窗口）把已处置的设备捞出来，用 netOfAssetAt 同一套口径算损益。
+  // 失败不抛错（家底/利润两处都在用它，一条查询抖了不该让整张报表 500），但要记下来。
+  const disCond = win ? 'substr(disposed_at,1,10)>=? AND substr(disposed_at,1,10)<=?' : "substr(disposed_at,1,7)=?"
+  const disArgs = win ? [String(win.from).slice(0, 10), String(win.to).slice(0, 10)] : [mm]
+  const disR = await db.prepare(`SELECT * FROM assets WHERE disposed_at IS NOT NULL AND disposed_at<>'' AND ${disCond}`)
+    .bind(...disArgs).all().catch((e) => { noteFail(e, '利润·处置损益'); return null })
+  const disposeGain = disR ? disposeGainBetween(disR.results || [], '', '') : 0
   const r = ((await db.prepare(sql).bind(...args).first()) || {})
   const income = round2(num(r.income)), mat = round2(num(r.mat)), cashExp = round2(num(r.cash_exp))
   const amort = round2(num(r.amort)), dep = round2(num(r.dep)), accrue = round2(num(r.accrue))
@@ -795,7 +810,9 @@ const plOf = async (db, mm, opts) => {
   const cashInOp = cashIn, cashOutOp = cashOut
   const taxIn = round2(num(r.tax_in)), taxOut = round2(num(r.tax_out))
   const costAccrual = round2(mat + cashExp + adj + (includeWriteoff ? wo : 0))
-  const profitAccrual = round2(income - costAccrual)
+  // 处置设备的损益（卖价 − 账面净值）是营业外损益：加在权责净利上，不加在现金净利上
+  // （现金侧那边 dispose 流水已经算进 cash_in 了，再加就重复）。默认只在实际处置的月份有值。
+  const profitAccrual = round2(income - costAccrual + disposeGain)
   // 现金净利 = 真收到的 − 真付出去的（含三笔税钱）。老板口径：不管税局，只管收支。
   const profitCash = round2(cashIn - cashOut)
   const profit = includeAccrual ? profitAccrual : profitCash
@@ -803,6 +820,7 @@ const plOf = async (db, mm, opts) => {
   const out = {
     month: mm, income, mat, cash_exp: cashExp, amort, dep, accrue, adj,
     cost: costAccrual, cost_cash: cashOut, writeoff: woAr, writeoff_ap: woAp, writeoff_net: wo, mat_buy: matBuy,
+    dispose_gain: disposeGain,
     // 料算两遍的提示：单子上填了材料成本，同时又拿现金买了料记为「材料」支出 —— 两边都进成本就重了。
     // 系统不会自动替你减（谁该算哪边只有你知道），但必须说出来，否则成本永远偏高还查不到。
     cost_hint: (mat > 0 && matBuy > 0) ? `本月单子上填的材料成本 ${moneyT(mat)}，另外还记了「材料/采购」类现金支出 ${moneyT(matBuy)}。如果这些料已经算在单子的材料成本里，成本就重复了 —— 单子上填的料如果是现钱买的，这里那笔支出应该只记「没进单子的料」或者干脆不记。` : '',
@@ -2753,7 +2771,9 @@ async function matTable(db) {
     date TEXT, month TEXT, qty REAL NOT NULL DEFAULT 0,
     price REAL DEFAULT 0, amount REAL DEFAULT 0,
     party TEXT DEFAULT '', order_id INTEGER DEFAULT 0,
-    note TEXT DEFAULT '', by TEXT DEFAULT '', created_at TEXT NOT NULL
+    note TEXT DEFAULT '', by TEXT DEFAULT '',
+    account_id INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL
   )`).run()
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_mat_move_mat ON material_moves(material, month)').run()
   // 领料流水是「某物料 + 按日期倒序」查的，(material, date) 复合索引能直接顺着索引取，不用再临时排序
@@ -2920,22 +2940,37 @@ app.post('/material-moves', async (c) => {
   const mmAmtRaw = body.amount === undefined || body.amount === '' ? 0 : parseMoneyInput(body.amount)
   if (mmAmtRaw === null) { await mmRelease(); return c.json({ error: '金额没看懂，填数字就行（比如 1200 或 1.2万）', code: 'bad_amount' }, 400) }
   const amount = round2(unit > 0 ? unit * qty : mmAmtRaw)
-  const moveVals = [name, kind, date, date.slice(0, 7), qty, price, amount, String(body.party || '').trim(), num(body.order_id) || 0, String(body.note || '').trim(), act(c), now()]
+  // 第 75 轮：进货如果选了付款账户（account_id），同批记一条现金流出（ref_type='material_buy'）。
+  // 以前只记 material_moves 台账：仓里多了货、现金一分没少 → 家底凭空涨一笔存货，
+  // 利润表又没这笔支出，「Δ净资产 = 累计净利」对不上。领料（kind=out）不动现金，不记流水。
+  // 不选账户 = 赊账 / 以前就买的，台账照记，healthScan 会提醒「买了没记付款来源」。
+  let accMM = 0
+  if (kind === 'in' && String(body.account_id !== undefined && body.account_id !== null ? body.account_id : '').trim() !== '') {
+    const _accMM = await pickAcc(db, [num(body.account_id)], [])
+    if (_accMM.bad) { await mmRelease(); return badAccountRes(c, _accMM.bad) }
+    accMM = _accMM.id
+  }
+  const moveVals = [name, kind, date, date.slice(0, 7), qty, price, amount, String(body.party || '').trim(), num(body.order_id) || 0, String(body.note || '').trim(), act(c), accMM, now()]
   let moveStmt
   if (guardStock) {
     // 同一条语句里再核一次库存：不够则 WHERE 为假，changes=0（原子）。
-    moveStmt = db.prepare(`INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+    moveStmt = db.prepare(`INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, account_id, created_at)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
       WHERE (SELECT COALESCE(SUM(CASE WHEN kind='in' THEN qty ELSE -qty END),0) FROM material_moves WHERE material=?) >= ?`)
       .bind(...moveVals, name, qty)
   } else {
-    moveStmt = db.prepare(`INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(...moveVals)
+    moveStmt = db.prepare(`INSERT INTO material_moves (material, kind, date, month, qty, price, amount, party, order_id, note, by, account_id, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(...moveVals)
   }
-  // 建材料 + 记出入库放同一批（batch 是原子的）
-  const stmts = matInsert ? [matInsert, moveStmt] : [moveStmt]
+  const buyLedger = (kind === 'in' && accMM > 0 && amount > 0)
+    ? db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at) SELECT 'out','material_buy',(SELECT MAX(id) FROM material_moves),?,'材料采购',?,?,1,?")
+      .bind(amount, `进料：${name} ${qty}（${moneyT(amount)}）`, accMM, date)
+    : null
+  // 建材料 + 记出入库（+ 可选付款流水）放同一批（batch 是原子的）
+  const stmts = (matInsert ? [matInsert] : []).concat([moveStmt])
+  if (buyLedger) stmts.push(buyLedger)
   const res = await db.batch(stmts)
-  const moveInfo = res[res.length - 1]
+  const moveInfo = res[(matInsert ? 1 : 0)]
   if (guardStock && !changesOf(moveInfo)) {
     const agg = await db.prepare("SELECT COALESCE(SUM(CASE WHEN kind='in' THEN qty ELSE -qty END),0) AS left FROM material_moves WHERE material=?").bind(name).first()
     await mmRelease()
@@ -2953,7 +2988,16 @@ app.delete('/material-moves/:id', async (c) => {
   const r = await db.prepare('SELECT * FROM material_moves WHERE id=?').bind(id).first()
   if (!r) return c.json({ error: '没有这条记录' }, 404)
   if (await isMonthLocked(db, String(r.month || '').slice(0, 7))) return c.json({ error: '该月份已结账锁定' }, 403)
-  await db.prepare('DELETE FROM material_moves WHERE id=?').bind(id).run()
+  // 第 75 轮：进货时若记了付款流水（ref_type='material_buy'），删进货要连那条流水一起删 ——
+  // 否则「货退了、钱还挂在支出上」，家底和利润都对不上，也不知道这条流水对应哪批货。
+  const buyRow = await db.prepare("SELECT id, month FROM ledger WHERE ref_type='material_buy' AND ref_id=?").bind(id).first()
+  if (buyRow && String(buyRow.month || '').slice(0, 7) && (await isMonthLocked(db, String(buyRow.month).slice(0, 7)))) {
+    return c.json({ error: '这批进货的付款流水在已结账月份，先解锁再删' }, 403)
+  }
+  await db.batch([
+    db.prepare("DELETE FROM ledger WHERE ref_type='material_buy' AND ref_id=?").bind(id),
+    db.prepare('DELETE FROM material_moves WHERE id=?').bind(id)
+  ])
   return c.json({ ok: true })
 })
 
@@ -16142,7 +16186,7 @@ app.get('/year-customers', async (c) => {
   const y = String(c.req.query('year') || now().slice(0, 4))
   // 第 64 轮：这页原来 3 波（按客户汇总 → 按月分布 → 年度费用聚合），
   // 三条查询之间没有依赖（都是按年份聚合），并成一波。
-  const [gR, bymR, yAggR, titleR] = await Promise.all([
+  const [gR, bymR, yAggR, titleR, disYR] = await Promise.all([
     db.prepare(
       `SELECT customer AS party, COUNT(*) AS cnt, COALESCE(SUM(price),0) AS income,
               COALESCE(SUM(COALESCE(cost,0)),0) AS cost, COALESCE(SUM(paid),0) AS paid,
@@ -16162,7 +16206,9 @@ app.get('/year-customers', async (c) => {
         (SELECT ${SUM_MONEY('amount')} FROM writeoffs WHERE ref_type='payable' AND substr(COALESCE(month,substr(created_at,1,7)),1,4)=?) ywog`)
       .bind(y, y, y, y, y, y).first().catch(() => ({})),
     // 第 64 轮：抬头以前在拼 text 时才 await（第二波）—— 一起取，省一趟。
-    getTitle(db)
+    getTitle(db),
+    // 第 75 轮：处置设备损益要进年度净利（口径与 plOf 一致），否则年度净利和月报/年报差一笔。
+    db.prepare("SELECT * FROM assets WHERE disposed_at IS NOT NULL AND disposed_at<>'' AND substr(disposed_at,1,4)=?").bind(y).all().catch((e) => { noteFail(e, '客户排行·处置损益'); return { results: [] } })
   ])
   const g = gR.results || []
   const bym = bymR.results || []
@@ -16183,7 +16229,9 @@ app.get('/year-customers', async (c) => {
   // 但 totalProfit 本身就是「毛利 = 接单 − 材料成本」，减它等于把材料成本倒加回去，
   // 算出来的其实是「材料成本 − 费用」（本例 -79,978.56，报表上是亏 29.6 万）。
   // 权责净利 = 毛利 − 费用（现金费用 + 摊销 + 折旧 + 预提 + 核销 − 豁免），与 plOf 同一个公式。
-  const yearProfitAccrual = round2(totalProfit - yearCost)
+  // 第 75 轮：处置损益（卖价 − 账面净值）计入年度净利。
+  const yearDisposeGain = disposeGainBetween((disYR && disYR.results) || [], '', '')
+  const yearProfitAccrual = round2(totalProfit - yearCost + yearDisposeGain)
   const rows = g.map((x, i) => {
     const inc = num(x.income), cost = num(x.cost)
     const profit = round2(inc - cost)
@@ -16248,7 +16296,8 @@ app.get('/cash-bridge', async (c) => {
   const plP = monthPL(db, m)
   const WOC = 'COALESCE(month,substr(created_at,1,7))=?'
   const [collected, orderOff, orderRefund, woAr, paidPayable, payableOff, supplierRefund, woAp,
-    debtIn, debtRepay, advIn, advOut, prepaidOut, disposeIn, otherIn, loanOut, loanBack, taxIn, taxOut, taxRemit,
+    debtIn, debtRepay, advIn, advOut, prepaidOut, disposeIn, assetBuy, materialBuy,
+    otherIn, loanOut, loanBack, taxIn, taxOut, taxRemit,
     cashIn, cashOut, noncashExp, uncov, pl, arDocR, apDocR, arLedR, apLedR, titleR] = await Promise.all([
     // 客户往来：本月真收到的钱 / 用预收抵扣（不动现金）/ 退款给客户
     // 注意：每一条都必须把 cash 写清楚。「预收/预付抵扣」写的是 cash=0 的流水，
@@ -16272,6 +16321,10 @@ app.get('/cash-bridge', async (c) => {
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ref_type='prepaid' AND month=?`, m),
     // 卖设备收到的钱（不是卖货赚的，账面净值从家底里划掉）
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='in' AND cash=1 AND ref_type='dispose' AND month=?`, m),
+    // 第 75 轮：买设备花出去的钱（台账那边 assets 记固定资产，这里记钱从哪个账户出的）
+    q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ref_type='asset_buy' AND month=?`, m),
+    // 第 75 轮：买材料花出去的钱（仓里存货 +，钱 −，两边相抵，家底不受影响）
+    q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ref_type='material_buy' AND month=?`, m),
     // 银行流水认领出来的「其他收入」（这类记法是 ref_type=expense、方向 in）
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='in' AND cash=1 AND ref_type='expense' AND month=?`, m),
     q1(`SELECT ${SUM_MONEY('amount')} AS v FROM ledger WHERE direction='out' AND cash=1 AND ref_type='loan' AND month=?`, m),
@@ -16320,7 +16373,8 @@ app.get('/cash-bridge', async (c) => {
   // 上面每一行各自认领的 ref_type（这张名单是「一行一类」的唯一事实源：兜底行按它剔，
   // 以后新增写 ledger 的类别只要在这里登记 + 加一行，就不会变成残差）。
   const BRIDGE_COVERED = new Set(['order', 'payable', 'advance', 'prepaid', 'expense', 'fixed',
-    'debt', 'loan', 'loan_return', 'dispose', 'tax_ar', 'tax_ap', 'tax_remit', 'transfer'])
+    'debt', 'loan', 'loan_return', 'dispose', 'asset_buy', 'material_buy',
+    'tax_ar', 'tax_ap', 'tax_remit', 'transfer'])
   const uncovRows = ((uncov && uncov.results) || []).filter((x) => !BRIDGE_COVERED.has(String(x.ref_type || '')))
   const otherCash = round2(uncovRows.reduce((a, x) => a + (x.direction === 'in' ? num(x.s) : -num(x.s)), 0))
   const rows = [
@@ -16338,7 +16392,13 @@ app.get('/cash-bridge', async (c) => {
     // 预付抵扣：应付少了一笔但没付钱，跟上面那条正好反过来
     { k: 'adv_used_pay', label: '预付抵扣（不动现金）', amount: payableOff, note: payableOff > 0 ? `本月用预付抵掉 ${moneyT(payableOff)}，账上欠款少了但钱没出去` : '' },
     { k: 'prepaid', label: '本月付的房租 / 押金（以后按月摊）', amount: round2(-prepaidOut), note: prepaidOut > 0 ? `本月掏出去 ${moneyT(prepaidOut)}；摊销只动账不动钱，已经在「加回」那一行里了` : '' },
-    { k: 'dispose', label: '卖设备收到的钱', amount: disposeIn, note: disposeIn > 0 ? `处置设备收回 ${moneyT(disposeIn)}，不算做生意的收入` : '' },
+    // 第 75 轮：处置损益现在已算进「本月净利」（profit 行）。所以这里不能再把卖价整笔加回来，
+    // 否则同一笔钱算两次（利润 + 卖价）。正确做法是只加回「账面净值」这一块非现金资产：
+    //   现金变化 = +卖价；利润变化 = +卖价 − 账面净值。从利润倒推现金，要补的就是账面净值 = 卖价 − 处置损益。
+    { k: 'dispose', label: '卖设备收回的钱（其中账面净值部分）', amount: round2(disposeIn - num(pl.dispose_gain)), note: disposeIn > 0 ? `处置设备收回 ${moneyT(disposeIn)}，账面净值 ${moneyT(round2(disposeIn - num(pl.dispose_gain)))} 已加回（这部分不再是资产、也没进利润）；处置损益 ${moneyT(num(pl.dispose_gain))} 已在「本月净利」里` : '' },
+    // 第 75 轮：这两笔是「钱变成了设备 / 存货」，不是费用，所以从权责净利倒推现金时必须单列减回去。
+    { k: 'asset_buy', label: '买设备花出去的钱', amount: round2(-assetBuy), note: assetBuy > 0 ? `买设备付了 ${moneyT(assetBuy)}；设备进了家底、钱出去了，不是这个月的费用` : '' },
+    { k: 'material_buy', label: '买材料花出去的钱', amount: round2(-materialBuy), note: materialBuy > 0 ? `买料付了 ${moneyT(materialBuy)}；料进了仓库、钱出去了，用到单子上才算成本` : '' },
     { k: 'other_in', label: '其他现金收入（银行对账认领的）', amount: otherIn, note: otherIn > 0 ? `银行流水认领成收入 ${moneyT(otherIn)}（没挂在单子上，所以不在净利里）` : '' },
     // 第 37 轮终版：税钱是真的收和付（上面「现金收/付」都含它）。这张表是从权责净利倒推现金，
     // 而权责净利本来就不认这三笔（税点不进收入、上缴不进费用），所以这里必须单列加回，
@@ -19331,9 +19391,11 @@ async function monthSum(db, m) {
     db.prepare(aggSql).bind(m, m, m, m, m, m, m, m, m, m, m, m, m).first(),
     accountBalances(db),
     db.prepare('SELECT * FROM debts').all(),
-    db.prepare('SELECT * FROM debt_repays').all()
+    db.prepare('SELECT * FROM debt_repays').all(),
+    // 第 75 轮：本月处置的设备，用来把「卖价 − 账面净值」的损益算进净利（与 plOf 同口径）
+    db.prepare(`SELECT * FROM assets WHERE disposed_at IS NOT NULL AND disposed_at<>'' AND substr(disposed_at,1,7)=?`).bind(String(m || '').slice(0, 7)).all()
   ].map((x) => x.catch((e) => { noteFail(e); return null }))
-  const [aggR, accounts, dR, rR] = await Promise.all(jobs)
+  const [aggR, accounts, dR, rR, disR] = await Promise.all(jobs)
   // 第 16 轮 A2：汇总查询失败时绝不能拿 13 个 0 当报表。以前这里退回 {}，
   // 于是报表包照样生成一张全 0 的 Excel，cron 还推「报表已生成」，老板过几天才发现是空表。
   if (!aggR) throw new Error('月度汇总查询失败：报表没有生成（别把空表当结果）')
@@ -19357,7 +19419,9 @@ async function monthSum(db, m) {
   const woAp = round2(num(agg.wo_ap))
   // 第 10 轮 C1：净利里扣坏账核销（与 plOf 一致）
   // 第 16 轮 A1：再加上「豁免应付」这笔收益（供应商的钱不用付了）
-  const net = round2(gross - expCash - dep - amort - accrual - wo + woAp)
+  // 第 75 轮：再加「处置设备损益」（卖价 − 账面净值），否则卖了旧设备家底掉、利润表不动
+  const disGainM = disR ? disposeGainBetween(disR.results || [], '', '') : 0
+  const net = round2(gross - expCash - dep - amort - accrual - wo + woAp + disGainM)
   const advRev = await advLeftAt(db, monthEndOf(String(m || '').slice(0, 7)) || (String(m || '').slice(0, 7) + '-28')).catch((e) => { noteFail(e, '经营体检·预收预付'); return { in: 0, out: 0 } })
   const advInR = round2(num(advRev.in)), advOutR = round2(num(advRev.out))
   const incOp = num(agg.inc_op), outOp = num(agg.out_op)
@@ -19367,7 +19431,7 @@ async function monthSum(db, m) {
   const bsMs = await balanceSheetAt(db, monthEndOf(String(m || '').slice(0, 7)) || (String(m || '').slice(0, 7) + '-28'), {
     cash, ar: arLeft, ap: apLeft, debt: debtLeft, adv_in: advInR, adv_out: advOutR
   }).catch((e) => { noteFail(e, '月度汇总·家底'); return null })
-  return { m, inc: round2(inc), out: round2(out), inc_op: round2(incOp), out_op: round2(outOp), cash_net: round2(incOp - outOp), orderAdd: round2(orderAdd), orderCost: round2(orderCost), payableAdd: round2(payableAdd), expCash: round2(expCash), dep: round2(dep), amort: round2(amort), accrual: round2(accrual), gross, net, writeoff: wo, writeoff_ap: woAp, basis: 'accrual', arLeft: round2(arLeft), apLeft: round2(apLeft), debtLeft, cash, accounts: accs, adv_in: advInR, adv_out: advOutR,
+  return { m, inc: round2(inc), out: round2(out), inc_op: round2(incOp), out_op: round2(outOp), cash_net: round2(incOp - outOp), orderAdd: round2(orderAdd), orderCost: round2(orderCost), payableAdd: round2(payableAdd), expCash: round2(expCash), dep: round2(dep), amort: round2(amort), accrual: round2(accrual), gross, net, writeoff: wo, writeoff_ap: woAp, dispose_gain: disGainM, basis: 'accrual', arLeft: round2(arLeft), apLeft: round2(apLeft), debtLeft, cash, accounts: accs, adv_in: advInR, adv_out: advOutR,
     equity: bsMs ? bsMs.equity : round2(cash + arLeft - apLeft - debtLeft - advInR + advOutR),
     equity_cash: round2(cash + arLeft - apLeft - debtLeft - advInR + advOutR),
     assets_total: bsMs ? bsMs.assets : null, liab_total: bsMs ? bsMs.liab : null, bs_parts: bsMs ? bsMs.parts : null }
@@ -19480,11 +19544,14 @@ app.get('/trend', async (c) => {
     db.prepare(`SELECT COALESCE(month,substr(created_at,1,7)) mk,
       ${SUM_MONEY("CASE WHEN ref_type='order' THEN amount ELSE 0 END")} w,
       ${SUM_MONEY("CASE WHEN ref_type='payable' THEN amount ELSE 0 END")} wg
-      FROM writeoffs WHERE COALESCE(month,substr(created_at,1,7))>=? GROUP BY mk`).bind(mons[0]).all()
+      FROM writeoffs WHERE COALESCE(month,substr(created_at,1,7))>=? GROUP BY mk`).bind(mons[0]).all(),
+    // 第 75 轮：处置设备损益按月归集，让趋势页的净利 = plOf 的 profit_accrual
+    db.prepare(`SELECT substr(disposed_at,1,7) mk, * FROM assets WHERE disposed_at IS NOT NULL AND disposed_at<>'' AND substr(disposed_at,1,7)>=?`).bind(mons[0]).all()
   ].map((x) => x.catch((e) => { noteFail(e, '趋势'); return null }))
-  const [oR, lR, wR] = await Promise.all(jobs)
+  const [oR, lR, wR, dR] = await Promise.all(jobs)
   const rowsOf = (r) => (r && r.results) || []
-  const oMap = {}, eMap = {}, iMap = {}, adjMap = {}, wMap = {}, wgMap = {}
+  const oMap = {}, eMap = {}, iMap = {}, adjMap = {}, wMap = {}, wgMap = {}, dMap = {}
+  for (const x of rowsOf(dR)) { dMap[x.mk] = round2(num(dMap[x.mk]) + disposeGainBetween([x], '', '')) }
   for (const x of rowsOf(oR)) { oMap[x.mk] = x.a; eMap[x.mk] = x.c }
   for (const x of rowsOf(lR)) {
     eMap[x.mk + '#e'] = x.o
@@ -19500,11 +19567,12 @@ app.get('/trend', async (c) => {
     const adj = round2(num(adjMap[m]))
     const wo = round2(num(wMap[m]))
     const woGain = round2(num(wgMap[m]))
+    const disG = round2(num(dMap[m]))
     rows.push({
       m, label: num(m.slice(5, 7)) + '月', order_add: add, cost, gross: round2(add - cost),
-      expense, adj, writeoff: wo, writeoff_ap: woGain,
-      // 与 plOf 的 profit_accrual 同一公式：接单 − 材料 − 现金费用 − (摊销+折旧+预提) − 坏账核销 + 豁免应付
-      profit: round2(add - cost - expense - adj - wo + woGain),
+      expense, adj, writeoff: wo, writeoff_ap: woGain, dispose_gain: disG,
+      // 与 plOf 的 profit_accrual 同一公式：接单 − 材料 − 现金费用 − (摊销+折旧+预提) − 坏账核销 + 豁免应付 + 处置损益
+      profit: round2(add - cost - expense - adj - wo + woGain + disG),
       cash_in: round2(num(iMap[m])),
     })
   }
@@ -20476,6 +20544,7 @@ async function yearBook(db, y) {
     // 年底还欠多少钱（借款本金 − 已还本金）
     db.prepare(`SELECT ${SUM_MONEY('d.principal')} - (SELECT ${SUM_MONEY('r.amount')} FROM debt_repays r WHERE r.kind='principal' AND substr(r.rdate,1,10)<=?) AS v
       FROM debts d WHERE substr(d.start_date,1,10)<=?`).bind(y1, y1).first(),
+    db.prepare(`SELECT * FROM assets WHERE disposed_at IS NOT NULL AND disposed_at<>'' AND substr(disposed_at,1,4)=?`).bind(y).all(),
     // 去年对比
     db.prepare(`SELECT ${SUM_MONEY('price')} inc, ${SUM_MONEY('COALESCE(cost,0)')} mat FROM orders WHERE substr(created_at,1,4)=?`).bind(prevY).first(),
     db.prepare(`SELECT ${SUM_MONEY('CASE WHEN ' + COST_EXP_WHERE + ' THEN amount ELSE 0 END')} exp FROM ledger WHERE substr(created_at,1,4)=?`).bind(prevY).first(),
@@ -20488,13 +20557,20 @@ async function yearBook(db, y) {
       FROM writeoffs WHERE substr(COALESCE(month, substr(created_at,1,7)),1,4)=? GROUP BY mk`).bind(y).all()
   ]
   const yqFail = []   // 第 12 轮 B2：查询失败不得静默报 0 还 ok:true
-  const [oR, lR, cashR, arR, apR, debtR, pOrdR, pExpR, woR] = await Promise.all(jobs.map((j) => j.catch((e) => { noteFail(e, '年度总账'); yqFail.push(String((e && e.message) || e).slice(0, 180)); return null })))
+  const [oR, lR, cashR, arR, apR, debtR, disR2, pOrdR, pExpR, woR] = await Promise.all(jobs.map((j) => j.catch((e) => { noteFail(e, '年度总账'); yqFail.push(String((e && e.message) || e).slice(0, 180)); return null })))
   const orows = (oR && oR.results) || []
   const lrows = (lR && lR.results) || []
   const oMap = {}, lMap = {}, woMap = {}
   for (const r of orows) oMap[r.mk] = r
   for (const r of lrows) lMap[r.mk] = r
   for (const r of ((woR && woR.results) || [])) woMap[String(r.mk)] = { ar: round2(num(r.v)), ap: round2(num(r.vg)) }
+  // 第 75 轮：处置设备损益按月归集（卖价 − 账面净值）
+  const disGainByMonth = {}
+  for (const a of ((disR2 && disR2.results) || [])) {
+    const dd = String((a && a.disposed_at) || '').slice(0, 7)
+    if (!dd) continue
+    disGainByMonth[dd] = round2(num(disGainByMonth[dd]) + disposeGainBetween([a], '', ''))
+  }
   const months = []
   let maxP = 1
   for (let i = 1; i <= 12; i++) {
@@ -20508,9 +20584,11 @@ async function yearBook(db, y) {
     const wo = round2(woW.ar)
     const woGain = round2(woW.ap)
     // 第 16 轮 A1：坏账核销减、豁免应付加（与 plOf 的 woAr − woAp 同一口径）
-    const profit = round2(income - mat - exp - adj - wo + woGain)
+    // 第 75 轮：处置设备损益也加进来（营业外）
+    const disG = round2(num(disGainByMonth[mk]))
+    const profit = round2(income - mat - exp - adj - wo + woGain + disG)
     if (Math.abs(profit) > maxP) maxP = Math.abs(profit)
-    months.push({ m: mk, label: String(i) + '月', income, mat, exp, adj, profit, writeoff: wo, writeoff_ap: woGain, cnt: num(o.n), recv: round2(num(l.recv)), pay: round2(num(l.pay)) })
+    months.push({ m: mk, label: String(i) + '月', income, mat, exp, adj, profit, writeoff: wo, writeoff_ap: woGain, dispose_gain: disG, cnt: num(o.n), recv: round2(num(l.recv)), pay: round2(num(l.pay)) })
   }
   for (const r of months) r.bar = Math.round(Math.abs(r.profit) / maxP * 100)
   const T = (k) => round2(months.reduce((a, x) => a + x[k], 0))
@@ -21370,7 +21448,7 @@ app.get('/year-summary', async (c) => {
   // 第 16 轮 A1（顺手抓到的老 bug）：这三条查询的顺序是「订单 / 核销 / 流水」，
   // 但解构名写成了 [oR, lR, wR] —— 于是 lMap 拿到核销行（没有 exp 列）、wMap 拿到流水行（没有 wo 列），
   // 结果这一页的「费用」和「核销」永远是 0，年度净利被算成了毛利。名字按顺序对齐。
-  const [oR, wR, lR] = await Promise.all([
+  const [oR, wR, lR, dR3y] = await Promise.all([
     // 第 10 轮 E3：按分求和（12 个月 × 几百行，浮点尾差最容易在这里冒出来）
     db.prepare(`SELECT month mk, ${SUM_MONEY('price')} add_, ${SUM_MONEY('COALESCE(cost,0)')} cst FROM orders WHERE substr(created_at,1,4)=? GROUP BY mk`).bind(y).all().catch((e) => { noteFail(e, '年度汇总'); return { results: [] } }),
     // 第 10 轮 C1：年度逐月利润以前不扣坏账核销，与月报口径不一致 → 这里补一条按月的核销合计
@@ -21390,12 +21468,15 @@ app.get('/year-summary', async (c) => {
       ${SUM_MONEY("CASE WHEN direction='out' AND cash=0 AND ref_type='dep' THEN amount ELSE 0 END")} dep,
       ${SUM_MONEY("CASE WHEN direction='out' AND cash=0 AND ref_type='amort' THEN amount ELSE 0 END")} amort,
       ${SUM_MONEY("CASE WHEN direction='out' AND cash=0 AND ref_type='debt_int' THEN amount ELSE 0 END")} accr
-      FROM ledger WHERE substr(created_at,1,4)=? GROUP BY mk`).bind(y).all().catch((e) => { noteFail(e, '年度汇总'); return { results: [] } })
+      FROM ledger WHERE substr(created_at,1,4)=? GROUP BY mk`).bind(y).all().catch((e) => { noteFail(e, '年度汇总'); return { results: [] } }),
+    // 第 75 轮：处置设备的损益（卖价 − 账面净值）按月归集，年度汇总与 plOf / 年报口径一致
+    db.prepare(`SELECT substr(disposed_at,1,7) mk, * FROM assets WHERE disposed_at IS NOT NULL AND disposed_at<>'' AND substr(disposed_at,1,4)=?`).bind(y).all().catch((e) => { noteFail(e, '年度汇总·处置'); return { results: [] } })
   ])
-  const oMap = {}, lMap = {}, wMap = {}
+  const oMap = {}, lMap = {}, wMap = {}, dMap = {}
   for (const r of ((oR && oR.results) || [])) oMap[r.mk] = r
   for (const r of ((lR && lR.results) || [])) lMap[r.mk] = r
   for (const r of ((wR && wR.results) || [])) wMap[r.mk] = r
+  for (const r of ((dR3y && dR3y.results) || [])) dMap[r.mk] = round2(num(dMap[r.mk]) + disposeGainBetween([r], '', ''))
   const rows = []
   for (const m of ms) {
     const o = oMap[m] || {}, l = lMap[m] || {}
@@ -21404,8 +21485,9 @@ app.get('/year-summary', async (c) => {
     const expCash = round2(num(l.exp)), dep = round2(num(l.dep)), amort = round2(num(l.amort)), accrual = round2(num(l.accr))
     const wo = round2(num((wMap[m] || {}).wo))   // 第 10 轮 C1：补上坏账核销，年度口径与月报一致
     const woGain = round2(num((wMap[m] || {}).wog))   // 第 16 轮 A1：豁免应付是收益，要加回来
+    const disG = round2(num(dMap[m]))                 // 第 75 轮：处置设备损益
     const gross = round2(orderAdd - orderCost)
-    rows.push({ m, month_label: Number(m.slice(5, 7)) + '月', order_add: orderAdd, cost: orderCost, gross, expense: round2(expCash + dep + amort + accrual + wo - woGain), profit: round2(gross - expCash - dep - amort - accrual - wo + woGain), writeoff: wo, writeoff_ap: woGain, basis: 'accrual', cash_in: inc, cash_out: outt, cash_net: round2(inc - outt) })
+    rows.push({ m, month_label: Number(m.slice(5, 7)) + '月', order_add: orderAdd, cost: orderCost, gross, expense: round2(expCash + dep + amort + accrual + wo - woGain), profit: round2(gross - expCash - dep - amort - accrual - wo + woGain + disG), writeoff: wo, writeoff_ap: woGain, dispose_gain: disG, basis: 'accrual', cash_in: inc, cash_out: outt, cash_net: round2(inc - outt) })
   }
   const t = (k) => round2(rows.reduce((a, x) => a + num(x[k]), 0))
   const active = rows.filter((x) => x.order_add > 0 || x.expense > 0 || x.cash_in > 0)
@@ -22287,7 +22369,11 @@ async function healthScan(db) {
   const add = (k, label, count, tip, go, list) => { items.push({ k, label, count: num(count), tip, go: go || '', list: list || [] }) }
   const since7 = new Date(Date.now() + TZ_MS - 7 * 86400000).toISOString()
 
-  const [costMiss, payNoDue, arNoTerm, apNoTerm, noPhone, ledgerNoAcc, dupCnt, lastLock, errCnt, bkLast, wxCnt, cronRow, termRows, phoneRows, totRow] = await Promise.all([
+  // 第 75 轮：买了设备 / 进了料，却没记「这笔钱从哪个账户出的」——
+  // 家底会多出这台设备或这批料、现金一分没少，跟利润表对不上（Δ净资产 ≠ 累计净利）。
+  // 只看最近 90 天：更早的是开账前就买的，本来就不该有付款流水，不该永远提醒。
+  const since90 = new Date(Date.now() + TZ_MS - 90 * 86400000).toISOString().slice(0, 10)
+  const [costMiss, payNoDue, arNoTerm, apNoTerm, noPhone, ledgerNoAcc, dupCnt, lastLock, errCnt, bkLast, wxCnt, cronRow, termRows, phoneRows, totRow, assetNoPay, matNoPay] = await Promise.all([
     qAll("SELECT id, customer, item_name, price FROM orders WHERE COALESCE(cost,0)=0 AND price>0 ORDER BY id DESC LIMIT 5"),
     q1("SELECT COUNT(*) AS c FROM payables WHERE COALESCE(paid,0)<amount AND (due_date IS NULL OR due_date='')"),
     qAll("SELECT DISTINCT customer AS party FROM orders WHERE COALESCE(paid,0)<price AND COALESCE(written_off,0)<price-paid LIMIT 300"),
@@ -22302,7 +22388,9 @@ async function healthScan(db) {
     q1("SELECT value AS v FROM settings WHERE key='cron_at'"),
     qAll('SELECT party FROM party_terms'),
     qAll('SELECT party, phone FROM party_profiles'),
-    db.prepare('SELECT (SELECT COUNT(*) FROM orders)+(SELECT COUNT(*) FROM payables)+(SELECT COUNT(*) FROM ledger) AS tot').first().catch(() => ({ tot: 0 }))
+    db.prepare('SELECT (SELECT COUNT(*) FROM orders)+(SELECT COUNT(*) FROM payables)+(SELECT COUNT(*) FROM ledger) AS tot').first().catch(() => ({ tot: 0 })),
+    db.prepare(`SELECT COUNT(*) AS c FROM assets WHERE COALESCE(account_id,0)=0 AND COALESCE(disposed_at,'')='' AND substr(COALESCE(NULLIF(buy_date,''),created_at),1,10) >= ?`).bind(since90).first().catch((e) => { noteFail(e, '数据体检'); return {} }),
+    db.prepare(`SELECT COUNT(*) AS c FROM material_moves WHERE kind='in' AND COALESCE(account_id,0)=0 AND substr(date,1,10) >= ?`).bind(since90).first().catch((e) => { noteFail(e, '数据体检'); return {} })
   ])
   const terms = new Set((termRows || []).map((x) => x.party))
   const phones = new Map((phoneRows || []).map((x) => [x.party, x.phone || '']))
@@ -22317,6 +22405,10 @@ async function healthScan(db) {
   const noPh = allParties.filter((p) => !phones.get(p))
   add('phone', '往来单位没电话', noPh.length, '没电话就没法一键拨号催款，也对不上是谁', '设置 → 单位 → 档案 → 填电话', noPh.slice(0, 5).map((p) => ({ party: p })))
   add('acc', '流水没挂资金账户', ledgerNoAcc.c, '没挂账户的流水会默认算进第一个账户，账户余额会不准', '记账 → 流水 → 删除重记并选账户')
+  // 第 75 轮：这两项是「买了东西但没记付款来源」。它们不会让账算错（账面自洽），
+  // 但会让家底虚增、跟利润表对不上，所以放在体检里提示，不计入 bad。
+  add('assetpay', '近 90 天买的设备没记付款账户', assetNoPay.c, '不记付款账户，家底里就多出这台设备、现金却没少，跟利润表对不上。用现金买的，请到「设备摊销」补一笔现金支出，或重新记这台设备并选付款账户', 'home → 设备摊销')
+  add('matpay', '近 90 天进的料没记付款账户', matNoPay.c, '同理：料进了仓库、钱却没从账户出去，家底会虚增。现钱买的料，请在「现金支出」补一笔（类别选「材料」）', 'home → 材料')
   const dups = (dupCnt || []).filter((x) => num(x.c) > 1)
   add('dup', '同一天同金额的疑似重复单', dups.length, '同客户、同金额、同一天出现多张，可能重复录了', '记账 → 应收 → 核对一下', dups.map((x) => ({ party: x.customer, amount: num(x.price), date: x.d })))
   const lastM = new Date(Date.now() + TZ_MS - 86400000 * 35).toISOString().slice(0, 7)
@@ -22340,7 +22432,7 @@ async function healthScan(db) {
   let items2 = items
   if (emptyBook) items2 = items.filter((x) => !['lock', 'backup', 'wx', 'err', 'cron'].includes(x.k))
 
-  const GO = { cost: 'ar', due: 'ap', term: 'contact', phone: 'contact', acc: 'flows', dup: 'ar', lock: 'report', err: 'report', backup: 'report', wx: 'contact', cron: 'report' }
+  const GO = { cost: 'ar', due: 'ap', term: 'contact', phone: 'contact', acc: 'flows', dup: 'ar', lock: 'report', err: 'report', backup: 'report', wx: 'contact', cron: 'report', assetpay: 'home', matpay: 'home' }
   for (const it of items2) it.tab = GO[it.k] || 'home'
   const warn = items2.filter((x) => x.count > 0)
   const wOf = (x) => (x.k === 'err' ? 10 : x.k === 'backup' ? 10 : x.k === 'cron' ? 12 : x.k === 'lock' ? 5 : 8)
@@ -23585,7 +23677,7 @@ app.get('/flows', async (c) => {
     amount: round2(num(r.amount)),
     signed: round2(r.direction === 'in' ? num(r.amount) : -num(r.amount)),
     category: r.category || '',
-    cat_text: r.category || (r.ref_type === 'order' ? '货款' : (r.ref_type === 'payable' ? '货款' : (r.ref_type === 'advance' ? '预收预付' : (r.ref_type === 'loan' ? '借支' : (r.ref_type === 'debt' ? '借款' : '未分类'))))),
+    cat_text: r.category || (r.ref_type === 'order' ? '货款' : (r.ref_type === 'payable' ? '货款' : (r.ref_type === 'advance' ? '预收预付' : (r.ref_type === 'loan' ? '借支' : (r.ref_type === 'debt' ? '借款' : (r.ref_type === 'asset_buy' ? '设备采购' : (r.ref_type === 'material_buy' ? '材料采购' : '未分类'))))))),
     remark: r.remark || '',
     inv_state: String(r.inv_state || ''),
     inv_text: INV_STATES[String(r.inv_state || '')] || '',
@@ -23595,7 +23687,7 @@ app.get('/flows', async (c) => {
     ref_type: r.ref_type || '',
     ref_id: r.ref_id || 0,
     no_cash: num(r.cash) === 0,
-    ref_text: r.ref_type === 'order' ? '应收 #' + r.ref_id : (r.ref_type === 'payable' ? '应付 #' + r.ref_id : (r.ref_type === 'advance' ? '预收预付' : (r.ref_type === 'loan' ? '借支' : (r.ref_type === 'transfer' ? '内部转账' : (r.ref_type === 'dep' ? '折旧' : (r.ref_type === 'accrual' || r.ref_type === 'debt_int' ? '预提利息' : (r.ref_type === 'debt' ? '借款' : '')))))))
+    ref_text: r.ref_type === 'order' ? '应收 #' + r.ref_id : (r.ref_type === 'payable' ? '应付 #' + r.ref_id : (r.ref_type === 'advance' ? '预收预付' : (r.ref_type === 'loan' ? '借支' : (r.ref_type === 'transfer' ? '内部转账' : (r.ref_type === 'dep' ? '折旧' : (r.ref_type === 'accrual' || r.ref_type === 'debt_int' ? '预提利息' : (r.ref_type === 'debt' ? '借款' : (r.ref_type === 'asset_buy' ? '设备 #' + r.ref_id : (r.ref_type === 'material_buy' ? '材料入库 #' + r.ref_id : '')))))))))
   }))
   // 合计必须按「整个筛选范围」算，不能只加这 300 行：
   // 以前是拿列表里这 300 行 reduce 出收/付合计和分类小计，一个月超过 300 笔就少算，页面还看不出来。
@@ -25288,6 +25380,13 @@ app.get('/kpi', async (c) => {
   for (const x of rowsOf(lTR)) lMap[x.mk] = { c: num(x.c), ad: num(x.ad), cin: num(x.cin), cout: num(x.cout) }
   const wMap = {}, wgMap = {}
   for (const x of rowsOf(wTR)) { wMap[x.mk] = num(x.w); wgMap[x.mk] = num(x.wg) }
+  // 第 75 轮：处置设备损益按月归集（assets 已在上面的那一批查询里读出来，不另起往返）
+  const disGainMap = {}
+  for (const a of rowsOf(asMR)) {
+    const dd = String((a && a.disposed_at) || '').slice(0, 7)
+    if (!dd) continue
+    disGainMap[dd] = round2(num(disGainMap[dd]) + disposeGainBetween([a], '', ''))
+  }
   const oAdd = num(agg.o_add)
   const pAdd = num(agg.p_add)
   const cashCost = num(agg.cash_cost)
@@ -25303,7 +25402,8 @@ app.get('/kpi', async (c) => {
   // 于是同一个接口里两个权责净利能差好几千（差多少正好等于当月核销 − 豁免应付），
   // 而且和 /month-brief、/cash-bridge、/selfcheck 三处都对不上。现在四处同一个公式。
   const wArM = round2(num(wMap[m])), wApM = round2(num(wgMap[m]))
-  const profitAccrual = round2(oAdd - matCost - costTotal - wArM + wApM)
+  const disGM = round2(num(disGainMap[m]))
+  const profitAccrual = round2(oAdd - matCost - costTotal - wArM + wApM + disGM)
   // 第 37 轮终版：不提税局，只提收支 —— 收进来的钱（含另收的税点）减去付出去的钱（含税、含上缴）
   const profit = round2(cashIn - cashOut)
   const margin = cashIn > 0 ? round2((profit / cashIn) * 100) : 0
@@ -25320,7 +25420,7 @@ app.get('/kpi', async (c) => {
     // 权责净利（接单 − 材料 − 费用 − 摊销折旧预提 − 核销）。同一个词「净利」在两个页面上
     // 是两套数（6 月差到 10 万），老板一对账就问「哪个是真的」。
     // 现在 profit 一律是权责净利（与其它页面同源），现金口径另给 profit_cash，前端分开标。
-    const pfAcc = round2(oo - num(cMap[mm]) - num(lx.c + lx.ad) - num(wMap[mm]) + num(wgMap[mm]))
+    const pfAcc = round2(oo - num(cMap[mm]) - num(lx.c + lx.ad) - num(wMap[mm]) + num(wgMap[mm]) + num(disGainMap[mm]))
     const pfCash = round2(cin - cout)
     trend.push({
       m: mm, order_add: round2(oo), cost: round2(lx.c + lx.ad), cash_in: cin, cash_out: cout,
@@ -25717,7 +25817,7 @@ app.get('/assets', async (c) => {
 })
 
 app.post('/assets', async (c) => {
-  const { name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, confirm } = await readBody(c)
+  const { name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, confirm, account_id } = await readBody(c)
   const nm = String(name || '').trim()
   if (!nm) return c.json({ error: '设备名称必填' }, 400)
   // 第 71 轮 P1-3：原值走 parseMoneyInput —— 以前 num('12万') = 0 → 直接拒「原值必须大于 0」，
@@ -25764,11 +25864,28 @@ app.post('/assets', async (c) => {
       return c.json({ error: backWarn + '。确认要这样记吗？', code: 'backdate_confirm', warn: backWarn, buy_month: buyM, locked_months: locked }, 409)
     }
   }
-  await db.prepare('INSERT INTO assets (name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, created_at) VALUES (?,?,?,?,?,?,?,?)')
-    .bind(nm, round2(costN), buyD, lifeY, resR,
-      Math.max(0, Math.round(num(maint_months))), toIsoDate(maint_last) || null, now()).run()
-  await logAudit(db, '新增固定资产', nm, `${nm} 原值 ${moneyT(round2(costN))}`)
-  return c.json({ ok: true, warn: backWarn || undefined })
+  // 第 75 轮：这里以前只写 assets 台账，不写 ledger —— 买了设备家底涨了、现金一分没少，
+  // 净资产凭空多出一台设备，而利润表零费用，「Δ净资产 = 累计净利」这条勾稽从此永久差一台设备。
+  // 现在：选了付款账户（account_id）就同批写一条现金流出（ref_type='asset_buy'），
+  // 不选则按「赊账 / 以前就用现钱买的」处理 —— 这时台账照记，但 healthScan 会提醒「买了没记付款来源」。
+  const _accA = await pickAcc(db, [num(account_id)], [])
+  if (_accA.bad) return badAccountRes(c, _accA.bad)
+  const hasAccA = String(account_id !== undefined && account_id !== null && account_id !== '' ? account_id : '').trim() !== ''
+  const accA = hasAccA ? _accA.id : 0
+  const stA = [
+    db.prepare('INSERT INTO assets (name, cost, buy_date, life_years, residual_rate, maint_months, maint_last, account_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(nm, round2(costN), buyD, lifeY, resR,
+        Math.max(0, Math.round(num(maint_months))), toIsoDate(maint_last) || null, accA, now())
+  ]
+  if (hasAccA && round2(costN) > 0) {
+    // 现金流出与台账放同一批（prepaids / dispose 都是这个范式）：不能出现「设备有了、钱没出去」。
+    // 用 INSERT ... SELECT MAX(id) 拿刚插入的设备 id，避免多一次往返。
+    stA.push(db.prepare("INSERT INTO ledger (direction, ref_type, ref_id, amount, category, remark, account_id, cash, created_at) SELECT 'out','asset_buy',(SELECT MAX(id) FROM assets),?,'设备采购',?,?,1,?")
+      .bind(round2(costN), `买设备：${nm}（原值 ${moneyT(round2(costN))}）`, accA, buyD))
+  }
+  await db.batch(stA)
+  await logAudit(db, '新增固定资产', nm, `${nm} 原值 ${moneyT(round2(costN))}${hasAccA ? `，从账户 ${accA} 付款` : '（没记付款来源）'}`)
+  return c.json({ ok: true, warn: backWarn || undefined, paid_account: hasAccA ? accA : 0 })
 })
 
 app.delete('/assets/:id', async (c) => {
@@ -25788,8 +25905,18 @@ app.delete('/assets/:id', async (c) => {
     return c.json({ error: `这台设备在 ${lockedDep.join('、')} 提过折旧，那些月已结账锁定，删了那几个月报表就对不上了。要么先解锁，要么改用「报废/卖掉」登记（折旧会停在处置月）`, code: 'month_locked', locked_months: lockedDep }, 403)
   }
   const depSum = round2(deps.reduce((t, x) => t + num(x.amount), 0))
+  // 第 75 轮：买这台设备时如果记过付款流水（ref_type='asset_buy'），删设备要连它一起删 ——
+  // 不然「设备没了一笔，钱还是出去了」，家底和现金两头都对不上。
+  const buyRow = await db.prepare("SELECT id, month, created_at FROM ledger WHERE ref_type='asset_buy' AND ref_id=?").bind(a.id).first()
+  if (buyRow) {
+    const bm = String(buyRow.month || buyRow.created_at || '').slice(0, 7)
+    if (bm && (await isMonthLocked(db, bm))) {
+      return c.json({ error: `这台设备的付款流水记在 ${bm}，那个月已结账锁定。要么先解锁，要么改用「报废/卖掉」登记`, code: 'month_locked', locked_months: [bm] }, 403)
+    }
+  }
   await db.batch([
     db.prepare("DELETE FROM ledger WHERE ref_type='dep' AND ref_id=?").bind(a.id),
+    db.prepare("DELETE FROM ledger WHERE ref_type='asset_buy' AND ref_id=?").bind(a.id),
     db.prepare('DELETE FROM assets WHERE id=?').bind(a.id)
   ])
   await logAudit(db, '删除固定资产', a.name || '', `${a.name || ''} 原值 ${moneyT(round2(num(a.cost)))}，一并删了 ${deps.length} 条折旧（合计 ${moneyT(depSum)}）`)

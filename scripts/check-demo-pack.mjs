@@ -2,7 +2,7 @@
 // 演示账套（给新手照着做的那份）不能悄悄变样：node scripts/check-demo-pack.mjs
 //
 // 为什么要有它：docs/演示账套/模拟账套-2026-04至11.json 和 docs/新手照着做-完整账套演练.md
-// 是一对 —— 文档里写满了「4 月接单额 96,390」「全年净利 −296,212.22」「家底 32,218.50」。
+// 是一对 —— 文档里写满了「4 月接单额 96,390」「全年净利 −302,452.22」「家底 32,218.50」。
 // 谁重新生成一次演示账套（改了 scripts/mock-data.mjs 的日期或金额），文件里的数就变了，
 // 而文档还停在旧数字上：新手照着填，对不上，会以为自己错了。
 // 所以这里把「文件算出来的数」和「文档里写的数」两边都钉住。
@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 // 家底的四项「非现金资产」不算两遍：算法只有一份，在 backend/networth.js。
 // 以前这个脚本自己抄了一遍折旧/摊销/存货公式，跟后端各写各的 —— 改一处忘一处就又能差出十几万。
-import { netWorthOf, extraPartsFrom } from '../backend/networth.js'
+import { netWorthOf, extraPartsFrom, disposeGainBetween } from '../backend/networth.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PKG = path.join(ROOT, 'docs/演示账套/模拟账套-2026-04至11.json')
@@ -108,12 +108,13 @@ const EXPECT = [
   ['2026-08', 45, 103050, 65141.10, 56674, 24834.44, 0, -43599.54, 91124.50, 88109],
   ['2026-09', 45, 104715, 66190.05, 57030, 24834.44, 0, -43339.49, 103462, 90511],
   ['2026-10', 45, 106380, 67239, 47422, 24834.44, 0, -33115.44, 90046, 154653.50],
-  ['2026-11', 45, 108045, 68287.95, 47524, 25740.69, 7303, -36299.64, 70572, 63918],
+  ['2026-11', 45, 108045, 68287.95, 47524, 25740.69, 7303, -42539.64, 70572, 63918],
 ]
 // 口径与 /year-summary 一致：
 //   费用 = 所有 expense/fixed 流水（含 cash=0 的「报销冲借支」，这是全系统的口径）
 //   折旧摊销预提 = cash=0 的 dep + amort + debt_int
-//   净利 = 接单 − 材料 − 费用 − 折旧摊销预提 − 核销 + 豁免
+//   处置损益 = 已处置设备的（卖价 − 处置当天账面净值），亏损为负；算法只有一份，在 backend/networth.js
+//   净利 = 接单 − 材料 − 费用 − 折旧摊销预提 − 核销 + 豁免 + 处置损益
 //   实收/实付 = cash=1 的流水，转账两边都不算
 const monthOf = (x) => String(x.month || x.created_at || '').slice(0, 7)
 const woOf = (m, t) => sum(rows('writeoffs').filter((w) => monthOf(w) === m && w.ref_type === t), (w) => w.amount)
@@ -127,7 +128,8 @@ for (const [m, cnt, add, cost, fexp, dam, wo, prof, cin, cout] of EXPECT) {
   const gExp = sum(ledger.filter((r) => monthOf(r) === m && r.direction === 'out' && (r.ref_type === 'expense' || r.ref_type === 'fixed')), (r) => r.amount)
   const gDam = sum(ledger.filter((r) => monthOf(r) === m && r.cash === 0 && r.direction === 'out' && ['dep', 'amort', 'debt_int'].includes(r.ref_type)), (r) => r.amount)
   const gWo = woOf(m, 'order'), gWoG = woOf(m, 'payable')
-  const gProf = r2(gAdd - gCost - gExp - gDam - gWo + gWoG)
+  const gDis = disposeGainBetween(rows('assets'), m + '-01', m + '-31')
+  const gProf = r2(gAdd - gCost - gExp - gDam - gWo + gWoG + gDis)
   const gIn = cashOf(m, 'in'), gOut = cashOf(m, 'out')
   const pairs = [
     ['单数', o.length, cnt], ['接单额', gAdd, add], ['材料', gCost, cost], ['费用', gExp, fexp],
@@ -148,7 +150,8 @@ const totals = {
   wo: woOf('2026-11', 'order'),
   woG: woOf('2026-11', 'payable'),
 }
-totals.profit = r2(totals.add - totals.cost - totals.exp - totals.dam - totals.wo + totals.woG)
+totals.dis = disposeGainBetween(rows('assets'), '', '')
+totals.profit = r2(totals.add - totals.cost - totals.exp - totals.dam - totals.wo + totals.woG + totals.dis)
 const opening = sum(rows('accounts'), (a) => a.opening)
 const cash = r2(opening + sum(ledger.filter((r) => r.cash === 1 && r.ref_type !== 'transfer'), (r) => (r.direction === 'in' ? Number(r.amount) : -Number(r.amount))))
 const ar = sum(orders, (o) => Math.max(0, Number(o.price) - Number(o.paid || 0) - Number(o.written_off || 0)))
@@ -180,7 +183,7 @@ const bs = netWorthOf({
 const nwCash = r2(cash + ar - ap - debt - advIn + advOut)
 const nw = bs.equity
 const yearChecks = [
-  ['全年净利', totals.profit, -296212.22],
+  ['全年净利', totals.profit, -302452.22],
   ['全年接单额', totals.add, 817740],
   ['全年材料', totals.cost, 516933],
   ['全年费用', totals.exp, 439786],
@@ -206,18 +209,18 @@ let bad5 = 0
 for (const [k, got, exp] of yearChecks) {
   if (Math.abs(r2(got) - r2(exp)) > 0.011) { fail(`${k}：文件里算出来 ${got}，文档写 ${exp}`); bad5++ }
 }
-if (!bad5) ok(`${yearChecks.length} 项年度结论全部一致（净利 −296,212.22 / 现金 163,224.50 / 资产 921,212.03 / 净资产 603,283.53）`)
+if (!bad5) ok(`${yearChecks.length} 项年度结论全部一致（净利 −302,452.22 / 现金 163,224.50 / 资产 921,212.03 / 净资产 603,283.53）`)
 
 console.log('\n[6] 文档里确实印着这些数（改了文件就得改文档）')
-const mustShow = ['817,740', '516,933', '439,786', '154,441.22', '−296,212.22', '163,224.50', '158,574.50', '57,011.50', '7,303', '4,511', '10,917', '28,348', '96,390', '108,045', '921,212.03', '317,928.50', '603,283.53', '495,225.03', '45,840', '20,000', '10,000']
+const mustShow = ['817,740', '516,933', '439,786', '154,441.22', '−302,452.22', '163,224.50', '158,574.50', '57,011.50', '7,303', '4,511', '10,917', '28,348', '96,390', '108,045', '921,212.03', '317,928.50', '603,283.53', '495,225.03', '45,840', '20,000', '10,000']
 const missing = mustShow.filter((x) => !doc.includes(x))
 if (missing.length) fail(`文档里找不到：${missing.join('、')} —— 文件变了还是文档变了？两边对齐再提交`)
 else ok(`${mustShow.length} 个关键数字都能在文档里找到`)
 
 console.log('\n[7] 会计恒等式与现金链路')
-const idOk = Math.abs(totals.profit - (totals.add - totals.cost - totals.exp - totals.dam - totals.wo + totals.woG)) < 0.011
-if (!idOk) fail('净利 ≠ 接单 − 材料 − 费用 − 折旧摊销预提 − 核销 + 豁免')
-else ok('净利 = 接单 − 材料 − 费用 − 折旧摊销预提 − 核销 + 豁免（账是平的）')
+const idOk = Math.abs(totals.profit - (totals.add - totals.cost - totals.exp - totals.dam - totals.wo + totals.woG + totals.dis)) < 0.011
+if (!idOk) fail('净利 ≠ 接单 − 材料 − 费用 − 折旧摊销预提 − 核销 + 豁免 + 处置损益')
+else ok('净利 = 接单 − 材料 − 费用 − 折旧摊销预提 − 核销 + 豁免 + 处置损益（账是平的）')
 // 只有真金白银的流水才必须挂账户：折旧 / 摊销 / 预提 / 抵扣这些 cash=0 的行，本来就不该动任何账户
 const noAcct = ledger.filter((r) => r.cash === 1 && !rows('accounts').some((a) => Number(a.id) === Number(r.account_id)))
 if (noAcct.length) fail(`${noAcct.length} 条真金白银的流水没挂账户（导入后账户余额会缺席）`)
